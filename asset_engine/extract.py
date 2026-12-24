@@ -203,7 +203,12 @@ def wav_duration_ms(path: str) -> int | None:
 
 
 def flac_duration_ms(path: str) -> int | None:
-    """STREAMINFO block: total-samples field, else max-block estimate (A-7)."""
+    """STREAMINFO total-samples field (A-7). R6-2: the sample rate is **20
+    bits** — ``si[10:13] >> 4``; the old ``si[10:14] >> 4`` grabbed 28 bits
+    (rate + channels + bps) and turned a real 2 s file into 7 ms. The old
+    ``(max_block-1)*min_block`` fallback was dimensionally wrong and
+    STREAMINFO alone cannot derive duration without frame headers — dropped
+    (encoders that stream-encode leave total_samples 0 → None)."""
     try:
         with open(path, "rb") as f:
             if f.read(4) != b"fLaC":
@@ -216,61 +221,86 @@ def flac_duration_ms(path: str) -> int | None:
             if len(si) < 18:
                 return None
             total_samples = int.from_bytes(si[10:18], "big") & 0xFFFFFFFFF
-            if total_samples:
-                sr = int.from_bytes(si[10:14], "big") >> 4
-                return total_samples * 1000 // sr if sr else None
-            max_block = int.from_bytes(si[6:8], "big")
-            min_block = int.from_bytes(si[4:6], "big")
-            sr = int.from_bytes(si[10:14], "big") >> 4
-            if max_block and min_block and sr:
-                return int(((max_block - 1) * min_block) * 1000 / sr)
-            return None
+            if not total_samples:
+                return None
+            sr = int.from_bytes(si[10:13], "big") >> 4
+            return total_samples * 1000 // sr if sr else None
     except OSError:
         return None
+
+
+def _ogg_page_end(buf: bytes, off: int) -> int | None:
+    """End offset of the OggS page starting at ``off`` (within buf), else None."""
+    if off + 27 > len(buf):
+        return None
+    nsegs = buf[off + 26]
+    seg_end = off + 27 + nsegs
+    if seg_end > len(buf):
+        return None
+    return seg_end + sum(buf[off + 27:seg_end])
 
 
 def ogg_duration_ms(path: str) -> int | None:
-    """Page walk: vorbis identification header sample rate + last page's
-    granule position. Opus files lack the vorbis header -> None (L0)."""
+    """Identification header (vorbis sample rate, or OpusHead pre-skip on the
+    48 kHz grid) + the last page's granule position. R6-6: reads a head
+    window and a tail window only — the old whole-file read blew up on
+    hundred-MB audio. Opus duration = (last_granule - pre_skip) / 48000."""
     try:
         with open(path, "rb") as f:
-            data = f.read()
+            head = f.read(65536)
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            tail_off = max(0, size - 262144)
+            f.seek(tail_off)
+            tail = f.read()
     except OSError:
         return None
-    if data[:4] != b"OggS":
+    if head[:4] != b"OggS":
         return None
-    pos = 0
-    last_granule = None
     samplerate = None
-    while pos + 27 <= len(data):
-        if data[pos:pos + 4] != b"OggS":
+    preskip = None
+    pos = 0
+    while pos + 27 <= len(head):  # identification headers live in page 0/1
+        if head[pos:pos + 4] != b"OggS":
             break
-        granule = int.from_bytes(data[pos + 6:pos + 14], "little", signed=True)
-        nsegs = data[pos + 26]
-        hdr_end = pos + 27 + nsegs
-        if hdr_end > len(data):
+        granule = int.from_bytes(head[pos + 6:pos + 14], "little", signed=True)
+        dend = _ogg_page_end(head, pos)
+        if dend is None or dend > len(head):
             break
-        segs = data[pos + 27:hdr_end]
-        dstart = hdr_end
-        dend = dstart + sum(segs)
-        if dend > len(data):
-            break
-        if (samplerate is None and granule == 0 and dend - dstart > 30
-                and data[dstart:dstart + 7] == b"\x01vorbis"):
-            samplerate = int.from_bytes(data[dstart + 12:dstart + 16], "little")
-        if granule >= 0:
-            last_granule = granule
+        payload = head[pos + 27 + head[pos + 26]:dend]
+        if (samplerate is None and granule == 0 and len(payload) >= 30
+                and payload[:7] == b"\x01vorbis"):  # vorbis id header is
+            # exactly 30 bytes — the old > 30 rejected real ffmpeg files
+            samplerate = int.from_bytes(payload[12:16], "little")
+        if preskip is None and len(payload) >= 12 and payload[:8] == b"OpusHead":
+            preskip = int.from_bytes(payload[10:12], "little")
         if dend <= pos:
             break
         pos = dend
-    if last_granule is not None and samplerate:
+    if samplerate is None and preskip is None:
+        return None  # no rate -> granules are unconvertible
+    # last page: the last OggS in the tail whose page ends exactly at EOF
+    # (audio data can contain stray "OggS" bytes — the end-match rejects them)
+    last_granule = None
+    i = tail.rfind(b"OggS")
+    while i >= 0:
+        dend = _ogg_page_end(tail, i)
+        if dend is not None and dend == size - tail_off:
+            granule = int.from_bytes(tail[i + 6:i + 14], "little", signed=True)
+            if granule >= 0:
+                last_granule = granule
+            break
+        i = tail.rfind(b"OggS", 0, i)
+    if last_granule is None:
+        return None
+    if samplerate:
         return last_granule * 1000 // samplerate
-    return None
+    return max(0, last_granule - preskip) * 1000 // 48000  # opus: 48 kHz grid
 
 
 def midi_smf(path: str) -> dict:
     """Standard MIDI File walk (A-6): FF 01/02/03/05 text events -> text_body;
-    max end-of-track tick + last tempo -> duration_ms (last-tempo estimate)."""
+    max end-of-track tick + tempo-map accumulation -> duration_ms (R6-7)."""
     out: dict = {}
     try:
         with open(path, "rb") as f:
@@ -284,7 +314,7 @@ def midi_smf(path: str) -> dict:
     if division & 0x8000:
         division = 0  # SMPTE timecode — unsupported
     texts: list[str] = []
-    tempo_us = 500_000
+    tempo_events: list[tuple[int, int]] = []  # (tick, tempo µs/quarter) — R6-7
     max_tick = 0
     pos = 14
     for _ in range(ntrks):
@@ -324,7 +354,7 @@ def midi_smf(path: str) -> dict:
                         if s:
                             texts.append(s)
                     elif mtype == 0x51 and ln >= 3:
-                        tempo_us = int.from_bytes(payload[:3], "big")
+                        tempo_events.append((cur, int.from_bytes(payload[:3], "big")))
                     elif mtype == 0x2F:
                         max_tick = max(max_tick, cur)
                 elif ev in (0xF0, 0xF7):  # sysex
@@ -346,16 +376,34 @@ def midi_smf(path: str) -> dict:
             break  # truncated track — keep what we have
         pos = end
     if division and max_tick:
-        out["duration_ms"] = max_tick * tempo_us // (division * 1000)
+        # R6-7: accumulate Δticks × tempo between tempo changes (the old
+        # "last tempo × all ticks" drifted on pieces with tempo maps:
+        # 480 ticks @500000 + 480 @250000 @480dpi read 500 ms instead of 750).
+        tempo_events.sort()
+        acc_ms = 0.0
+        prev_t, prev_T = 0, 500_000  # SMF default tempo
+        for t, T in tempo_events:
+            if t >= max_tick:
+                break
+            acc_ms += (t - prev_t) * prev_T / (division * 1000)
+            prev_t, prev_T = t, T
+        if max_tick > prev_t:
+            acc_ms += (max_tick - prev_t) * prev_T / (division * 1000)
+        out["duration_ms"] = int(acc_ms)
     if texts:
         out["text_body"] = "\n".join(texts)
     return out
 
 
 _SVG_ROOT_RE = re.compile(r"<svg\b[^>]*>", re.I)
+# R6-1: both quotes (single + double) and an optional ``px`` suffix, with the
+# closing quote REQUIRED — the old ``(?![%a-z])`` lookahead backtracked a digit
+# instead of failing, so ``width="100%"`` yielded 10 and ``width="240px"``
+# yielded 24. Now ``%``/``pt``/``em``/… simply don't match → viewBox fallback.
 _SVG_ATTR_RE = lambda attr: re.compile(  # noqa: E731
-    attr + r"""\s*=\s*"\s*([\d.]+)\s*(?![%a-z])""", re.I)
-_SVG_VIEWBOX_RE = re.compile(r'viewBox\s*=\s*"[-\d.,\s]+?([\d.]+)[,\s]+([\d.]+)"', re.I)
+    attr + r"""\s*=\s*["']\s*([\d.]+)\s*(?:px)?\s*["']""", re.I)
+_SVG_VIEWBOX_RE = re.compile(
+    r"""viewBox\s*=\s*["'][-\d.,\s]+?([\d.]+)[,\s]+([\d.]+)["']""", re.I)
 
 
 def svg_dims(path: str) -> dict:
@@ -389,14 +437,18 @@ def svg_dims(path: str) -> dict:
 
 
 def ipynb_cells(path: str) -> dict:
-    """Notebook JSON -> cells[].source joined (A-2)."""
+    """Notebook JSON -> cells[].source joined (A-2). v4 ``cells[]`` or v3
+    ``worksheets[].cells[]`` (R6-4)."""
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             nb = json.load(f)
     except (OSError, ValueError):
         return {}
     parts = []
-    for cell in (nb.get("cells") or []):
+    cells = nb.get("cells") or [
+        c for ws in (nb.get("worksheets") or []) for c in (ws.get("cells") or [])
+    ]
+    for cell in cells:
         src = cell.get("source") or []
         parts.append("".join(src) if isinstance(src, list) else str(src))
     body = "\n".join(parts).strip()
@@ -478,12 +530,19 @@ def extract_asset(conn: sqlite3.Connection, asset_id: int, abspath: str,
     text_body: str | None = None
 
     res: dict = {}
+    ran_ok = False
     if fmt and fmt.extractor:
         fn = formats.EXTRACTORS.get(fmt.extractor)
         if fn:
             try:
                 res = fn(abspath) or {}
-            except Exception:
+                ran_ok = True
+            except Exception as e:
+                # R6-3: surface extractor failures (the old bare except
+                # swallowed them silently — formats.d/README.md claimed
+                # `unreadable` counting). A file that parses but fails
+                # extraction is not unreadable: it lands in meta.extract.error.
+                extract_meta["error"] = f"{type(e).__name__}: {e}"
                 res = {}
     for col in ("width", "height", "duration_ms"):
         if res.get(col) is not None:
@@ -525,7 +584,7 @@ def extract_asset(conn: sqlite3.Connection, asset_id: int, abspath: str,
         if truncated:
             extract_meta["text_truncated"] = True
 
-    if updates or extract_meta:
+    if updates or extract_meta or ran_ok:
         row = conn.execute("SELECT meta FROM assets WHERE asset_id=?", (asset_id,)).fetchone()
         try:
             meta = json.loads(row["meta"]) if row and row["meta"] else {}
@@ -535,6 +594,14 @@ def extract_asset(conn: sqlite3.Connection, asset_id: int, abspath: str,
             meta = {}
         if extract_meta:
             meta.setdefault("extract", {}).update(extract_meta)
+        ex = meta.get("extract")
+        if ran_ok and isinstance(ex, dict) and "error" in ex:
+            # R6-3: a clean re-run (e.g. --reextract after fixing a drop-in)
+            # clears the stale error marker — keyed off ran_ok, not the else
+            # branch, because this run may also write fresh extract keys
+            ex.pop("error")
+            if not ex:
+                meta.pop("extract", None)
         sets, params = [], []
         for col in ("width", "height", "duration_ms", "mime"):
             if col in updates:

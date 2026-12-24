@@ -39,6 +39,7 @@ _TOOLS = [
         "inputSchema": _schema({
             "roots": {"type": "array", "items": {"type": "string"}, "description": "root names; default: all registered"},
             "rehash": {"type": "boolean", "description": "force re-hash even when scan_state hits"},
+            "reextract": {"type": "boolean", "description": "re-run extractors on unchanged files (backfill dims/text)"},
             "limit": {"type": "integer", "description": "max files to consider"},
         }),
     },
@@ -184,7 +185,8 @@ TOOL_FUNCS = {}
 
 def _tool_scan(conn, args):
     return scan_mod.scan(conn, roots=args.get("roots") or None,
-                         rehash=bool(args.get("rehash")), limit=args.get("limit"))
+                         rehash=bool(args.get("rehash")), limit=args.get("limit"),
+                         reextract=bool(args.get("reextract")))
 
 
 def _tool_search(conn, args):

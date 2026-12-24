@@ -10,7 +10,7 @@ via JSON output. `--db` works **before or after** the subcommand
 ```text
 ae init [--db …]
 ae root add <name> <path> | root list | root remove <name> [--force]
-ae scan [root…] [--all] [--rehash] [--limit N] [--json]
+ae scan [root…] [--all] [--rehash] [--reextract] [--limit N] [--json]
 ae adopt-manifest <manifest.jsonl> [--json]
 ae adopt-listscan <list-scan.json> [--root NAME] [--json]
 ae infer-relations [--rule NAME] [--dry-run] [--json]

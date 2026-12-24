@@ -54,6 +54,7 @@ class ScanSummary:
     missing: int = 0
     unreadable: int = 0  # dangling symlinks / vanished files (lstat ok, open fails)
     superseded: int = 0  # stale locations dropped when a path's content changed
+    reextracted: int = 0  # unchanged files whose extractor re-ran (--reextract)
 
 
 COMMIT_EVERY = 500  # P2-16: scan_state lands every N files (interrupt-resumable)
@@ -180,7 +181,7 @@ def _recompute_primary(conn: sqlite3.Connection, asset_id: int,
 
 
 def _process_file(conn: sqlite3.Connection, root: dict, root_name: str, rel: str,
-                  abspath: str, st: os.stat_result, rehash: bool,
+                  abspath: str, st: os.stat_result, rehash: bool, reextract: bool,
                   summary: ScanSummary, roots: dict[int, tuple[str, str]]) -> None:
     now = now_iso()
     ext = os.path.splitext(rel)[1].lower()
@@ -210,6 +211,13 @@ def _process_file(conn: sqlite3.Connection, root: dict, root_name: str, rel: str
                 (row["asset_id"],),
             )
         conn.execute("UPDATE scan_state SET scanned_at=? WHERE path=?", (now, path))
+        if reextract and row["asset_id"]:
+            # --reextract: unchanged files normally skip extraction (it runs
+            # only on new/changed files) — assets scanned before an extractor
+            # existed (or a drop-in was fixed) would never get dims/text.
+            extract_mod.extract_asset(conn, row["asset_id"], path, ext)
+            search_mod.upsert_fts_row(conn, row["asset_id"])
+            summary.reextracted += 1
         return
 
     try:
@@ -308,8 +316,8 @@ def _process_file(conn: sqlite3.Connection, root: dict, root_name: str, rel: str
     )
 
 
-def _scan_root(conn: sqlite3.Connection, root: dict, rehash: bool, limit,
-               summary: ScanSummary, progress_every: int, progress_cb,
+def _scan_root(conn: sqlite3.Connection, root: dict, rehash: bool, reextract: bool,
+               limit, summary: ScanSummary, progress_every: int, progress_cb,
                roots: dict[int, tuple[str, str]]) -> int | None:
     root_path = root["path"]
     root_name = root["name"]
@@ -344,7 +352,8 @@ def _scan_root(conn: sqlite3.Connection, root: dict, rehash: bool, limit,
             if st.st_size == 0:
                 continue  # zero-byte skip
             summary.scanned += 1
-            _process_file(conn, root, root_name, rel, abspath, st, rehash, summary, roots)
+            _process_file(conn, root, root_name, rel, abspath, st, rehash, reextract,
+                          summary, roots)
             if summary.scanned % COMMIT_EVERY == 0:
                 conn.commit()  # P2-16: resumable mid-root
             if progress_cb and summary.scanned % progress_every == 0:
@@ -384,8 +393,10 @@ def _missing_pass(conn: sqlite3.Connection, root_ids: list[int]) -> int:
 
 def scan(conn: sqlite3.Connection, roots: list[str] | None = None, rehash: bool = False,
          limit: int | None = None, progress_every: int = 1000,
-         progress_cb=None) -> dict:
-    """Scan registered roots (or the named ones). Returns a summary dict."""
+         progress_cb=None, reextract: bool = False) -> dict:
+    """Scan registered roots (or the named ones). Returns a summary dict.
+    ``reextract`` re-runs extractors on unchanged files (backfill for assets
+    scanned before an extractor existed, or after fixing a drop-in)."""
     all_roots = [dict(r) for r in conn.execute("SELECT * FROM roots ORDER BY root_id")]
     if not all_roots:
         raise ValueError("no roots registered — use `ae root add <name> <path>`")
@@ -403,7 +414,7 @@ def scan(conn: sqlite3.Connection, roots: list[str] | None = None, rehash: bool 
     roots_map = _roots_map(conn)
     remaining = limit
     for root in selected:
-        remaining = _scan_root(conn, root, rehash, remaining, summary,
+        remaining = _scan_root(conn, root, rehash, reextract, remaining, summary,
                                progress_every, progress_cb, roots_map)
         if remaining is not None and remaining <= 0:
             break

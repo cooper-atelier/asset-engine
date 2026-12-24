@@ -146,11 +146,17 @@ cells. `MIME_OVERRIDES` fixes mimetypes' wrong guesses (.ts etc.).
    and `register_extractor(name, fn)`.
 3. Run the B.4 guards (`pytest tests/test_formats.py::test_registry_guards`
    covers well-formedness, derived-set equality, no bare-ext subtype) and
-   the text-row guard (`test_text_exts_get_texts`).
+   the text-row guard (`test_text_exts_get_texts`). If the format is a
+   render container, keep `formats.RENDER_EXTS` pinned by
+   `test_render_exts_set` (R7-1: the flag once silently widened it 4 → 7).
 4. Third-party/heavy formats stay L0: external tool → `ae annotate
    --text-file` / `ae import` / `ae relate`. L2 drop-ins: `formats.d/*.py`
    (package dir or `$AE_FORMATS_D`) calling `register`/`register_extractor`;
-   broken modules are skipped at load.
+   import failures are skipped at load, call failures land in
+   `meta.extract.error` (R6-3).
+5. Backfill: extraction only runs on new/changed files — existing assets
+   get the new format via `ae scan --reextract` (re-runs extractors on
+   unchanged files; a clean re-run clears stale `meta.extract.error`).
 
 ## Agent workflow (fetch / deposit)
 

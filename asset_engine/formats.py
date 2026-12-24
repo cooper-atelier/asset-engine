@@ -76,11 +76,16 @@ register([".gif"], Format(kind="animation", subtype="animation", dhash=True, ren
 register([".svg"], Format(kind="vector", subtype="svg", text=True, markup=True,
                           extractor="svg_dims"))
 
-# video: mp4-family boxes parse; matroska/avi have no stdlib duration walk
+# video: mp4-family boxes parse; matroska/avi have no stdlib duration walk.
+# R7-1: render=True stays on the ORIGINAL four render containers
+# (.mp4/.mov/.gif/.webm) — the flag once covered the whole video group and
+# silently widened RENDER_EXTS to 7 (.mkv/.avi/.m4v became render candidates
+# in optimize/relations). Promoting one is a one-line flag change + the
+# set assertion in tests/test_formats.py::test_render_exts_set.
 register([".mp4", ".mov"], Format(kind="video", subtype="video", extractor="mp4_boxes",
                                   render=True))
-register([".webm", ".mkv", ".avi", ".m4v"], Format(kind="video", subtype="video",
-                                                   render=True))
+register([".webm"], Format(kind="video", subtype="video", render=True))
+register([".mkv", ".avi", ".m4v"], Format(kind="video", subtype="video"))
 
 # audio
 register([".mp3"], Format(kind="audio", subtype="mp3", extractor="mp3_frames"))
@@ -139,8 +144,8 @@ register([".pdf", ".epub", ".djvu"], Format(kind="doc", subtype="ebook", ebook=T
 register([".ttf", ".otf", ".woff", ".woff2"], Format(kind="font", subtype="font"))
 
 # data
-register([".json", ".yml"], Format(kind="data", subtype="json", text=True))
-register([".yaml"], Format(kind="data", subtype="yaml", text=True))
+register([".json"], Format(kind="data", subtype="json", text=True))
+register([".yaml", ".yml"], Format(kind="data", subtype="yaml", text=True))  # R6-5
 register([".csv"], Format(kind="data", subtype="csv", text=True))
 register([".tsv"], Format(kind="data", subtype="tsv"))
 register([".log"], Format(kind="data", subtype="log", text=True))

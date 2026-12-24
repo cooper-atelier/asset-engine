@@ -151,6 +151,7 @@ def _cmd_scan(conn, args) -> int:
         limit=args.limit,
         progress_every=5000,
         progress_cb=None if args.json else progress,
+        reextract=args.reextract,
     )
     _out(args, summary,
          _table([summary], ["scanned", "hashed", "new", "updated", "unchanged",
@@ -814,6 +815,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("roots", nargs="*", help="root names (default: all)")
     sp.add_argument("--all", action="store_true", help="scan all registered roots")
     sp.add_argument("--rehash", action="store_true")
+    sp.add_argument("--reextract", action="store_true",
+                    help="re-run extractors on unchanged files (backfill dims/text "
+                         "for assets scanned before an extractor existed)")
     sp.add_argument("--limit", type=int)
     sp.add_argument("--json", action="store_true")
 

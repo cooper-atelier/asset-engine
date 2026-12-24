@@ -78,6 +78,10 @@ data/assets.db       # the engine DB (gitignored)
 - `scan_state` (path → inode/size/mtime_ns/sha256) makes rescans resumable:
   unchanged files skip hashing; committed every 500 files, so interrupted
   scans resume mid-root.
+- Extraction runs on new/changed files only; `scan --reextract` re-runs
+  extractors on unchanged files (backfill for assets scanned before an
+  extractor existed, or after fixing a drop-in — a clean re-run also clears
+  a stale `meta.extract.error`).
 - Identity: sha256. Hardlinks across roots collapse to one asset with N
   locations. `is_primary`: a location under a `library/` path segment (the
   curated copy) wins, else first inserted — no root-name hardcoding.
@@ -138,19 +142,21 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 ## Tests
 
 ```sh
-uv run pytest tests/ -q        # 101 tests, seconds
+uv run pytest tests/ -q        # 111 tests, seconds
 ```
 
 Fixture corpus (`tests/conftest.py`): a generic book tree (source ebook,
 chapter md + translation, fig PNGs, manim render mp4, scripts, hardlink
-pair, version pair). Suites: per-module basics, review-round regressions
-keyed to IDs (P0-1…P2-20, N1–N11, R3-1…R3-4, R4-1…R4-3, R5-1…R5-5), format
-registry tests (A-1…A-8 coverage + B.4 guards + drop-in loader), a
-write→read-back matrix (every mutating command read back through
-search/get/export), a seeded 150-step invariant sequence, a mixed-ops
-gauntlet (optimize verdict / import / quarantine / root churn), CLI↔MCP
-parity, query/ref fuzz, feature tests, and the AST dead-name guard
-(`test_dead_names.py`, REVIEW C.1).
+pair, version pair) + committed real audio fixtures (`tests/fixtures/`:
+2 s stereo vorbis-in-Ogg + FLAC). Suites: per-module basics,
+review-round regressions keyed to IDs (P0-1…P2-20, N1–N11, R3-1…R3-4,
+R4-1…R4-3, R5-1…R5-5, R6-1…R6-7 + R7-1), format registry tests
+(A-1…A-8 coverage + B.4 guards + drop-in loader + extractor-error
+lifecycle), a write→read-back matrix (every mutating command read back
+through search/get/export), a seeded 150-step invariant sequence, a
+mixed-ops gauntlet (optimize verdict / import / quarantine / root churn),
+CLI↔MCP parity, query/ref fuzz, feature tests, and the AST dead-name
+guard (`test_dead_names.py`, REVIEW C.1).
 
 ## MCP server (`ae mcp`)
 

@@ -23,6 +23,11 @@ Contract:
 - extractor = pure `(abspath) -> dict`; may return any of
   `width`, `height`, `duration_ms`, `mime`, `format`, `text_body`.
   Read-only — never touches the DB or writes files.
-- a broken module (import or call error) is skipped / counted
-  `unreadable`; it cannot corrupt the library.
+- a module that fails at **import** time is skipped at load (isolated);
+  an extractor that raises at **call** time is recorded as
+  `meta.extract.error` on the asset (R6-3 — a file that parses but fails
+  extraction is not `unreadable`; a clean re-run via
+  `ae scan --reextract` clears the marker). Neither can corrupt the library.
 - DB writes happen only in `extract.extract_asset`.
+- backfill: existing assets are only extracted when new/changed — after
+  adding a format, run `ae scan --reextract` (or touch the files).

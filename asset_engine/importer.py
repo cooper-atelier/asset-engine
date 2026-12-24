@@ -232,7 +232,8 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
                         rrel = os.path.relpath(cand, root_row["path"]).replace(os.sep, "/")
                         scan_mod._process_file(
                             conn, root_row, root_name, rrel, cand,
-                            os.stat(cand, follow_symlinks=False), False, summary, roots_map,
+                            os.stat(cand, follow_symlinks=False), False, False,
+                            summary, roots_map,
                         )
                         dest, status = cand, "relocated"
                 # N2: deposit metadata applies to present files too — the
@@ -266,7 +267,7 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
         rel = os.path.relpath(dest, root_row["path"]).replace(os.sep, "/")
         dst_st = os.stat(dest, follow_symlinks=False)
         scan_mod._process_file(conn, root_row, root_name, rel, dest, dst_st,
-                               False, summary, roots_map)
+                               False, False, summary, roots_map)  # rehash, reextract
         # locate the fresh asset (sha is unique per file)
         r = conn.execute("SELECT asset_id FROM assets WHERE sha256=?", (sha,)).fetchone()
         asset_id = r["asset_id"]

@@ -239,3 +239,184 @@ def test_dropin_loader(tmp_path, monkeypatch):
     finally:
         formats.FORMATS.pop(".xyz", None)
         formats.EXTRACTORS.pop("xyz_probe", None)
+
+# ============================================================ round 7 (R6/R7)
+
+# ------------------------------------------------------------ R7-1 render set
+
+def test_render_exts_set():
+    """R7-1: the render flag once covered the whole video group and silently
+    widened RENDER_EXTS 4 -> 7 (.mkv/.avi/.m4v became render candidates).
+    Pinned: promoting a container is a deliberate one-line change with this
+    test updated in the same commit."""
+    assert formats.RENDER_EXTS == (".gif", ".mov", ".mp4", ".webm")  # sorted
+
+
+# ------------------------------------------------------------ R6-1 svg variants
+
+def test_svg_dims_variants(tmp_path):
+    cases = [
+        ('<svg width="100%" height="100%" viewBox="0 0 300 150"><rect/></svg>',
+         (300, 150)),  # % doesn't match -> viewBox fallback (old: 10x10)
+        ('<svg width="240px" height="120px"><rect/></svg>', (240, 120)),  # old: 24x12
+        ("<svg width='240' height='120'><rect/></svg>", (240, 120)),       # single quotes
+        ('<svg width="240" height="120"><rect/></svg>', (240, 120)),       # double quotes
+        ("<svg viewBox='0 0 320 200'><rect/></svg>", (320, 200)),          # vb single quotes
+    ]
+    for i, (svg, want) in enumerate(cases):
+        p = tmp_path / f"v{i}.svg"
+        p.write_text(svg, encoding="utf-8")
+        got = extract_mod.svg_dims(str(p))
+        assert (got.get("width"), got.get("height")) == want, (svg, got)
+
+
+# ------------------------------------------------------------ R6-2 flac / R6-6 ogg
+
+def _synthetic_flac(rate: int, total_samples: int, ch: int = 2, bps: int = 16) -> bytes:
+    """fLaC + STREAMINFO(34). Payload bit layout (MSB-first):
+    bits 80-99 rate(20) · 100-102 ch-1(3) · 103-107 bps-1(5) · 108-143
+    total_samples(36) — i.e. si[10]=rate>>12, si[11]=(rate>>4)&0xFF,
+    si[12]=(rate&0xF)<<4 | (ch-1)<<1 | (bps-1)>>4, si[13]=(bps-1&0xF)<<4 |
+    ts>>32, si[14:18]=ts low 32."""
+    si = bytearray(34)
+    si[0:2] = (4096).to_bytes(2, "big")  # min block
+    si[2:4] = (4096).to_bytes(2, "big")  # max block
+    si[10] = (rate >> 12) & 0xFF
+    si[11] = (rate >> 4) & 0xFF
+    si[12] = ((rate & 0xF) << 4) | ((ch - 1) << 1) | ((bps - 1) >> 4)
+    si[13] = ((bps - 1) & 0xF) << 4 | ((total_samples >> 32) & 0xF)
+    si[14:18] = (total_samples & 0xFFFFFFFF).to_bytes(4, "big")
+    # block header is 4 bytes: flags/type + 3-byte length (34)
+    return b"fLaC" + bytes([0x00, 0x00, 0x00, 0x22]) + bytes(si)
+
+
+def test_flac_duration_synthetic_and_real(tmp_path):
+    p = tmp_path / "t.flac"
+    p.write_bytes(_synthetic_flac(44100, 88200))
+    assert extract_mod.flac_duration_ms(str(p)) == 2000
+    # the old 28-bit read (si[10:14] >> 4) yields 7 ms on this exact stream
+    fixture = os.path.join(os.path.dirname(__file__), "fixtures", "tone.flac")
+    if os.path.exists(fixture):
+        assert extract_mod.flac_duration_ms(fixture) == 2000
+
+
+def _ogg_page(seq: int, granule: int, payload: bytes, ht: int = 0) -> bytes:
+    nsegs = max(1, (len(payload) + 254) // 255)
+    segs = [min(255, len(payload) - 255 * i) for i in range(nsegs)]
+    return (b"OggS" + bytes([0, ht])
+            + granule.to_bytes(8, "little", signed=True)
+            + (1).to_bytes(4, "little") + seq.to_bytes(4, "little")
+            + (0).to_bytes(4, "little")  # crc — the parser does not verify
+            + bytes([nsegs]) + bytes(segs) + payload)
+
+
+def test_ogg_duration_vorbis_synthetic(tmp_path):
+    ident = (b"\x01vorbis" + (0).to_bytes(4, "little") + bytes([2])
+             + (44100).to_bytes(4, "little") + bytes(14))  # exactly 30 bytes
+    assert len(ident) == 30
+    stream = _ogg_page(0, 0, ident) + _ogg_page(1, 88200, b"\x01" + bytes(20), ht=4)
+    p = tmp_path / "t.ogg"
+    p.write_bytes(stream)
+    assert extract_mod.ogg_duration_ms(str(p)) == 2000
+
+
+def test_ogg_duration_opus_synthetic(tmp_path):
+    head = (b"OpusHead" + bytes([1, 2]) + (312).to_bytes(2, "little")
+            + (48000).to_bytes(4, "little") + bytes(4))
+    stream = _ogg_page(0, 0, head) + _ogg_page(1, 96312, b"\x01" + bytes(20), ht=4)
+    p = tmp_path / "t.opus"
+    p.write_bytes(stream)
+    # (96312 - 312) / 48000 = 2.0 s exactly
+    assert extract_mod.ogg_duration_ms(str(p)) == 2000
+
+
+def test_ogg_duration_real_fixture():
+    fixture = os.path.join(os.path.dirname(__file__), "fixtures", "tone.ogg")
+    if os.path.exists(fixture):  # committed 2 s stereo vorbis (ffmpeg)
+        d = extract_mod.ogg_duration_ms(fixture)
+        assert d is not None and 1999 <= d <= 2002  # encoder granule padding
+
+
+# ------------------------------------------------------------ R6-4 / R6-5
+
+def test_ipynb_v3_and_yml_subtype(tmp_path):
+    nb = {"worksheets": [{"cells": [{"source": ["v3 ", "cell"]},
+                                    {"source": "more"}]}]}
+    p = tmp_path / "v3.ipynb"
+    p.write_text(json.dumps(nb), encoding="utf-8")
+    assert extract_mod.ipynb_cells(str(p)) == {"text_body": "v3 cell\nmore"}
+    assert formats.get(".yml").subtype == "yaml"
+    assert formats.get(".yaml").subtype == "yaml"
+    assert formats.get(".json").subtype == "json"
+
+
+# ------------------------------------------------------------ R6-7 midi tempo map
+
+def test_midi_tempo_map(tmp_path):
+    def vlq(n: int) -> bytes:
+        out = [n & 0x7F]
+        n >>= 7
+        while n:
+            out.append((n & 0x7F) | 0x80)
+            n >>= 7
+        return bytes(reversed(out))
+
+    track = (vlq(0) + b"\xff\x51\x03" + (500000).to_bytes(3, "big")
+             + vlq(480) + b"\xff\x51\x03" + (250000).to_bytes(3, "big")
+             + vlq(480) + b"\xff\x2f\x00")
+    smf = (b"MThd" + (6).to_bytes(4, "big") + (0).to_bytes(2, "big")
+           + (1).to_bytes(2, "big") + (480).to_bytes(2, "big")
+           + b"MTrk" + len(track).to_bytes(4, "big") + track)
+    p = tmp_path / "t.mid"
+    p.write_bytes(smf)
+    # 480 ticks @500000µs + 480 ticks @250000µs @480 dpi = 500 + 250 ms
+    # (the old last-tempo estimate read 500)
+    assert extract_mod.midi_smf(str(p))["duration_ms"] == 750
+
+
+# ------------------------------------------------------------ R6-3 extractor errors
+
+def test_extractor_error_recorded_and_cleared(env, tmp_path, monkeypatch):
+    xyz = env.root / "thing.xyz"
+    xyz.write_bytes(b"xyz\n")
+    d = tmp_path / "fd"
+    d.mkdir()
+    (d / "boom.py").write_text(
+        "from asset_engine import formats\n"
+        "def boom(p):\n"
+        "    raise ValueError('boom')\n"
+        "formats.register_extractor('xyz_probe', boom)\n"
+        "formats.register(['.xyz'], formats.Format(kind='3d', subtype='xyz', "
+        "extractor='xyz_probe'))\n", encoding="utf-8")
+    monkeypatch.setenv("AE_FORMATS_D", str(d))
+    try:
+        formats.load_dropins()
+        scan_mod.scan(env.conn, roots=["corpus"])
+        aid = env.asset_at("thing.xyz")
+        meta = json.loads(env.conn.execute(
+            "SELECT meta FROM assets WHERE asset_id=?", (aid,)).fetchone()[0] or "{}")
+        assert "boom" in meta.get("extract", {}).get("error", "")
+        # clean re-run (the --reextract path) clears the stale marker
+        (d / "boom.py").write_text(
+            "from asset_engine import formats\n"
+            "formats.register_extractor('xyz_probe', lambda p: {'text_body': 'ok'})\n"
+            "formats.register(['.xyz'], formats.Format(kind='3d', subtype='xyz', "
+            "extractor='xyz_probe'))\n", encoding="utf-8")
+        formats.load_dropins()  # re-registers the clean extractor
+        extract_mod.extract_asset(env.conn, aid, str(xyz), ".xyz")
+        meta = json.loads(env.conn.execute(
+            "SELECT meta FROM assets WHERE asset_id=?", (aid,)).fetchone()[0] or "{}")
+        assert "error" not in meta.get("extract", {})
+    finally:
+        formats.FORMATS.pop(".xyz", None)
+        formats.EXTRACTORS.pop("xyz_probe", None)
+
+
+# ------------------------------------------------------------ --reextract plumbing
+
+def test_scan_reextract(env):
+    s1 = scan_mod.scan(env.conn, roots=["corpus"])
+    assert s1["reextracted"] == 0
+    s2 = scan_mod.scan(env.conn, roots=["corpus"], reextract=True)
+    assert s2["new"] == 0 and s2["unchanged"] == s1["unchanged"]
+    assert s2["reextracted"] == s2["unchanged"]

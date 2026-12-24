@@ -1,9 +1,9 @@
 # asset-engine 评审报告
 
-- 评审日期：2026-12-24（15:0x → 16:5x → 17:3x → 18:1x → 19:1x → **第六轮 20:56 / 21:1x**）
-- 被测版本：`asset-engine 0.1.0`；34 → 58 → 69 → 75 → 89 → **100 tests**；`asset_engine/` **6,299 行**；schema v2；新增 `formats.py`（193 行注册表）、`formats.d/`、`tests/test_formats.py`、`tests/test_matrix.py`
-- 结果：R5-1…R5-5 全修 + 附录 A/B 全部交付（注册表 + 6 个新 extractor + drop-in）；新发现 **R6-1…R6-7（2 个 P2，其余 P3）**
-- 总评：**8.5 / 10**（详见文末《评分》；附录 A 素材格式覆盖 / 附录 B 可扩充性 / **附录 C 精简空间**）
+- 评审日期：2026-12-24（15:0x → 16:5x → 17:3x → 18:1x → 19:1x → 20:56 / 21:1x → **第七轮 21:39 / 21:5x**）
+- 被测版本：`asset-engine 0.1.0`；34 → 58 → 69 → 75 → 89 → 100 → **101 tests**；`asset_engine/` **6,049 行**（−250）；schema v2；`formats.py` 注册表 + `formats.d/` + `tests/test_dead_names.py`（AST 死名守卫）
+- 结果：R5-1…R5-5 全修 + 附录 A/B 全部交付 → R6-1…R6-7（2 P2 未修）→ **第七轮：附录 C 的 C.1/C.2/C.3 全部交付（引擎 6,299 → 6,049 行，+AST 死名守卫，101 tests）**，新发现 **R7-1（1 个 P2）**
+- 总评：**8.5 / 10**（详见文末《评分》；附录 A 素材格式覆盖 / 附录 B 可扩充性 / 附录 C 精简空间）
 - 测试语料：[`pdoom-video-main`](/Users/dino/Documents/Tools/pdoom-video-main)（23 MB / 157 个文件：58 `.ts`、42 `.ttf`、14 `.jpg`、11 `.py`、8 `.svg`、8 `.json`、6 `.md`、2 `.mp3` 等）
 - 测试方式：独立临时库（`/tmp/aetest/`），**未触碰**项目自带的 `data/assets.db`（423 MB，32,476 assets / 62,973 locations）
 - 复现命令均假设 `export AE_DB=/tmp/aetest/test.db`（原因见 P1-7）
@@ -937,6 +937,13 @@ viewBox="0,0,320,200"                             → {'width': 320, 'height': 2
 
 **建议** `rf'''{attr}\s*=\s*["']\s*([\d.]+)\s*(?:px)?\s*["']'''`（不匹配 `%` 直接失败 → 回落 viewBox），并补 4 条变体测试（`%`、`px`、单引号、`%`+viewBox）。
 
+**补充（第七轮实测，回应「为什么没修、是否有冲突」）**
+
+- **无冲突、无阻塞**：把两处修复打在仓库副本上（`/tmp/aetest/fixcheck`）后 **101 tests 仍全绿**，且四个变体全部正确：`100%`+viewBox → `300×150`、`240px` → `240×120`、单引号 `width='240'` → `240×120`、`width="240"` → `240×120`；真实 2 s FLAC → `2000 ms`。
+- **修复要改两处正则**（上条建议只写了第一处）：`_SVG_VIEWBOX_RE` 同样只认双引号（`viewBox='0 0 300 150'` → `{}`），需把引号类改成 `["']`；`pt`/`em` 单位仍按「不支持 → 回落 viewBox」处理即可。
+- **没有测试锁死旧行为**：`tests/test_formats.py::test_svg_dims` 只断言 `width="240"`（双引号）与双引号 viewBox，`grep flac tests/` 为空 —— 所以修不修都不影响现有断言，不动它的原因只能是排期（本轮提交标题/内容都是「REVIEW appendix C」，R6 的修复列在《第六轮待办》里）。
+- 唯一需要拍板的小决定（不是冲突）：SVG 单位策略（`%` → 回落 viewBox、`px` 接受、`pt/mm/cm/em` → 回落或换算）、`flac` 的 `max_block` 回退公式要不要删/改对、以及 CI 里怎么放 FLAC/OGG 用例（建议直接 commit 一个 0.1 s 的小 FLAC/OGG 二进制，或合成 STREAMINFO 头，不要依赖 runner 装 ffmpeg/afconvert）。
+
 ### R6-2【P2】`flac_duration_ms` 采样率位宽取错（`si[10:14] >> 4` = 28 位而非 20 位）→ 真实 FLAC 2 秒算成 **7 ms**
 
 ```sh
@@ -986,40 +993,115 @@ README 写「a broken module (import or call error) is skipped / counted `unread
 
 ---
 
+---
+
+# 第七轮复审（提交 7b41f39，21:39 · 附录 C 落地）
+
+`git show --stat`：`model.py` −146、`rules.py` −97、`db.py` −25、`search.py` −29、`optimize.py`/`sidecars.py`/`exporting.py`/`relations.py` 小改、新增 `tests/test_dead_names.py`（100 行）；**101 tests 全绿**；`asset_engine/` **6,299 → 6,049 行（−250，估计 −190）**。
+
+## 1. 附录 C 交付复测
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| C.1 `model.py` 死 dataclass | ✅ | 177 → **40 行**；只剩 `SOURCE_RANK`/`norm_tag`（NFC）/`split_tag`/`tag_display`；`dataclasses` import 也随之删 |
+| C.1 `db.py` `asdataclass`/`row_dict` | ✅ | 已删；`db.py` 511 → 506 行（含新增 `primary_path`） |
+| C.1 `rules.py` 残留 | ✅ | `parse_rel`/`normalize_license`/`md_tags` 已删；另外**自查出连带死掉的** `tokenize`/`STOP_TOKENS`/`TOPIC_STYLES`（`md_tags` 一走它们就没人用了——我上一轮「删前扫描」确实没标出来，这条自纠正是对的）；rules.py 347 → 250 行 |
+| C.1 `optimize.py` `QUARANTINABLE` | ✅ | 已删 |
+| C.1 `AGENTS.md` 模块表 | ✅ | `model.py` 行不再说 dataclasses、`db.py` 行不再说 `asdataclass` |
+| C.1 AST 守卫 | ✅ | `tests/test_dead_names.py`：扫 `asset_engine/*.py` 模块级名 vs engine+tests+pyproject 的引用（`Name`/`Attribute`/`ImportFrom`/字符串字面量/console-script）；`ALLOWLIST` 只有 `DROPINS_LOADED`；CI 跑 `pytest` 即包含 |
+| C.2 `RENDER_EXTS` 单一来源 | ⚠️ 见 R7-1 | `formats.render` 标志 + `formats.RENDER_EXTS`；`optimize.py:32`、`relations.py:23` 都改成 `formats.RENDER_EXTS`——**但集合从 4 个变 7 个** |
+| C.2 `db.primary_path` | ✅ | 新增 `db.py:248`；6 处调用（`search`×2、`sidecars`、`optimize`×3、`relations`、`exporting`、`importer`、`cli`），旧 `search._rel_endpoint_path` 删除，`test_path_command` 同步改调 `dbmod.primary_path` |
+| C.2 `like_escape` 公开 | ✅ | `search.py:38` 改名，`cli.py:292` 改调 |
+| C.3 文档去重 | ✅ | `AGENTS.md` 179 → 172 行（`db gc` 选择条件/FTS tokenizer/MCP wire 只留 1 行指针 → `contract.md` §…），contract.md 175 → 187 行；REVIEW 保留为账本（选的是我给的 option 2） |
+
+**行为不变性验证（我自己跑的）**
+
+- `pytest`：**101 passed**；`test_dead_names.py` 单独 1 passed。
+- 真实库副本（32,476 assets）：`infer-relations --dry-run` → `{generated-by:3918, translation-of:431, version-of:444, part-of:12120, ocr-hint:0}`；`optimize report` → `{render-generated:3918, render-orphan:2189, version-supersede:444, ocr-noise:43, generator-keep:77}`；`db gc --days 30 --dry-run` → 0；`scan --all` → `scanned 62976 / unchanged 62973`；`report duplicates --near` → `images 13693, exact_group_assets 789, total_pairs 4205`，**42.9 MB RSS**；`export --format bibtex` 正常 —— 与提交说明的数字**完全一致**。
+- pdoom 语料 facet 分布（`category|subtype|topic` top-8）重构前后逐行一致（`r8p.db` vs `r9f.db`）。
+- 我另跑 40 步混合 fuzz（write/delete/restore/touch/gc/rehash/import/optimize）→ **0 违规**；格式语料（`.svg/.frag/.wgsl/.gltf/.glb/.obj/.ipynb/.mid/.strudel/.tidal/.mjs/.jpg`）的分类/尺寸/时长/正文与前一轮一致；search 语义（多词 AND、引号、`%`、`makeTimeline`/`yieldChannel`）、alias 搜索与 `tag add <alias>` 全部保持。
+
+**守卫本身的行为（实测，含其对偏置的说明）**
+
+| 场景 | 结果 |
+|---|---|
+| 加一个从未引用的模块级函数 | ❌ FAIL（正确） |
+| 加一个从未引用的模块级常量 `DEAD_CONST = 5` | ❌ FAIL（正确） |
+| 加一个死函数，但别处函数里有同名局部变量 `shadowed_name = 42` | ✅ PASS（**遮蔽**，与你说明一致：宁漏不假阳） |
+| 死函数名只作为精确字符串字面量出现（`{"str_disp": 1}`） | 该函数 PASS（字符串分派场景需要）；同文件新建的 `_MAP` 本身 ❌ FAIL（正确） |
+| 死函数名只在句子里被提到（docstring 句子） | ❌ FAIL（正确，句内提及不算引用） |
+| 函数只在 f-string 里被调用 `f"{fstring_used()}"` | PASS（正确，`Name` 节点被计到） |
+
+**遮蔽在今天有没有藏东西？** 我另跑了更严的统计（把「弱引用」分离出来：无限定 `attr`、函数内同名 `Store`、字符串匹配 vs 强引用：`ast.Name(Load)`/限定属性/`ImportFrom`/pyproject）：`asset_engine/` 共 **247 个模块级名字，0 个只靠弱引用活着** —— 也就是说「局部同名遮蔽」这个偏置目前没有掩盖任何死代码，可以接受。可选的收紧办法（若以后想）：用 `symtable`/作用域解析只把 `Load` 计数，但会把「字典键/字符串分派」弄坏，需要更复杂的例外表 —— 现在这版够用。
+
+## 2. 第七轮新发现
+
+### R7-1【P2】C.2 的 `render=True` 把 `RENDER_EXTS` 从 4 个扩到 7 个（`.avi/.mkv/.m4v` 也成了「渲染容器」）—— 这不是「不改变功能」
+
+```text
+旧：RENDER_EXTS = (".mp4", ".mov", ".gif", ".webm")            # optimize.py:31 与 relations.py:22 两份
+新：formats.RENDER_EXTS = ('.avi', '.gif', '.m4v', '.mkv', '.mov', '.mp4', '.webm')
+    ← 是给整个 video 组 [".webm", ".mkv", ".avi", ".m4v"] 都打了 render=True
+```
+
+**实测后果**（合成语料 `book/media/videos/Scene/…` + `book/scripts/Scene.py`）：
+- `optimize report`：`.mkv/.avi/.m4v` 现在会被提 `render-orphan` 的 3 条 proposal（lifecycle + quarantine + tag）；旧版只会提 `.mp4/.mov/.gif/.webm`（我的 4 文件样本里旧版 1 个候选、新版 2 个资产 = 3 个）。
+- `infer-relations`：`generated-by` 关系从 2 条（mp4 + webm）变 **4 条**（多出 `.avi`、`.mkv`）。
+- 为什么提交里“real-DB identical”没发现：真实库只有 `.gif`×836、`.mp4`×6236，**没有** `.avi/.mkv/.m4v`（`select ext,count(*) … where ext in ('.avi','.mkv','.m4v')` → 0）。
+
+**怎么办（二选一）**：
+- 要严格「不改变功能」：把 `render=True` 只留给 `[".mp4",".mov",".gif",".webm"]`（`formats.py:74`、`:80-83` 几行改动，`RENDER_EXTS` 回到 4 个）；或
+- 认定这是有意的扩集：给 `optimize`/`relations` 补一条 `.mkv` 的用例（否则以后没人知道这是「有意」还是回归），并在 REVIEW/commit 里写明。
+
+---
+
+### 其他观察（非缺陷）
+
+- `tests/test_dead_names.py::_defs_in` 只看模块体顶层（`if/try` 块里的定义不查）——保守，只会漏不会假阳，可接受。
+- 守卫只扫 `asset_engine/*.py`（不递归子目录）；将来 `formats.d/` 真放 `.py` 时不检查，也符合「drop-in 自包含」的定位。
+- R6-1（`svg_dims` 遇 `100%` → 10×10）与 R6-2（真 FLAC 2 s → 7 ms）**仍然存在**（本次提交没碰 extractor；不是回归，但这轮不能跟着涨分）。
+
+## 3. 第七轮结论
+
+- 附录 C 的 C.1/C.2/C.3 基本按建议落地，且比我估的多删了 ~60 行（−250 vs −190），额外自查出 `tokenize/STOP_TOKENS/TOPIC_STYLES` 的连带死亡；AST 守卫已进 CI 且行为符合说明（宁漏不假阳），**今天 0 个名字靠弱引用存活**。
+- 唯一新问题是 C.2 的 `render=True` 下手过宽 → 行为变更（R7-1），且“real-DB identical”的验法天然看不到（语料里没有那三种扩展）。
+- R6-1/R6-2 **不是被冲突挡住**：我在仓库副本上打上补丁后 101 tests 仍全绿且行为正确（详见 R6-1 的补充说明）——本轮只是按附录 C 的范围交付，extractor 修复仍在《第六轮待办》里待做。
+
+---
+
 # 评分
 
-## 总评：**8.5 / 10**（第六轮）
+## 总评：**8.5 / 10**（第七轮）
 
-| 维度 | 权重 | 第六轮 | 依据 |
+| 维度 | 权重 | 第七轮 | 依据 |
 |---|---|---|---|
-| 架构与设计 | 20% | 9.5 | `formats.py` 注册表把 19 处扩展名清单收成单一来源，`rules`/`extract`/`near` 全部 `ext_set(...)` 派生；`AE_FORMATS_D` drop-in 目录（纯函数 extractor、坏模块隔离）；`MIME_OVERRIDES`。依赖仍只有 Pillow。这是五轮里结构收益最大的一次。 |
-| 数据正确性 | 25% | 8.0 | R5-1（alias 搜索全量错误）已修；R5-2/3/4 已修；无 P0/P1；我的 40 步混合 fuzz 0 违规；`makeTimeline`/`yieldChannel` 等 camelCase 可搜。扣分：**R6-1**（`svg_dims` 遇到 `width="100%"` 给 10×10、`px` 给 24×12、单引号不认）与 **R6-2**（真实 FLAC 2 s → 7 ms，采样率移位取错 8 位）——都在新写的 extractor 里。 |
-| 性能与规模 | 15% | 8.5 | `--near` 真实库 13,693 图：**1.03 GB → 42.9 MB RSS**（3.81 s，输出 `exact_groups`/`total_pairs`）；核心不变（搜索 0.17 s、reindex 7.7 s）。 |
-| 文档与契约 | 15% | 8.5 | `formats.d/README.md` 契约清楚（纯函数、不碰 DB）；`contract.md` 加「新增格式清单」；skill 同步。小出入：R6-3（README 说坏 extractor 计 `unreadable`，实测 `unreadable: 0`）。 |
-| 测试 | 15% | 8.5 | 89 → **100**；`test_matrix.py` 写→读回矩阵、`test_formats.py` 逐条对 A-1…A-8、一致性守卫在位。扣分：测试只测 happy path——`test_svg_dims` 只有 `width="240"` + viewBox，**`tests/` 里没有 flac/ogg 用例**，所以 R6-1/R6-2 直接漏过。 |
-| 工程与演进 | 10% | 9.5 | 第五轮《全部待办汇总》15 项（R5-1…5 + 3 个附录 B item + 7 个附录 A item）**一次提交全部交付**，并带 100 tests + 新 extractor；响应仍是最快的一档。 |
+| 架构与设计 | 20% | 9.5 | 附录 C 的单一来源化落地：`formats.RENDER_EXTS`（原两份）、`db.primary_path()`（原 6 处）、`like_escape`（原私有名跨模块调用）；引擎 6,299 → **6,049 行**（−250，超估 −190）；`model.py` 177 → 40。依赖仍只 Pillow。 |
+| 数据正确性 | 25% | 8.0 | 无 P0/P1；真实库 `infer-relations`/`optimize report`/`gc`/`scan`/`near` 与上轮逐项一致；pdoom facet 分布重构前后逐行一致；我跑 40 步混合 fuzz 0 违规。扣分：**R6-1/R6-2 仍未修**（`svg width="100%"`→10×10、真 FLAC 2 s→7 ms），**R7-1**（`render=True` 把 `.avi/.mkv/.m4v` 也纳入渲染容器 → optimize/relations 行为改变，不是「不改变功能」）。 |
+| 性能与规模 | 15% | 8.5 | 不变（真实库 `--near` 42.9 MB / 3.8 s、`total_pairs 4205`；搜索/reindex 同前）。 |
+| 文档与契约 | 15% | 8.5 | C.3 去重落地：AGENTS 179→172（`db gc` 选择条件/FTS tokenizer/MCP wire 指向 `contract.md`，后者 175→187）；REVIEW 保留为账本（option 2）。扣分仍是 R6-3（README 说坏 extractor 计 `unreadable`，实测 0）。 |
+| 测试 | 15% | 8.5 | 100 → **101**：新增 `tests/test_dead_names.py`（AST 死名守卫，CI 里跑）——结构性测试再加一分；我实测其行为：死函数/死常量会 FAIL，局部同名/字符串分派按说明遮蔽，句子里提及不算引用，f-string 调用算引用。扣分：SVG/FLAC 变体测试仍缺，R6-1/R6-2 依旧漏网；R7-1 这种「重构改集合」也还没有集合级断言。 |
+| 工程与演进 | 10% | 9.5 | C.1/C.2/C.3 全部交付，且**自查出**我上轮扫描没标出的连带死亡（`tokenize`/`STOP_TOKENS`/`TOPIC_STYLES`）；守卫写进 `tests/` 而不是一次性脚本，能长期防再堆积。 |
 
-加权：`0.20×9.5 + 0.25×8.0 + 0.15×8.5 + 0.15×8.5 + 0.15×8.5 + 0.10×9.5 = 8.68` → **8.5**（保守取整：两个新 P2 都落在刚写的 extractor 里，且直接原因是只测 happy path）。
+加权：`0.20×9.5 + 0.25×8.0 + 0.15×8.5×3 + 0.10×9.5 = 8.68` → **8.5**（与上轮持平：精简与守卫是净加分，但 R6-1/R6-2 未修 + 新增 R7-1 抵消了）。
 
 ## 为什么不是 9+
 
-1. **新 extractor 的边界没测**：`svg_dims` 的三种真实写法（`%`、`px`、单引号）和 FLAC 位流移位都没断言——`width="100%"` 是最常见的 SVG 写法之一，FLAC 是注册表里的正式格式。
-2. **"silently swallowed" 又出现一次**：drop-in extractor 抛异常后既不计数也不记 `meta`（R6-3），与 README 承诺不一致——`extract_asset` 的 `except Exception: res = {}` 把诊断信息全丢了。
-3. `--near` 的 CPU 时间没降（3.8 s，596 万候选仍在枚举），只降了内存；100k 图会线性涨。
+1. **R6-1 / R6-2 还在**（`svg_dims` 的 `%`/`px`/单引号、`flac` 采样率移位）——`tests/` 仍无 FLAC/OGG 用例、`test_svg_dims` 仍只有 `width="240"` 一种写法。
+2. **R7-1：重构悄悄改了行为**——`render=True` 打在整组 video 上，`RENDER_EXTS` 4 → 7；「real-DB identical」的验证方式天然看不到（真实库没有 `.avi/.mkv/.m4v`）。重构时应加一条「集合大小/内容不变」的断言。
+3. 守卫是「宁漏不假阳」策略（已说明且合理）：今天 247 个模块级名 0 个靠弱引用存活，但将来靠「局部同名」掩蔽时它不会报——如需收紧可用 `symtable` 作用域解析做 Load-only 计数。
 
 ## 为什么不是更低
 
-- R5-1 这个 P1 + R5-2…R5-5 + 附录 A/B 全部按建议修好，并做到「加格式 = 一行 `register` + 一个函数」；drop-in 的隔离边界与纯函数契约实测通过（坏模块、坏 extractor 都不影响库）。
-- 架构（单一格式注册表）、文档（formats.d 契约 + skill 清单）、演进（15 项一次交付）三项都在高位；100 tests 里有矩阵测试与逐条 A-1…A-8 覆盖。
-- 剩下问题局部且修复量极小（SVG 正则 4 行、FLAC 移位 4 字节改动 + 测试）。
+- 附录 C 三项全部交付且超预期（−250 行），含我上轮建议的 AST 守卫；行为不变性我在真实库 + pdoom 语料 + 40 步 fuzz 上三路验证通过（唯一偏差就是 R7-1）。
+- 架构（单一来源）、测试结构（守卫 + parity + 矩阵 + fuzz）、演进响应仍在高位。
+- 剩余问题都是局部小改：SVG 正则 4 行、FLAC 移位 4 字节 + fixture、`render` 集 6 行（或补测试）。
 
 ## 拿到 9+ 需要做什么
 
-1. 修 **R6-1**：`_SVG_ATTR_RE` 用 `["']` + 可选 `px`、明确拒绝 `%`（失败回落 viewBox）；加 4 条变体测试（`100%`、`px`、单引号、`%`+viewBox）。
-2. 修 **R6-2**：`flac_duration_ms` 两处 `int.from_bytes(si[10:13], "big") >> 4`；删/改 `max_block` 回退；**放一个真实最小 FLAC/OGG fixture 进 `tests/`**（`afconvert`/`ffmpeg` 造 0.2 s 即可，各 ~5 KB）。
-3. 修 **R6-3**：extractor 异常写入 `meta.extract.error` 并计 `unreadable`（或 scan 计数），与 README 对齐。
-4. 顺手：`.ipynb` v3 `worksheets[].cells`、`.yml` subtype=`yaml`、`ogg` 尾读（不整文件读入）、`opus` 时长（last granule/48000 − pre_skip）。
-5. 把「变体表」纳入测试习惯：每加一个 extractor，至少 3 个变体 + 1 个真实 fixture（本轮 SVG/FLAC 就是反例）。
+1. 修 **R6-1**（`_SVG_ATTR_RE` 支持单引号/`px`、拒绝 `%` → 回落 viewBox）+ 4 条变体测试；修 **R6-2**（两处 `si[10:13] >> 4`）+ 真 FLAC/OGG 小 fixture。
+2. 处理 **R7-1**：要么 `render=True` 只留 `.mp4/.mov/.gif/.webm`（回到 4 个），要么保留 7 个并补 `.mkv` 的 optimize/relations 用例；从此类重构加「集合断言」（`assert formats.RENDER_EXTS == (...)`）。
+3. 修 **R6-3**（extractor 异常记 `meta.extract.error` / 计 `unreadable`）与 R6-4/5/6 小项。
+4. 守卫可选收紧（`symtable` Load-only）；REVIEW 归档（82→~15 KB）仍待你决定。
 
 ---
 
@@ -1212,6 +1294,8 @@ def midi_frames(path):            # 纯函数：只读文件，返回 dict
 
 # 附录 C：精简空间（不改变功能）
 
+> **落地状态（第七轮，提交 7b41f39，21:39）：C.1 / C.2 / C.3 已交付** —— 引擎 6,299 → **6,049 行（−250，超估 −190）**，新增 `tests/test_dead_names.py` AST 守卫（101 tests）；唯一偏差是 C.2 的 `render=True` 下手过宽，见 R7-1。
+>
 > 结论：还能减，但空间在**死代码**和**文档**，不在架构。可立刻砍 ~190 行代码（3%）+ 少量重复，17 个模块的结构建议不动。
 > 扫描口径：`git ls-files` 45 个文件；`asset_engine/` **6,299 行**、`tests/` 1,865 行、Markdown 共 **142 KB**（`REVIEW.md` 82 KB 最大）。未用名字用 AST 扫「模块级定义的引用计数 == 1」。
 
