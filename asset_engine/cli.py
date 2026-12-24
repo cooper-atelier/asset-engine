@@ -678,11 +678,16 @@ def _cmd_path(conn, args) -> int:
 
 
 def _cmd_import(conn, args) -> int:
+    dropped = None
+    if args.dropped:
+        with open(os.path.abspath(os.path.expanduser(args.dropped)), encoding="utf-8") as f:
+            dropped = json.load(f)
     result = importer_mod.import_paths(
         conn, args.paths, root=args.root, to=args.to, work_id=args.work,
         role=args.role, tags=args.tags, topic=args.topic, project=args.project,
         license_=args.license_, credit=args.credit, link=args.link,
         report=args.report, recursive=args.recursive, force=args.force,
+        keep_tree=args.keep_tree, dry_run=args.dry_run, dropped=dropped,
     )
     _out(args, result)
     return 0
@@ -1075,8 +1080,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("paths", nargs="+")
     sp.add_argument("--root")
     sp.add_argument("--to", help="root-relative destination directory")
-    sp.add_argument("--work", type=int, help="attach to this work (default role: supplement)")
-    sp.add_argument("--role", default="supplement")
+    sp.add_argument("--work", type=int, help="attach to this work (default role: asset)")
+    sp.add_argument("--role", default="asset")
     sp.add_argument("--tag", action="append", dest="tags")
     sp.add_argument("--topic")
     sp.add_argument("--project")
@@ -1084,7 +1089,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--credit")
     sp.add_argument("--link", choices=("hardlink", "copy", "move"), default="hardlink")
     sp.add_argument("--report", help="write the deposit record JSON here")
-    sp.add_argument("--recursive", action="store_true")
+    sp.add_argument("--dropped", help="JSON file: the agent's list of "
+                    "deliberately dropped files ({path,bytes,reason,...}), "
+                    "merged into --report (D-5)")
+    sp.add_argument("--recursive", action="store_true",
+                    help="walk directories (FLATTENS into the destination "
+                         "unless --keep-tree)")
+    sp.add_argument("--keep-tree", action="store_true",
+                    help="with --recursive: preserve the walked directory "
+                         "structure under the destination (D-1)")
+    sp.add_argument("--dry-run", action="store_true",
+                    help="plan only: per-file {src,dest,kind,category,sha,"
+                         "dedupe} without touching disk or DB (D-2)")
     sp.add_argument("--force", action="store_true",
                     help="deposit into a directory the root's .aeignore skips")
     sp.add_argument("--json", action="store_true")

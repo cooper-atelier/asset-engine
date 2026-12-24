@@ -66,10 +66,45 @@ action` or the `--json` per-rule summaries) → `ae optimize apply <run-id>
 physically) → `ae db gc --days 30 --dry-run` then real.
 
 **Deposit a project** — `ae works add <title> --kind project` (once) →
+`ae import <files…> --root <R> --dry-run` (show the plan) →
 `ae import <files…> --root <R> --work <id> [--to <reldir>] [--tag …]
-[--topic …] [--license …] --report <deposit.json>` → hand the user the
-report JSON → record what the project *consumed* with `ae works part add
-<id> <ref> --role reference`.
+[--topic …] [--license …] --report <deposit.json> [--dropped <list.json>]`
+→ hand the user the report JSON → record what the project *consumed* with
+`ae works part add <id> <ref> --role reference`.
+
+## Deposit triage
+
+`ae import` places exactly the files you name — *which* files are worth
+depositing is a judgment call. Three questions per candidate:
+
+1. **Can a smaller file regenerate it?** Generator + its output → deposit
+   the generator only (scripts are KBs; renders are GBs).
+2. **Big low-leverage third-party dependency?** A 148 MB soundfont + the
+   228 KB MIDI that generates audio from it → deposit the MIDI + its
+   LICENSE/SOURCES manifest, not the soundfont. Exception: the user
+   explicitly wants an offline archive of the large third-party material.
+3. **Intermediate, cache, lock, or duplicate?** → drop it.
+
+**Deposit:** generators first (scripts, storyboards, configs, scene
+definitions), small original inputs code can't regenerate, provenance &
+license files (SOURCES.md, LICENSE, README). **Drop:** regenerable
+products (`out/`, `dist/`, final mp4/wav, previews, contact sheets),
+caches & intermediates (`*.npz`, `__pycache__`, `*.bak`, `*-old*`), locks
+& tool configs, big third-party assets (keep their SOURCES/LICENSE and
+record the drop). Exception: when the repo *is* the library/package, its
+products are the assets.
+
+**Procedure:**
+
+- `--dry-run` first → show the user two lines: keep N files / X KB; drop
+  M / Y MB grouped by reason. Wait for confirmation.
+- Import in groups, preserving structure: `--recursive --keep-tree --to
+  <work>/<origdir> --role <generator|asset|source|licence|doc> --tag …`
+  (flat `--recursive` collides same-name files into `-2` suffixes).
+- Third-party small inputs always get `--license`/`--credit` copied from
+  SOURCES.md / LICENSE. Unsure → `--tag value:review` + list separately.
+- `--report <deposit.json>` + `--dropped <list.json>` (path/bytes/reason/
+  license per drop) → the user reviews what was taken *and* what was left.
 
 **Backfill external products (SLM/OCR)** — an outside tool produced
 `book.pdf → ch01.md`: `ae import ch01.md --root <R> --to <reldir> --work <id>

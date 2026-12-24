@@ -285,3 +285,88 @@ def test_annotate_text_file(env):
     assert r["asset_id"] == aid
     body = conn.execute("SELECT body FROM texts WHERE asset_id=?", (aid,)).fetchone()
     assert body["body"].startswith("platypus")
+
+# ------------------------------------------- Round 9: deposit triage (D-1/2/3/5)
+
+def _src_tree(env, name="src", salt=""):
+    src = env.tmp_path / name
+    (src / "kit").mkdir(parents=True)
+    (src / "docs").mkdir()
+    (src / "kit" / "gen.py").write_text("print('hi')\n" + salt)
+    (src / "kit" / "README.md").write_text("# kit readme\n" + salt)
+    (src / "docs" / "README.md").write_text("# plan\nbody text\n" + salt)
+    (src / "empty.bin").write_bytes(b"")
+    return src
+
+
+def test_import_dry_run(env):
+    """D-2: plan without touching disk or DB; per-file keep/drop fields."""
+    from asset_engine import importer as imp
+    src = _src_tree(env)
+    n0 = env.conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+    r = imp.import_paths(env.conn, [str(src)], root="corpus", recursive=True,
+                         to="imports/triage", dry_run=True)
+    assert r["dry_run"] is True and r["would_import"] == 3
+    assert r["zero_byte_skipped"] == 1 and r["errors"] == []
+    for it in r["items"]:
+        assert it["status"] == "would_import" and it["dedupe"] is False
+        assert it["sha256"] and it["kind"] and it["dest"].startswith(
+            str(env.tmp_path / "corpus" / "imports" / "triage"))
+        assert not os.path.exists(it["dest"])          # nothing placed
+    assert env.conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0] == n0
+    # real run afterwards places exactly what the plan said
+    r2 = imp.import_paths(env.conn, [str(src)], root="corpus", recursive=True,
+                          to="imports/triage")
+    assert r2["imported"] == 3 and r2["already_present"] == 0
+
+
+def test_import_dry_run_dedupe(env):
+    """D-2 + dedupe: an already-present sha is reported, not re-placed."""
+    from asset_engine import importer as imp
+    src = _src_tree(env)
+    imp.import_paths(env.conn, [str(src / "kit" / "gen.py")], root="corpus",
+                     to="imports/triage")
+    dup = env.tmp_path / "dup.py"
+    dup.write_bytes((src / "kit" / "gen.py").read_bytes())
+    r = imp.import_paths(env.conn, [str(dup)], root="corpus",
+                         to="imports/triage", dry_run=True)
+    assert r["would_import"] == 0 and r["already_present"] == 1
+    it = r["items"][0]
+    assert it["dedupe"] is True and it["status"] == "already_present"
+    assert it["existing_path"].endswith("gen.py")
+
+
+def test_import_keep_tree(env):
+    """D-1: --recursive flattens by default (same-name collision -> -2);
+    --keep-tree preserves structure, no collisions."""
+    from asset_engine import importer as imp
+    src_a = _src_tree(env, "srcA")
+    src_b = _src_tree(env, "srcB", salt="# salt b\n")  # different shas
+    flat = imp.import_paths(env.conn, [str(src_a)], root="corpus",
+                            recursive=True, to="imports/flat")
+    names = sorted(os.path.basename(i["dest"]) for i in flat["items"])
+    assert "README-2.md" in names                     # the flattening pain
+    kt = imp.import_paths(env.conn, [str(src_b)], root="corpus", recursive=True,
+                          to="imports/kt", keep_tree=True)
+    rels = sorted(os.path.relpath(i["dest"], str(env.tmp_path / "corpus" / "imports" / "kt"))
+                  for i in kt["items"])
+    assert rels == ["docs/README.md", "kit/README.md", "kit/gen.py"]
+    assert all("-2" not in os.path.basename(r) for r in rels)
+
+
+def test_import_dropped_report(env, tmp_path):
+    """D-5: --dropped merges the agent's drop list into --report."""
+    src = _src_tree(env)
+    dropf = tmp_path / "dropped.json"
+    drops = [{"path": "out/ep1.mp4", "bytes": 123, "reason": "regenerable",
+              "license": None}]
+    dropf.write_text(json.dumps(drops))
+    rep = tmp_path / "deposit.json"
+    assert cli_mod.main(["import", str(src / "kit"), "--root", "corpus",
+                         "--recursive", "--to", "imports/triage",
+                         "--dropped", str(dropf),
+                         "--report", str(rep), "--json",
+                         "--db", _db(env)]) == 0
+    payload = json.loads(rep.read_text())
+    assert payload["dropped"] == drops
+    assert payload["imported"] == 2

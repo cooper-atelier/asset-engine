@@ -43,7 +43,11 @@ ae import-sidecars [--root R] [--out DIR] [--dry-run] [--json]
 ae db info | db reindex-fts [--json] | db gc [--days N] [--dry-run] [--json]
 ae import <paths…> [--root R] [--to RELDIR] [--work ID] [--role R] [--tag T]…
            [--topic T] [--project P] [--license L] [--credit S]
-           [--link hardlink|copy|move] [--report OUT] [--recursive] [--force] [--json]
+           [--link hardlink|copy|move] [--report OUT] [--dropped FILE]
+           [--recursive] [--keep-tree] [--dry-run] [--force] [--json]
+#  --recursive FLATTENS; --keep-tree preserves the walked structure.
+#  --dry-run plans (no disk/DB writes); --dropped merges the agent's
+#  drop list into --report. Default role: asset.
 ae mcp
 ```
 

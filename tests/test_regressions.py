@@ -341,7 +341,7 @@ def test_import_deposit_flow(env):
     wp = conn.execute(
         "SELECT role FROM work_parts WHERE work_id=? AND asset_id=?", (work_id, aid)
     ).fetchone()
-    assert wp and wp["role"] == "supplement"
+    assert wp and wp["role"] == "asset"  # D-3: default role supplement -> asset
     rt = conn.execute(
         "SELECT license FROM rights WHERE asset_id=?", (aid,)
     ).fetchone()

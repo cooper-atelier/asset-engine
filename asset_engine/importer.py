@@ -24,12 +24,20 @@ Per file:
 4. Ingest: the regular scan pipeline (``scan._process_file``) — scan_state,
    extract (texts.body), classify (NULL-fill), FTS.
 5. Metadata: facet overrides (``--topic``/``--project`` — explicit beats
-   classify), manual tags, work part (``--role``, default ``supplement``),
+   classify), manual tags, work part (``--role``, default ``asset`` — D-3),
    rights (``--license``/``--credit``), then FTS refresh.
 
 ``--report <path>`` writes the deposit record (items with src/dest/asset_id/
 sha/status/work/tags) — the JSON the user reviews before/after depositing.
-Directories need ``--recursive``. Zero-byte files are skipped (scan parity).
+``--dropped <json>`` merges an agent-written list of deliberately dropped
+files ({path, bytes, reason, license?, ...}) into the report (D-5: the user
+reviews "what was left out" too).
+Directories need ``--recursive`` — which FLATTENS by default; ``--keep-tree``
+preserves the walked directory structure under the destination (D-1).
+``--dry-run`` plans without touching disk or DB: per-file
+{src, dest, kind, category, sha256, dedupe, status} (D-2) — run it first,
+show the user the keep/drop plan, then import. Zero-byte files are skipped
+(scan parity).
 """
 
 from __future__ import annotations
@@ -42,6 +50,8 @@ import sqlite3
 
 from . import adopt as adopt_mod
 from . import db as dbmod
+from . import formats
+from . import rules as rules_mod
 from . import scan as scan_mod
 from . import search as search_mod
 from .db import now_iso
@@ -70,12 +80,15 @@ def _resolve_root(conn: sqlite3.Connection, root: str | None):
     )
 
 
-def _collect_files(paths, recursive: bool) -> list[str]:
-    out: list[str] = []
+def _collect_files(paths, recursive: bool) -> list[tuple[str, str | None]]:
+    """[(abspath, walked_base)] — walked_base is the directory argument the
+    file came from (None for directly-named files), so --keep-tree can
+    rebuild the relative structure."""
+    out: list[tuple[str, str | None]] = []
     for p in paths:
         p = os.path.abspath(os.path.expanduser(p))
         if os.path.isfile(p):
-            out.append(p)
+            out.append((p, None))
         elif os.path.isdir(p) and recursive:
             for dirpath, dirnames, filenames in os.walk(p):
                 dirnames[:] = sorted(
@@ -84,12 +97,35 @@ def _collect_files(paths, recursive: bool) -> list[str]:
                 for fn in sorted(filenames):
                     if fn in SKIP_FILES:
                         continue
-                    out.append(os.path.join(dirpath, fn))
+                    out.append((os.path.join(dirpath, fn), p))
         elif os.path.isdir(p):
             raise ValueError(f"{p} is a directory — pass --recursive")
         else:
             raise ValueError(f"no such file: {p}")
     return out
+
+
+def _dry_kind(src: str) -> str | None:
+    f = formats.get(os.path.splitext(src)[1].lower())
+    return f.kind if f else None
+
+
+def _dry_category(conn, root_name: str, src: str):
+    """category preview for the dry-run plan (destination-relative once
+    placed; source basename before)."""
+    ext = os.path.splitext(src)[1].lower()
+    return rules_mod.category_for(root_name, os.path.basename(src), ext)
+
+
+def _file_dest_dir(dest_dir: str, src: str, base: str | None, keep_tree: bool) -> str:
+    """D-1: with --keep-tree, walked files keep their directory under the
+    argument root (same-name files in different subdirs stop colliding);
+    without it, everything lands flat in dest_dir."""
+    if keep_tree and base is not None:
+        sub = os.path.relpath(os.path.dirname(src), base)
+        if sub != ".":
+            return os.path.join(dest_dir, sub)
+    return dest_dir
 
 
 def _dest_dir(conn: sqlite3.Connection, root: dict, to: str | None,
@@ -161,11 +197,13 @@ def _apply_deposit_meta(conn: sqlite3.Connection, asset_id: int, work_id: int | 
 
 def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = None,
                  to: str | None = None, work_id: int | None = None,
-                 role: str = "supplement", tags: list[str] | None = None,
+                 role: str = "asset", tags: list[str] | None = None,
                  topic: str | None = None, project: str | None = None,
                  license_: str | None = None, credit: str | None = None,
                  link: str = "hardlink", report: str | None = None,
-                 recursive: bool = False, force: bool = False) -> dict:
+                 recursive: bool = False, force: bool = False,
+                 keep_tree: bool = False, dry_run: bool = False,
+                 dropped: list | None = None) -> dict:
     root_row = _resolve_root(conn, root)
     root_id = root_row["root_id"]
     root_name = root_row["name"]
@@ -173,6 +211,8 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
         w = conn.execute("SELECT work_id FROM works WHERE work_id=?", (work_id,)).fetchone()
         if w is None:
             raise ValueError(f"no such work: {work_id}")
+    if dropped is not None and not isinstance(dropped, list):
+        raise ValueError("--dropped must be a JSON list")
     files = _collect_files(paths, recursive)
     summary = scan_mod.ScanSummary()
     roots_map = scan_mod._roots_map(conn)
@@ -196,7 +236,7 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
     imported = already = zero = 0
     errors: list[dict] = []
 
-    for src in files:
+    for src, base in files:
         try:
             st = os.stat(src)
         except OSError as e:
@@ -206,6 +246,7 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
             zero += 1
             continue
         sha = scan_mod.sha256_file(src)
+        fdir = _file_dest_dir(dest_dir, src, base, keep_tree)  # D-1
 
         # dedupe: sha already in the corpus with a live location
         arow = conn.execute(
@@ -220,22 +261,37 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
                 existing = dbmod.primary_path(conn, aid)
                 status, dest = "already_present", None
                 if link == "move":
-                    # N10: relocate intent — move the source file in and give
-                    # the existing asset the new location (scan pipeline),
-                    # instead of silently no-opping on the dedupe short-circuit.
-                    os.makedirs(dest_dir, exist_ok=True)
-                    cand = _unique_dest(dest_dir, os.path.basename(src), sha)
-                    if os.path.exists(cand) and os.path.samefile(src, cand):
-                        status = "already_in_place"
+                    cand = _unique_dest(fdir, os.path.basename(src), sha)
+                    if dry_run:
+                        # D-2: plan the relocation, don't perform it
+                        status, dest = "would_relocate", cand
                     else:
-                        shutil.move(src, cand)
-                        rrel = os.path.relpath(cand, root_row["path"]).replace(os.sep, "/")
-                        scan_mod._process_file(
-                            conn, root_row, root_name, rrel, cand,
-                            os.stat(cand, follow_symlinks=False), False, False,
-                            summary, roots_map,
-                        )
-                        dest, status = cand, "relocated"
+                        # N10: relocate intent — move the source file in and
+                        # give the existing asset the new location (scan
+                        # pipeline), instead of silently no-opping.
+                        os.makedirs(fdir, exist_ok=True)
+                        if os.path.exists(cand) and os.path.samefile(src, cand):
+                            status = "already_in_place"
+                        else:
+                            shutil.move(src, cand)
+                            rrel = os.path.relpath(cand, root_row["path"]).replace(os.sep, "/")
+                            scan_mod._process_file(
+                                conn, root_row, root_name, rrel, cand,
+                                os.stat(cand, follow_symlinks=False), False, False,
+                                summary, roots_map,
+                            )
+                            dest, status = cand, "relocated"
+                if dry_run:
+                    already += 1
+                    items.append({
+                        "src": src, "dest": dest, "asset_id": aid,
+                        "sha256": sha, "status": status, "dedupe": True,
+                        "existing_path": existing,
+                        "kind": _dry_kind(src), "category": _dry_category(conn, root_name, src),
+                        "work_id": work_id, "role": role if work_id else None,
+                        "tags": list(tags or []),
+                    })
+                    continue
                 # N2: deposit metadata applies to present files too — the
                 # report must never claim writes that didn't happen.
                 applied = _apply_deposit_meta(
@@ -252,8 +308,23 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
                 })
                 continue
 
-        os.makedirs(dest_dir, exist_ok=True)
-        dest = _unique_dest(dest_dir, os.path.basename(src), sha)
+        dest = _unique_dest(fdir, os.path.basename(src), sha)
+        if dry_run:
+            # D-2: the plan — no disk, no DB. sha is hashed (dedupe needs
+            # it) but nothing is placed or written.
+            rrel = os.path.relpath(dest, root_row["path"]).replace(os.sep, "/")
+            imported += 1
+            items.append({
+                "src": src, "dest": dest, "sha256": sha,
+                "status": "would_import", "dedupe": False,
+                "kind": _dry_kind(src),
+                "category": rules_mod.category_for(root_name, rrel, os.path.splitext(src)[1].lower()),
+                "work_id": work_id, "role": role if work_id else None,
+                "tags": list(tags or []),
+            })
+            continue
+
+        os.makedirs(fdir, exist_ok=True)
         if link == "hardlink":
             try:
                 os.link(src, dest)
@@ -282,25 +353,48 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
             "tags": list(tags or []),
         })
 
-    conn.commit()
-    result = {
-        "root": root_name,
-        "dest_dir": dest_dir,
-        "link": link,
-        "files": len(files),
-        "imported": imported,
-        "already_present": already,
-        "zero_byte_skipped": zero,
-        "superseded": summary.superseded,
-        "errors": errors,
-        "items": items,
-    }
+    if dry_run:
+        result = {
+            "dry_run": True,
+            "root": root_name,
+            "dest_dir": dest_dir,
+            "link": link,
+            "keep_tree": keep_tree,
+            "files": len(files),
+            "would_import": imported,
+            "already_present": already,
+            "zero_byte_skipped": zero,
+            "errors": errors,
+            "items": items,
+        }
+        if dropped is not None:
+            result["dropped"] = dropped
+    else:
+        conn.commit()
+        result = {
+            "root": root_name,
+            "dest_dir": dest_dir,
+            "link": link,
+            "files": len(files),
+            "imported": imported,
+            "already_present": already,
+            "zero_byte_skipped": zero,
+            "superseded": summary.superseded,
+            "errors": errors,
+            "items": items,
+        }
+        if dropped is not None:
+            result["dropped_count"] = len(dropped)
     if report:
         report = os.path.abspath(os.path.expanduser(report))
         os.makedirs(os.path.dirname(report) or ".", exist_ok=True)
         payload = {k: v for k, v in result.items() if k != "items"}
         payload["imported_at"] = now_iso()
         payload["items"] = items
+        if dropped is not None:
+            # D-5: the agent's "what was left out" list travels with the
+            # report — the user reviews drops, not just deposits.
+            payload["dropped"] = dropped
         with open(report, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=1)
             f.write("\n")

@@ -3,7 +3,7 @@
 - 评审日期：2026-12-24（15:0x → 16:5x → 17:3x → 18:1x → 19:1x → 20:56 / 21:1x → 21:39 / 21:5x → **第八轮 22:24 / 22:3x**）
 - 被测版本：`asset-engine 0.1.0`；34 → 58 → 69 → 75 → 89 → 100 → 101 → **111 tests**；`asset_engine/` **6,139 行**；schema v2；`formats.py` 注册表 + `formats.d/` + `tests/test_dead_names.py` + 真 FLAC/OGG fixture（`tests/fixtures/`）+ `scan --reextract`
 - 结果：R5-1…R5-5 全修 + 附录 A/B → 附录 C 的 C.1/C.2/C.3（−250 行 + AST 守卫）→ **第八轮：R6-1…R6-7 全修 + R7-1 修（render 集合钉回 4 个）+ 新增 `scan --reextract`（真库回填 1,116 个 SVG 尺寸 / 12 个 MIDI 时长）**，新发现 **R8-1/R8-2（均 P3）**
-- 总评：**9.0 / 10**（详见文末《评分》；附录 A 素材格式覆盖 / 附录 B 可扩充性 / 附录 C 精简空间）
+- 总评：**9.0 / 10**（详见文末《评分》；附录 A 素材格式覆盖 / 附录 B 可扩充性 / 附录 C 精简空间 / **附录 D Deposit triage prompt 与实测**）
 - 测试语料：[`pdoom-video-main`](/Users/dino/Documents/Tools/pdoom-video-main)（23 MB / 157 个文件：58 `.ts`、42 `.ttf`、14 `.jpg`、11 `.py`、8 `.svg`、8 `.json`、6 `.md`、2 `.mp3` 等）
 - 测试方式：独立临时库（`/tmp/aetest/`）或真实库副本，**未改动**项目自带的 `data/assets.db`（现 513 MB，32,476 assets / 62,973 locations）
 - 复现命令均假设 `export AE_DB=/tmp/aetest/test.db`（原因见 P1-7）
@@ -1156,6 +1156,7 @@ uv run ae scan --all --rehash --reextract --json
 1. **R8-1**：`formats.py:95` 改成 `Format(kind="audio", subtype="opus", extractor="ogg_pages")`，删掉 "L0 (ffprobe)" 注释；加一条「遍历注册表里所有 `extractor != None` 的 audio ext，各跑一个真 fixture 断言 `duration_ms` 非空」的断言（别只测函数）。
 2. **R8-2**：`scan.py` 慢路径 `if is_new:` → `if is_new or reextract:`（1 行）或 `--rehash`+`--reextract` 组合时提示；`commands.md` scan 行补一句回填量级（分钟级）。
 3. 收尾小项（可选）：`--reextract` 是否顺带重算 facets（目前只重算 extract，文档写明即可）；REVIEW 归档（82→~15 KB）仍待你定。
+4. 导入侧（《附录 D》D-1/D-2/D-3）：`ae import --dry-run`（先出拟收/拟弃再落盘）、`--keep-tree`（`--recursive` 目前拍平目录）、`--work` 默认 role 由 `supplement` 改 `asset`；并在 `SKILL.md` 加 **Deposit triage** 一节（附录 D.2 的 prompt）。
 
 ---
 
@@ -1398,4 +1399,120 @@ def midi_frames(path):            # 纯函数：只读文件，返回 dict
 | 合并模块 | −~50 行 import | 不建议 |
 
 **最终结果**：按 C.1 做（零风险）→ 引擎 ~6,110 行；再加 C.2 与文档整理 → 代码 ~6,080 行、根 `REVIEW.md` ~15 KB。
+
+---
+
+# 附录 D：从 repo 里挑资产 —— Deposit triage prompt 与实测
+
+> 问题：让 agent 把 repo 里的「数据资产」放进 asset-engine，agent 怎么识别哪些可复用？需不需要 prompt？
+> 答案：**需要 prompt**。引擎不提供「挑」的能力 —— `ae import` 只收显式路径，`--recursive` 是整目录全收（还会拍平）；`SKILL.md` 的 Deposit recipe 只有操作步骤（`works add` → `import` → `--report`），判据靠一句含糊的 "the project's own report lists used + new assets"。
+> 实测对象：`/Users/dino/Downloads/公司概念anime`（701 个文件 / 1.4 GiB），两个独立库 `/tmp/aetest/depo2a.db`（A 无 prompt）、`depo2b2.db`（B 有 prompt）。
+
+## D.1 被测目录画像
+
+| 层 | 内容 | 量 |
+|---|---|---|
+| 生成者（小） | `kit/*.py` 13、`episodes/*.py` 6、`audio/*.py` 7、`blender/*.py` 9、`tools/*`+`build.sh` 8、`STORYBOARD.md`/`README.md` | ~700 KB |
+| 小输入 | `assets/music/*.mid`（Bach, Mutopia, 公有领域）12 + `SOURCES.md` | 228 KB |
+| 清单/许可 | `assets/img/SOURCES.md`（95 行 URL+许可+作者）、`assets/music/SOURCES.md`、`FluidR3_GM.LICENSE` | 43 KB |
+| **可再生成的产物** | `out/`：6 集 mp4 450 MB、`out/audio/*.wav` 259 MB、封面/图示 png、`out/timing/*.json` + `out/audio/*_report.json` | **687 MB** |
+| 可再生成的中间物 | `assets/plates/*/*.npz` 218 MB + `.blend` 2 MB + preview png（由 `blender/*.py` 5–10 min/张渲染） | 220 MB |
+| 缓存 | `assets/cache/fx` 287 png 111 MB + `assets/cache/tts` 175 mp3 7 MB（README 自写"可删"） | 118 MB |
+| 大第三方（下载件） | `assets/img/*.jpg` 95 张 CC0 204 MB；`assets/fonts/*.ttf` 24 个 OFL 77 MB；`assets/soundfonts/FluidR3_GM.sf2` MIT **148 MB** | **429 MB** |
+
+## D.2 迭代后的 prompt（v3，可直接贴 / 收进 `SKILL.md` 的 "Deposit triage"）
+
+```text
+把 <DIR> 里"值得长期保存、将来还能复用或能再生成作品"的文件收进 asset-engine。
+目标：尽量小、尽量是源头（生成者），不是把目录搬一遍。
+
+【先对每个候选问三问】
+Q1 删了它，能不能用更小的文件重新生成？（A 能生成 B → 只收 A，不收 B）
+Q2 它是不是"大而低杠杆"的第三方依赖？（A + C → B，A 很大 C 很小 → 只收 C；
+   例如 148MB 音色库 + 228KB MIDI 生成音频：收 MIDI 和许可清单，不收音色库）
+Q3 它是中间/缓存/锁/重复吗？
+任一为"是" → 不收，写进"拟弃"清单并注明理由。
+
+【要收】
+- 生成者（最高优先）：脚本与工程 *.py *.sh *.js *.ts、分镜/文稿 *.md、配置/参数 *.json *.yaml *.toml、场景定义、Makefile
+- 小体量的原始输入：不由代码再生的小素材 *.mid、词表、小图标、种子数据
+- 溯源与许可：SOURCES.md、LICENSE、README（写清管线/依赖/许可）
+
+【不要收】
+- 可再生成的产物：out/ build/ dist/ exports/ 成片 *.mp4 *.mov *.wav 封面 渲染图 *preview* 缩略图 contact sheet
+- 缓存与中间物：cache/ .cache/ tmp/ __pycache__/ *.npz 缓存 *.approx.json *-old* *_v1* *.bak
+- 锁与工具配置：*.lock package-lock.json uv.lock package.json tsconfig* vite.config.* index.html pyproject.toml
+  （例外：这个仓库本身就是库/包时，产物才是资产）
+- 大第三方（>几十 MB 的 .sf2 .ttf/.otf 字体集、下载来的图库、模型权重）：只收它的 SOURCES.md / LICENSE / 清单
+  （里面有下载地址与许可），并在报告中写明"已丢弃 + 许可 + 来源"
+- 同名不同目录的文件不要用 --recursive 全拍平（会变 -2 后缀、丢结构）
+
+【怎么做】
+- 按组调用、保留目录结构：
+  ae import <文件…> --root <R> --to <work>/<原目录> --role <generator|asset|source|licence|doc> --tag …
+  [--license … --credit …]
+- 第三方小素材必带 --license/--credit（从 SOURCES.md / LICENSE 抄）
+- 最后 --report <deposit.json> 给用户审；不确定的 --tag value:review 并单独列出
+- 先输出两行摘要（拟收 N 个 / X KB；拟弃 M 个 / Y MB，按原因分组）+ 明细，等用户确认再执行 import
+```
+
+## D.3 A / B 实测对比
+
+- **A（无 prompt）**：`ae import <dir> --root corpusA --work 1 --recursive`
+- **B（有 prompt）**：9 次分组 `ae import … --to <work>/<原目录> --role … --tag … [--license/--credit]`
+
+| 指标 | **A 无 prompt** | **B 有 prompt** |
+|---|---|---|
+| 资产数 | **695**（+1 条 `already_present`：`cache/fx` 里两张同 sha 的 png 被内容去重） | **60**（= 695 的 8.6%） |
+| 字节 | **1,514,889,211 B（1.51 GB）** | **839,437 B（0.84 MB）= 0.055%** |
+| 目录 | **1 个**（`imports/公司概念anime/`，**全部拍平**） | **9 个**（保留原树） |
+| 重名冲突 | **16 个被改成 `-2`**（`README-2.md`、`__init__-2.py`…） | 0 |
+| work role | 695 个全是 `supplement` | `generator` 43 / `asset` 12 / `licence` 3 / `source` 2 |
+| tags | 0 | generator 43、music 12、provenance 3、storyboard 2 |
+| rights | **0** | 12 条 `Public Domain`（Bach MIDI，credit=Mutopia） |
+| 耗时 | 2.5 s | ~2 s |
+
+**A 的代价不是字节，是语义**：14 个子目录的层次没了、`README`/`__init__` 被改名、全部一个 role、OFL/公有领域许可证一条没记（以后没法合规复用、也没法「找生成者」）。
+
+**B 收的 60 个**：`kit/*.py`+README 13、`episodes/*.py` 6、`audio/*.py` 7、`blender/*.py` 9、`tools/*`+`build.sh` 8、`STORYBOARD.md`+`README.md` 2、`assets/music/*.mid` 12、`SOURCES.md`×2 + `FluidR3_GM.LICENSE` 3。
+
+**B 丢掉的 635 个（1,514,049,774 B）与对应规则**：
+
+| 被丢 | n | 字节 | 是什么 | 规则 |
+|---|---|---|---|---|
+| `.mp4` | 6 | 450,542,173 | `out/ep*.mp4` | Q1：episodes+kit+audio+STORYBOARD 可重渲 |
+| `.wav` | 6 | 259,526,664 | `out/audio/ep*.wav` | Q1：`audio/*.py` 重跑（`remix.sh` 30 s/集） |
+| `.npz` | 7 | 218,278,873 | `assets/plates/*/*.npz` | Q1：`blender/*.py` 重渲（5–10 min/张，脚本只 136 KB） |
+| `.jpg` | 95 | 204,209,945 | `assets/img/*.jpg`（CC0） | Q2：留 `SOURCES.md`（95 行 URL+许可+作者） |
+| `.sf2` | 1 | 148,398,306 | `FluidR3_GM.sf2`（MIT） | **Q2 典型**：留 228 KB MIDI + 它的 LICENSE |
+| `.png` | 302 | 146,852,702 | plates preview + cache/fx(287) + 封面 + illus_sheet + contact_sheet | Q1/Q3 |
+| `.ttf` | 24 | 77,168,968 | `assets/fonts/*.ttf`（OFL，含两个 25 MB CJK） | Q2：可再下载；许可由 README 记（该 repo 无 fonts/SOURCES.md） |
+| `.mp3` | 175 | 6,964,848 | `assets/cache/tts/*.mp3` | Q3：缓存（README 自写"可删"） |
+| `.blend` | 7 | 2,032,198 | `assets/plates/*/*.blend` | Q1：`render_plate.py --blend` 可重生成 |
+| `.json` | 12 | 75,097 | `out/timing/*.json` + `out/audio/*_report.json` | Q1：管线中间产物 |
+
+（另有 2 个是 A 拍平撞名改出来的 `README-2.md` / `__init__-2.py`，B 里是 `README.md` / `__init__.py`，不算丢。）
+
+**需要拍板的取舍**：`assets/img`（204 MB CC0 图）与 `assets/fonts`（77 MB OFL 字体）若想「离线也能重渲」就该收（→ 179 个文件 / ~282 MB）；默认按 Q2 丢、只留清单。建议 prompt 里带开关：*"除非用户明确要离线归档第三方大素材"*。
+
+## D.5 检测出来的问题（引擎 / skill 侧）
+
+| # | 问题 | 证据 | 建议 |
+|---|---|---|---|
+| D-1 | **`ae import --recursive` 会拍平目录** | 公司概念anime A：14 子目录 → 1 个、16 个重名改 `-2`（`README-2.md`/`__init__-2.py`…）；上一轮 pdoom A：155 文件进 1 个目录 | `import` 加 `--keep-tree`（~5 行：`rel = relpath(dirpath, 传入根)` 拼到 dest 下）；`help`/docs 明说 `--recursive` 拍平 |
+| D-2 | **`ae import` 没有 `--dry-run`** | `contract.md` 写 "After user review"，但 `--report` 是**导入之后**才写；无法先出「拟收/拟弃」方案 | 加 `ae import --dry-run`（~15 行）：不落盘不入库，输出 `{would_import:[{src,dest,kind,category,sha,dedupe}], zero_byte_skipped, errors}` |
+| D-3 | **`--work` 下默认 role=`supplement`** | A 695 个全 `supplement`；pdoom A 155 个全 `supplement` → 0 信息量 | 默认改 `asset`（1 行）或要求显式 `--role`；`SKILL.md` 给 role 词表 `generator/asset/source/licence/doc` |
+| D-4 | **skill 的 Deposit recipe 只有操作没有判据** | `SKILL.md` 只有 "the project's own report lists used + new assets"，没说什么算资产 | 把 D.2 的 prompt 作为 **"Deposit triage"** 一节放进 `SKILL.md`（三问 + 要收/不要收 + 分组 `--to` + license 分批 + 先报告后执行 + 库例外 + 离线开关） |
+| D-5 | **「大第三方只留清单」缺引擎落点** | B 里 24 个 OFL 字体的许可只能靠 README 一句话（该 repo 没 `fonts/SOURCES.md`） | 可选：agent 把「被丢弃的第三方大件 + 许可 + 来源」写进 `--report` 的 `dropped` 段（或 `ae annotate <清单> --meta '{"covers":[…]}'`），让用户审「丢了什么」 |
+| D-6 | 重复 / 改名混在一起容易被误读 | A 的 `already_present:1` 是**内容**去重（`cache/fx` 两张同 sha png），16 个 `-2` 是**名字**冲突 | 两个机制都正确；`--to` 分组即可避免 `-2`；prompt 里写明 |
+
+## D.6 怎么加（落地次序）
+
+1. `SKILL.md` 加 **"Deposit triage"** 一节（D.2 的 prompt 精简版 ~25 行）+ `contract.md` Deposit 段补一句「先出拟收/拟弃清单再执行」。
+2. **`ae import --dry-run`**（~15 行）——本轮实测里最值得的引擎小口子。
+3. **`ae import --keep-tree`**（~5 行）+ 文档；或至少在 `--recursive` 的 help 里警告会拍平。
+4. `--work` 默认 role `supplement` → `asset`（1 行）或文档明文要求 `--role`。
+5. 可选：`--report` 加 `dropped` 段（agent 填：路径 / 字节 / 理由 / 许可），让用户审「丢了什么」。
+
+---
 

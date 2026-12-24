@@ -164,15 +164,25 @@ cells. `MIME_OVERRIDES` fixes mimetypes' wrong guesses (.ts etc.).
 copy/hardlink from the primary location. Record consumption: `works add
 <title> --kind project` + `works part add <id> <ref> --role reference`.
 
-**Deposit.** The project's own report lists used + new assets. After user
-review: `works add` once, then `ae import <files…> --root <R> [--to <reldir>]
+**Deposit.** Triage first (SKILL.md §Deposit triage), then plan:
+`ae import <files…> --root <R> --dry-run` prints the per-file plan
+{src, dest, kind, category, sha256, dedupe, status} without touching disk
+or DB — show the user keep/drop, then execute. After user review:
+`works add` once, then `ae import <files…> --root <R> [--to <reldir>]
 --work <id> [--role …] [--tag …] [--topic …] [--license …] [--credit …]
-[--report <deposit.json>]`. Per file: sha256 dedupe first (`already_present`
-— metadata still applies, item says `metadata_applied`; `--link move`
-relocates); destination `--to` (root-contained) > work `dir` >
-`<root>/imports/<work-slug>`; `.aeignore`-checked (`--force` overrides);
-hardlink (default) / copy / move; then the scan pipeline + metadata.
-`--report` writes the deposit record. Directories need `--recursive`.
+[--report <deposit.json>] [--dropped <list.json>]`. Role vocabulary:
+generator/asset/source/licence/doc; default `asset`. Per file: sha256
+dedupe first (`already_present` — metadata still applies, item says
+`metadata_applied`; `--link move` relocates; dry-run says `would_relocate`);
+destination `--to` (root-contained) > work `dir` > `<root>/imports/<work-slug>`;
+`.aeignore`-checked (`--force` overrides); hardlink (default) / copy / move;
+then the scan pipeline + metadata. Directories need `--recursive`, which
+FLATTENS by default; `--keep-tree` preserves the walked structure under the
+destination (same-name files in different subdirs stop colliding).
+`--report` writes the deposit record; `--dropped` (agent-written JSON list
+of {path, bytes, reason, license?, …} — what was deliberately left out) is
+merged into it, so the user reviews drops too. MCP `import` carries the
+same flags (`dropped` as an array argument).
 
 ## MCP server
 
