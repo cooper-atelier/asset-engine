@@ -1,0 +1,372 @@
+"""SQLite connection, migrations, and row helpers.
+
+All writes go through engine functions (no external writers). FTS is
+maintained manually (no triggers): ``assets_fts`` is **contentless**
+(``content='', contentless_delete=1``) — index only, ``rowid = asset_id``;
+text bodies live in ``texts.body`` (source of truth) and
+``search.upsert_fts_row`` / ``search.refresh_fts`` keep the index in sync.
+Contentless tables return NULL for column reads, so consumers use ``rowid``.
+
+``migrate`` applies ``MIGRATIONS`` in order plus the structural v1->v2 step
+(bodies FTS->texts.body, content table -> contentless, reindex) and records
+``schema_meta(key='DB_VERSION')``.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from dataclasses import fields
+from typing import Any
+
+from .model import SOURCE_RANK, norm_tag, split_tag, tag_display
+
+SCHEMA_VERSION = 2
+
+_FTS_DDL = """
+CREATE VIRTUAL TABLE assets_fts USING fts5(
+  asset_id UNINDEXED, path, tags_text, facets_text, text_body,
+  content='', contentless_delete=1,
+  tokenize = 'unicode61 remove_diacritics 2');
+-- contentless (index only; bodies live in texts.body; rowid = asset_id).
+-- contentless_delete=1 lets ``DELETE WHERE rowid=?`` work without values.
+-- unicode61 (not unicode64): the original tokenizer name, registered in every
+-- sqlite build since FTS5 landed; sqlite 3.53.1 in the uv-managed 3.12
+-- registers ascii/porter/unicode61 but not unicode64. Same CJK/diacritic
+-- behavior (CJK runs tokenize whole; prefix match works).
+"""
+
+_DDL_V1 = """
+CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+CREATE TABLE roots (
+  root_id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, path TEXT NOT NULL,
+  label TEXT, registered_at TEXT NOT NULL DEFAULT (datetime('now')));
+
+CREATE TABLE assets (
+  asset_id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, bytes INTEGER NOT NULL,
+  ext TEXT, mime TEXT, width INTEGER, height INTEGER, duration_ms INTEGER,
+  category TEXT, kind TEXT, subtype TEXT, topic TEXT, project TEXT,
+  status TEXT NOT NULL DEFAULT 'ok',
+  lifecycle TEXT NOT NULL DEFAULT 'active',
+  rating REAL, rating_note TEXT,
+  mtime_ns INTEGER, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+  meta TEXT);
+
+CREATE INDEX idx_assets_category ON assets(category, kind);
+CREATE INDEX idx_assets_topic ON assets(topic);
+CREATE INDEX idx_assets_rating ON assets(rating);
+CREATE INDEX idx_assets_lifecycle ON assets(lifecycle);
+
+CREATE TABLE locations (
+  location_id INTEGER PRIMARY KEY,
+  asset_id INTEGER NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE,
+  root_id INTEGER REFERENCES roots(root_id),
+  path TEXT NOT NULL, inode INTEGER, size INTEGER, mtime_ns INTEGER,
+  is_primary INTEGER NOT NULL DEFAULT 0, note TEXT,
+  UNIQUE(asset_id, path));
+CREATE INDEX idx_locations_asset ON locations(asset_id);
+CREATE INDEX idx_locations_path ON locations(path);
+
+CREATE TABLE scan_state (
+  path TEXT PRIMARY KEY, root_id INTEGER, inode INTEGER, size INTEGER, mtime_ns INTEGER,
+  sha256 TEXT, asset_id INTEGER, scanned_at TEXT NOT NULL);
+
+CREATE TABLE tags (
+  tag_id INTEGER PRIMARY KEY, name TEXT NOT NULL, norm TEXT NOT NULL,
+  namespace TEXT NOT NULL DEFAULT 'tag', description TEXT,
+  UNIQUE(namespace, norm));
+
+CREATE TABLE asset_tags (
+  asset_id INTEGER NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE,
+  tag_id INTEGER NOT NULL REFERENCES tags(tag_id) ON DELETE CASCADE,
+  source TEXT NOT NULL DEFAULT 'manual',
+  note TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (asset_id, tag_id));
+CREATE INDEX idx_asset_tags_tag ON asset_tags(tag_id);
+
+CREATE TABLE tag_aliases (alias_norm TEXT PRIMARY KEY,
+  tag_id INTEGER NOT NULL REFERENCES tags(tag_id) ON DELETE CASCADE, source TEXT);
+CREATE TABLE tag_parents (parent_id INTEGER NOT NULL REFERENCES tags(tag_id) ON DELETE CASCADE,
+  child_id INTEGER NOT NULL REFERENCES tags(tag_id) ON DELETE CASCADE,
+  PRIMARY KEY (parent_id, child_id));
+
+CREATE TABLE works (
+  work_id INTEGER PRIMARY KEY, title TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'book',
+  dir TEXT, root_id INTEGER REFERENCES roots(root_id),
+  status TEXT NOT NULL DEFAULT 'active', meta TEXT, UNIQUE(dir));
+CREATE TABLE work_parts (
+  work_id INTEGER NOT NULL REFERENCES works(work_id) ON DELETE CASCADE,
+  asset_id INTEGER NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  position INTEGER, note TEXT,
+  PRIMARY KEY (work_id, asset_id, role));
+
+CREATE TABLE relations (
+  relation_id INTEGER PRIMARY KEY,
+  src_id INTEGER NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE,
+  dst_id INTEGER NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  note TEXT, source TEXT NOT NULL DEFAULT 'manual',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(src_id, dst_id, type));
+CREATE INDEX idx_relations_src ON relations(src_id, type);
+CREATE INDEX idx_relations_dst ON relations(dst_id, type);
+
+CREATE TABLE rights (
+  asset_id INTEGER PRIMARY KEY REFERENCES assets(asset_id) ON DELETE CASCADE,
+  license TEXT, credit TEXT,
+  attribution_required INTEGER NOT NULL DEFAULT 0, publishable INTEGER NOT NULL DEFAULT 1,
+  note TEXT);
+
+CREATE TABLE provenance (
+  provenance_id INTEGER PRIMARY KEY,
+  asset_id INTEGER NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE,
+  source_path TEXT, source_root TEXT, harvested_by TEXT, harvested_at TEXT, note TEXT);
+
+CREATE TABLE texts (
+  asset_id INTEGER PRIMARY KEY REFERENCES assets(asset_id) ON DELETE CASCADE,
+  kind TEXT, chars INTEGER, truncated INTEGER NOT NULL DEFAULT 0, extracted_at TEXT,
+  body TEXT);
+
+""" + _FTS_DDL + """
+
+CREATE TABLE collections (
+  collection_id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+  parent_id INTEGER REFERENCES collections(collection_id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT 'manual', description TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE collection_assets (
+  collection_id INTEGER NOT NULL REFERENCES collections(collection_id) ON DELETE CASCADE,
+  asset_id INTEGER NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE,
+  position INTEGER, note TEXT, PRIMARY KEY (collection_id, asset_id));
+
+CREATE TABLE optimize_runs (
+  run_id INTEGER PRIMARY KEY, kind TEXT NOT NULL,
+  rules TEXT, started_at TEXT NOT NULL, finished_at TEXT, summary TEXT);
+CREATE TABLE optimize_proposals (
+  proposal_id INTEGER PRIMARY KEY,
+  run_id INTEGER NOT NULL REFERENCES optimize_runs(run_id) ON DELETE CASCADE,
+  asset_id INTEGER NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE,
+  rule TEXT NOT NULL,
+  action TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'proposed',
+  decided_by TEXT, decided_at TEXT);
+CREATE INDEX idx_proposals_state ON optimize_proposals(state, rule);
+"""
+
+MIGRATIONS: list[tuple[int, str]] = [(1, _DDL_V1)]
+
+
+def _migrate_v2(conn: sqlite3.Connection) -> None:
+    """v1 -> v2: text bodies move out of the FTS content table into
+    ``texts.body``; ``assets_fts`` becomes contentless (index only). Bodies
+    then survive FTS loss and ``reindex_fts`` reads them back from texts."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(texts)")}
+    if "body" not in cols:
+        conn.execute("ALTER TABLE texts ADD COLUMN body TEXT")
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='assets_fts'"
+    ).fetchone()
+    if row is not None and "content=''" not in (row["sql"] or ""):
+        # legacy content table: bodies -> texts (rows that have one, then
+        # orphans the FTS had but texts didn't), drop, recreate contentless.
+        conn.execute(
+            """INSERT INTO texts(asset_id, kind, chars, truncated, extracted_at, body)
+               SELECT f.rowid, 'legacy', length(f.text_body), 0, datetime('now'), f.text_body
+                 FROM assets_fts f LEFT JOIN texts t ON t.asset_id=f.rowid
+                WHERE t.asset_id IS NULL AND f.text_body IS NOT NULL AND f.text_body != ''"""
+        )
+        conn.execute(
+            """UPDATE texts SET body=(SELECT f.text_body FROM assets_fts f
+                                       WHERE f.rowid=texts.asset_id)
+                WHERE body IS NULL"""
+        )
+        conn.execute("DROP TABLE assets_fts")
+        conn.execute(_FTS_DDL)
+    from . import search
+
+    search.reindex_fts(conn)
+    # the dropped legacy FTS content table leaves ~its size in free pages;
+    # VACUUM reclaims them (autocommit — no open transaction here).
+    try:
+        conn.execute("VACUUM")
+    except sqlite3.Error:
+        pass
+    conn.execute(
+        "INSERT INTO schema_meta(key, value) VALUES('DB_VERSION', '2') "
+        "ON CONFLICT(key) DO UPDATE SET value='2'"
+    )
+
+
+def connect(path: str | os.PathLike) -> sqlite3.Connection:
+    path = str(path)
+    if path != ":memory:":
+        parent = os.path.dirname(os.path.abspath(path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def db_version(conn: sqlite3.Connection) -> int:
+    has = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_meta'"
+    ).fetchone()
+    if not has:
+        return 0
+    row = conn.execute("SELECT value FROM schema_meta WHERE key='DB_VERSION'").fetchone()
+    return int(row[0]) if row else 0
+
+
+def migrate(conn: sqlite3.Connection) -> int:
+    current = db_version(conn)
+    for ver, sql in MIGRATIONS:
+        if ver > current:
+            conn.executescript(sql)
+            conn.execute(
+                "INSERT INTO schema_meta(key, value) VALUES('DB_VERSION', ?)", (str(ver),)
+            )
+    if current < 2:
+        _migrate_v2(conn)
+    conn.commit()
+    return max(current, SCHEMA_VERSION)
+
+
+def init_db(path: str | os.PathLike) -> sqlite3.Connection:
+    conn = connect(path)
+    migrate(conn)
+    return conn
+
+
+def asdataclass(cls: type, row: sqlite3.Row | None) -> Any:
+    """sqlite3.Row -> dataclass instance, matching declared field names."""
+    if row is None:
+        return None
+    keys = set(row.keys())
+    kwargs = {f.name: row[f.name] for f in fields(cls) if f.name in keys}
+    return cls(**kwargs)
+
+
+def row_dict(row: sqlite3.Row | None) -> dict | None:
+    if row is None:
+        return None
+    return {k: row[k] for k in row.keys()}
+
+
+# ------------------------------------------------------------------ time + tags helpers
+
+def now_iso() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def ensure_tag(conn: sqlite3.Connection, name: str, namespace: str | None = None,
+               description: str | None = None) -> int:
+    """Intern a tag; ``namespace=None`` splits ``ns:local`` from the name."""
+    if namespace is None:
+        ns, local = split_tag(name)
+    else:
+        ns = str(namespace).strip()
+        local = str(name).strip()
+    norm = norm_tag(local)
+    if not norm:
+        raise ValueError("empty tag name")  # N7
+    row = conn.execute(
+        "SELECT tag_id FROM tags WHERE namespace=? AND norm=?", (ns, norm)
+    ).fetchone()
+    if row is not None:
+        return row["tag_id"]
+    cur = conn.execute(
+        "INSERT INTO tags(name, norm, namespace, description) VALUES(?,?,?,?)",
+        (tag_display(ns, local), norm, ns, description),
+    )
+    return cur.lastrowid
+
+
+RATING_MAX = 5.0
+
+
+def set_rating(conn: sqlite3.Connection, asset_id: int, value: float,
+               note: str | None = None) -> float:
+    """Validate + store a 0..5 rating (N6). Shared by CLI and MCP."""
+    v = float(value)
+    if not (0.0 <= v <= RATING_MAX):
+        raise ValueError(f"rating out of range 0..{RATING_MAX:g}: {value!r}")
+    conn.execute(
+        "UPDATE assets SET rating=?, rating_note=COALESCE(?, rating_note) WHERE asset_id=?",
+        (v, note, asset_id),
+    )
+    return v
+
+
+def add_tag(conn: sqlite3.Connection, asset_id: int, name: str, source: str = "manual",
+            note: str | None = None, namespace: str | None = None) -> int:
+    """Attach a tag; source priority manual > rule > manifest > scan (never downgrades)."""
+    tag_id = ensure_tag(conn, name, namespace)
+    row = conn.execute(
+        "SELECT source FROM asset_tags WHERE asset_id=? AND tag_id=?", (asset_id, tag_id)
+    ).fetchone()
+    if row is not None:
+        if SOURCE_RANK.get(row["source"], 0) >= SOURCE_RANK.get(source, 0):
+            return tag_id
+        conn.execute(
+            "UPDATE asset_tags SET source=?, note=COALESCE(?, note) WHERE asset_id=? AND tag_id=?",
+            (source, note, asset_id, tag_id),
+        )
+        return tag_id
+    conn.execute(
+        "INSERT INTO asset_tags(asset_id, tag_id, source, note) VALUES(?,?,?,?)",
+        (asset_id, tag_id, source, note),
+    )
+    return tag_id
+
+
+def remove_tag(conn: sqlite3.Connection, asset_id: int, name: str) -> int:
+    ns, local = split_tag(name)
+    norm = norm_tag(local)
+    cur = conn.execute(
+        """DELETE FROM asset_tags WHERE asset_id=? AND tag_id IN (
+               SELECT tag_id FROM tags WHERE namespace=? AND norm=?
+               UNION
+               SELECT tag_id FROM tag_aliases WHERE alias_norm IN (?, ?))""",
+        (asset_id, ns, norm, norm_tag(name), norm),
+    )
+    return cur.rowcount
+
+
+def resolve_tag_ids(conn: sqlite3.Connection, name: str) -> list[int]:
+    """Tag ids a display tag resolves to (direct intern + aliases)."""
+    ns, local = split_tag(name)
+    norm = norm_tag(local)
+    ids = [
+        r["tag_id"]
+        for r in conn.execute(
+            "SELECT tag_id FROM tags WHERE namespace=? AND norm=?", (ns, norm)
+        )
+    ]
+    ids += [
+        r["tag_id"]
+        for r in conn.execute(
+            "SELECT tag_id FROM tag_aliases WHERE alias_norm IN (?, ?)", (norm_tag(name), norm)
+        )
+    ]
+    return sorted(set(ids))
+
+
+def tags_of(conn: sqlite3.Connection, asset_id: int) -> list[dict]:
+    return [
+        dict(r)
+        for r in conn.execute(
+            """SELECT t.tag_id, t.name, t.namespace, at.source, at.note
+                 FROM asset_tags at JOIN tags t ON t.tag_id=at.tag_id
+                WHERE at.asset_id=? ORDER BY t.namespace, t.name""",
+            (asset_id,),
+        )
+    ]

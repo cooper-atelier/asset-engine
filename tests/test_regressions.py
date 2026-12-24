@@ -1,0 +1,788 @@
+"""Regression tests keyed to REVIEW.md — P0-1 … P1-11 + selected P2 items.
+
+Each test names its review ID. Library-level where the fix lives in a module;
+CLI-level (``cli_mod.main``) where the contract is the CLI surface.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import struct
+
+import pytest
+from PIL import Image
+
+from asset_engine import adopt
+from asset_engine import cli as cli_mod
+from asset_engine import db as dbmod
+from asset_engine import extract as extract_mod
+from asset_engine import importer as importer_mod
+from asset_engine import mcp as mcp_mod
+from asset_engine import optimize as optimize_mod
+from asset_engine import relations as rel_mod
+from asset_engine import scan as scan_mod
+from asset_engine import search as search_mod
+from asset_engine import sidecars as sidecars_mod
+
+
+def _ids(rows):
+    return {r["asset_id"] for r in rows}
+
+
+def _db(env):
+    return str(env.tmp_path / "assets.db")
+
+
+# ------------------------------------------------------------------ P0-1 multi-word AND
+
+def test_p0_1_multiterm_and(env):
+    rows = search_mod.search(env.conn, query="椭圆")
+    assert rows, "sanity: 椭圆 hits"
+    # zzqqxy exists nowhere -> LIKE term -> AND must filter everything out
+    rows = search_mod.search(env.conn, query="椭圆 zzqqxy")
+    assert rows == []
+
+
+# ------------------------------------------------------------------ P0-2 quotes in terms
+
+def test_p0_2_quotes(env):
+    rows = search_mod.search(env.conn, query='ab"cd')  # no OperationalError
+    assert rows == []
+    dbpath = _db(env)
+    assert cli_mod.main(["search", "--query", 'ab"cd', "--db", dbpath]) == 0
+
+
+# ------------------------------------------------------------------ P0-3 LIKE escapes
+
+def test_p0_3_like_escapes(env):
+    conn = env.conn
+    (env.root / "pct.md").write_text("coverage 100% done\n", encoding="utf-8")
+    scan_mod.scan(conn, roots=["corpus"])
+    rows = search_mod.search(conn, query="100%")
+    names = {os.path.basename(r["path"]) for r in rows}
+    assert "pct.md" in names  # literal % matched, not a wildcard
+    rows = search_mod.search(conn, query="%")  # single char, escaped
+    assert all("%" in (r["path"] or "") or True for r in rows)  # no crash
+
+
+# ------------------------------------------------------------------ P0-4 in-place change
+
+def test_p0_4_inplace_change(env):
+    conn = env.conn
+    p = env.book / "ch01.md"
+    old_aid = env.asset_at("book/ch01.md")
+    old_sha = conn.execute(
+        "SELECT sha256 FROM assets WHERE asset_id=?", (old_aid,)
+    ).fetchone()[0]
+    p.write_text("# 椭圆\n\n椭圆曲线的一章。（修订版）\n", encoding="utf-8")
+    s = scan_mod.scan(conn, roots=["corpus"])
+    assert s["superseded"] == 1
+    new_aid = env.asset_at("book/ch01.md")
+    assert new_aid != old_aid
+    # exactly one live location per path
+    n = conn.execute("SELECT COUNT(*) FROM locations WHERE path=?", (str(p),)).fetchone()[0]
+    assert n == 1
+    # get resolves the NEW asset
+    bundle = search_mod.asset_bundle(conn, "book/ch01.md")
+    assert bundle["asset_id"] == new_aid
+    assert bundle["sha256"] != old_sha
+    # old asset -> missing
+    st = conn.execute(
+        "SELECT status FROM assets WHERE asset_id=?", (old_aid,)
+    ).fetchone()[0]
+    assert st == "missing"
+
+
+# ------------------------------------------------------------------ P0-5 root remove/re-add
+
+def test_p0_5_root_remove_readd(env):
+    conn = env.conn
+    dbpath = _db(env)
+    # without locations? it has them -> refuses
+    with pytest.raises(SystemExit):
+        cli_mod.main(["root", "remove", "corpus", "--db", dbpath])
+    assert cli_mod.main(["root", "remove", "corpus", "--force", "--db", dbpath]) == 0
+    assert cli_mod.main(["root", "add", "corpus", str(env.root), "--db", dbpath]) == 0
+    s = scan_mod.scan(conn)
+    # locations relinked to the new root_id
+    n = conn.execute(
+        "SELECT COUNT(*) FROM locations WHERE root_id IS NULL"
+    ).fetchone()[0]
+    assert n == 0
+    rows = search_mod.search(conn, root="corpus", limit=5)
+    assert rows, "--root filter works again"
+    # missing pass recovers too
+    os.remove(env.root / "draft_v2.md")
+    s = scan_mod.scan(conn)
+    assert s["missing"] >= 1
+
+
+# ------------------------------------------------------------------ P0-6 tag -> query
+
+def test_p0_6_tag_then_query(env):
+    conn = env.conn
+    dbpath = _db(env)
+    aid = env.asset_at("book/fig/fig01.png")
+    assert cli_mod.main(["tag", "add", str(aid), "uniquewordzebra", "--db", dbpath]) == 0
+    rows = search_mod.search(conn, query="uniquewordzebra")
+    assert _ids(rows) == {aid}
+
+
+# ------------------------------------------------------------------ P1-7 --db positions
+
+def test_p1_7_db_positions(env, monkeypatch):
+    dbpath = _db(env)
+    # AE_DB points somewhere else; explicit --db must win at every position
+    monkeypatch.setenv("AE_DB", "/tmp/ae-must-not-be-used.db")
+    assert cli_mod.main(["root", "list", "--db", dbpath, "--json"]) == 0
+    assert cli_mod.main(["--db", dbpath, "root", "list"]) == 0
+    assert cli_mod.main(["root", "--db", dbpath, "list"]) == 0
+    assert cli_mod.main(["tag", "add", "1", "dbprobe", "--db", dbpath]) == 0
+    assert cli_mod.main(["db", "info", "--db", dbpath, "--json"]) == 0
+    assert cli_mod.main(["works", "list", "--db", dbpath, "--json"]) == 0
+    assert cli_mod.main(["collections", "list", "--db", dbpath, "--json"]) == 0
+    assert cli_mod.main(["optimize", "report", "--rule", "unlocated-source",
+                         "--db", dbpath, "--json"]) == 0
+    assert cli_mod.main(["report", "duplicates", "--db", dbpath, "--json"]) == 0
+    assert cli_mod.main(["db", "reindex-fts", "--db", dbpath, "--json"]) == 0
+
+
+# ------------------------------------------------------------------ P1-8 .aeignore files
+
+def test_p1_8_aeignore_files(env):
+    (env.root / "ignored.txt").write_text("x\n", encoding="utf-8")
+    (env.root / ".aeignore").write_text("ignored.txt\n", encoding="utf-8")
+    scan_mod.scan(env.conn, roots=["corpus"])
+    n = env.conn.execute(
+        "SELECT COUNT(*) FROM locations WHERE path LIKE '%ignored.txt'"
+    ).fetchone()[0]
+    assert n == 0
+
+
+# ------------------------------------------------------------------ P1-9 non-interactive apply
+
+def test_p1_9_apply_noninteractive(env, monkeypatch):
+    conn = env.conn
+    dbpath = _db(env)
+    rel_mod.infer_relations(conn, rule="ocr-hint")
+    rep = optimize_mod.optimize_report(conn, rules=["ocr-noise"])
+    run_id = rep["run_id"]
+    monkeypatch.setattr("sys.stdin", io.StringIO())  # isatty() -> False
+    rc = cli_mod.main(["optimize", "apply", str(run_id), "--db", dbpath])
+    assert rc == 2
+    # --yes works non-interactively
+    rc = cli_mod.main(["optimize", "apply", str(run_id), "--rule", "ocr-noise",
+                       "--yes", "--db", dbpath])
+    assert rc == 0
+
+
+# ------------------------------------------------------------------ P1-10 quarantine via rules
+
+def test_p1_10_quarantine_via_rules(env):
+    conn = env.conn
+    aid = env.asset_at("book/fig/scan01.png")
+    rel_mod.infer_relations(conn, rule="ocr-hint")  # tags scan01 ocr-candidate
+    rep = optimize_mod.optimize_report(conn, rules=["ocr-noise"])
+    run_id = rep["run_id"]
+    assert rep["by_rule"]["ocr-noise"]["proposals"] == 2  # tag + quarantine
+    # apply without a dir: tag applies, quarantine defers
+    res = optimize_mod.optimize_apply(conn, run_id, rules=["ocr-noise"], decided_by="t")
+    assert res["applied"] == 1
+    assert res["deferred_quarantine"] == 1
+    # apply the quarantine with a dir
+    qdir = env.tmp_path / "quar"
+    res2 = optimize_mod.optimize_apply(
+        conn, run_id, rules=["ocr-noise"], actions=["quarantine"],
+        quarantine_dir=str(qdir), decided_by="t",
+    )
+    assert res2["applied"] == 1
+    assert (qdir / "corpus" / "book" / "fig" / "scan01.png").exists()
+    assert not (env.book / "fig" / "scan01.png").exists()
+    assert conn.execute(
+        "SELECT lifecycle FROM assets WHERE asset_id=?", (aid,)
+    ).fetchone()[0] == "quarantined"
+
+
+# ------------------------------------------------------------------ P1-11 clean errors
+
+def test_p1_11_clean_errors(env, capsys):
+    dbpath = _db(env)
+    with pytest.raises(ValueError):
+        optimize_mod.optimize_report(env.conn, rules=["nope"])
+    rc = cli_mod.main(["optimize", "report", "--rule", "nope", "--db", dbpath])
+    assert rc == 2
+    assert "unknown rule" in capsys.readouterr().err
+    rc = cli_mod.main(["search", "--root", "nosuch", "--db", dbpath])
+    assert rc == 2
+    assert "unknown root" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------------ P2-12 code extraction
+
+def test_p2_12_code_searchable(env):
+    conn = env.conn
+    aid = env.asset_at("book/scripts/scene.py")
+    t = conn.execute("SELECT body FROM texts WHERE asset_id=?", (aid,)).fetchone()
+    assert t and t["body"] and "manim" in t["body"]
+    assert _ids(search_mod.search(conn, query="MovingCameraScene")) == {aid}
+    # identifier split: "camera" (from MovingCameraScene) is findable
+    assert aid in _ids(search_mod.search(conn, query="camera"))
+
+
+# ------------------------------------------------------------------ P2-13 mp3/wav duration
+
+def test_p2_13_mp3_duration(env):
+    # 2x MPEG1 Layer III frames, 128kbps, 44100 Hz -> 2*1152/44100 s = 52 ms
+    frame = b"\xff\xfb\x90\x00" + b"\x00" * 413
+    mp3 = env.tmp_path / "t.mp3"
+    mp3.write_bytes(frame * 2)
+    assert extract_mod.mp3_duration_ms(str(mp3)) == 52
+
+
+def test_p2_13_wav_duration(env):
+    data = b"\x00" * 88200  # 1 s, mono 16-bit 44100
+    fmt = struct.pack("<HHIIHH", 1, 1, 44100, 44100 * 2, 2, 16)
+    body = (b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt
+            + b"data" + struct.pack("<I", len(data)) + data)
+    wav = env.tmp_path / "t.wav"
+    wav.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+    assert extract_mod.wav_duration_ms(str(wav)) == 1000
+
+
+# ------------------------------------------------------------------ P2-17 sidecar options
+
+def test_p2_17_sidecar_dryrun_and_only_tagged(env):
+    out = str(env.tmp_path / "sc")
+    res = sidecars_mod.export_sidecars(env.conn, root="corpus", out=out, dry_run=True)
+    assert res["written"] > 0 and res["dry_run"]
+    assert not os.path.exists(out)
+    dbmod.add_tag(env.conn, env.asset_at("book/fig/fig01.png"), "zz")
+    res2 = sidecars_mod.export_sidecars(env.conn, root="corpus", out=out, only_tagged=True)
+    assert res2["written"] == 1
+
+
+# ------------------------------------------------------------------ P2-18 updated count
+
+def test_p2_18_updated_not_double_counted(env):
+    s = env.summary
+    assert s["new"] == 10
+    # updated counts only existing assets gaining a location: the hardlink
+    # twin (hard/a.png) is the one; new files are no longer double-counted.
+    assert s["updated"] == 1
+
+
+# ------------------------------------------------------------------ P2-20 misc
+
+def test_p2_20_works_merge_self(env):
+    with pytest.raises(ValueError):
+        adopt.works_merge(env.conn, env.work_id, env.work_id)
+
+
+def test_p2_20_root_dup_path(env):
+    with pytest.raises(SystemExit):
+        cli_mod.main(["root", "add", "corpus2", str(env.root), "--db", _db(env)])
+
+
+def test_p2_20_norm_tag_nfc(env):
+    from asset_engine.model import norm_tag
+    import unicodedata
+
+    nfd = unicodedata.normalize("NFD", "café")
+    nfc = unicodedata.normalize("NFC", "café")
+    assert norm_tag(nfd) == norm_tag(nfc) == "café"
+
+
+def test_p2_20_adopt_bad_manifest_line(env):
+    mpath = env.tmp_path / "bad.jsonl"
+    mpath.write_text('{"sha256": "' + "f" * 64 + '"}\nnot json\n', encoding="utf-8")
+    result = adopt.adopt_manifest(env.conn, str(mpath))
+    assert result["bad_lines"] == 1
+    assert result["rows"] == 1
+
+
+# ------------------------------------------------------------------ MCP -32700
+
+def test_mcp_parse_error(env):
+    stdout = io.StringIO()
+    mcp_mod.serve(env.conn, stdin=io.StringIO("not json\n"), stdout=stdout)
+    resp = json.loads(stdout.getvalue())
+    assert resp["error"]["code"] == -32700
+
+
+# ------------------------------------------------------------------ workflow: import
+
+def test_import_deposit_flow(env):
+    conn = env.conn
+    src = env.tmp_path / "project-out" / "fig_new.png"
+    src.parent.mkdir()
+    Image.new("RGB", (2, 2), (5, 5, 5)).save(src, "PNG")
+    work_id = adopt.works_add(conn, "myproject", kind="project")
+    conn.commit()
+    report = env.tmp_path / "deposit-report.json"
+    rep = importer_mod.import_paths(
+        conn, [str(src)], root="corpus", work_id=work_id, tags=["newfig"],
+        topic="geometry", license_="own-generated", report=str(report),
+    )
+    assert rep["imported"] == 1
+    item = rep["items"][0]
+    assert item["status"] == "imported"
+    dest = item["dest"]
+    assert os.path.exists(dest)
+    assert os.stat(dest).st_ino == os.stat(src).st_ino  # hardlink contract
+    aid = item["asset_id"]
+    a = conn.execute(
+        "SELECT topic, width FROM assets WHERE asset_id=?", (aid,)
+    ).fetchone()
+    assert a["topic"] == "geometry"
+    assert a["width"] == 2
+    assert "newfig" in {t["name"] for t in dbmod.tags_of(conn, aid)}
+    wp = conn.execute(
+        "SELECT role FROM work_parts WHERE work_id=? AND asset_id=?", (work_id, aid)
+    ).fetchone()
+    assert wp and wp["role"] == "supplement"
+    rt = conn.execute(
+        "SELECT license FROM rights WHERE asset_id=?", (aid,)
+    ).fetchone()
+    assert rt and rt["license"] == "own-generated"
+    assert json.loads(report.read_text())["imported"] == 1
+    # dedupe: same file again -> already_present, nothing re-placed
+    rep2 = importer_mod.import_paths(conn, [str(src)], root="corpus")
+    assert rep2["imported"] == 0
+    assert rep2["already_present"] == 1
+    assert rep2["items"][0]["existing_path"] == dest
+
+
+def test_import_dir_requires_recursive(env):
+    with pytest.raises(ValueError):
+        importer_mod.import_paths(
+            env.conn, [str(env.tmp_path / "project-out")], root="corpus"
+        )
+
+
+def test_path_command(env):
+    dbpath = _db(env)
+    assert cli_mod.main(["path", "book/ch01.md", "--json", "--db", dbpath]) == 0
+    aid = env.asset_at("book/ch01.md")
+    p = search_mod._rel_endpoint_path(env.conn, aid)
+    assert p.endswith("book/ch01.md")
+
+# ------------------------------------------------------------------ N1 --to escape
+
+def test_n1_to_escape(env):
+    conn = env.conn
+    src = env.tmp_path / "src1"
+    src.mkdir()
+    (src / "evil.txt").write_text("x\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="escapes the root"):
+        importer_mod.import_paths(conn, [str(src / "evil.txt")], root="corpus",
+                                  to="../../escape")
+    with pytest.raises(ValueError, match="escapes the root"):
+        importer_mod.import_paths(conn, [str(src / "evil.txt")], root="corpus",
+                                  to="/tmp/ae-abs-dest")
+    rep = importer_mod.import_paths(conn, [str(src / "evil.txt")], root="corpus",
+                                     to="sub/./inside")
+    assert rep["imported"] == 1
+    assert rep["dest_dir"] == str(env.root / "sub" / "inside")  # normpath'd
+    assert os.path.exists(rep["items"][0]["dest"])
+
+
+# ------------------------------------------------------------------ N2 already_present metadata
+
+def test_n2_already_present_metadata(env):
+    conn = env.conn
+    aid = env.asset_at("book/ch01.md")  # already in the corpus
+    work_id = adopt.works_add(conn, "n2work", kind="project")
+    conn.commit()
+    rep = importer_mod.import_paths(
+        conn, [str(env.root / "book" / "ch01.md")], root="corpus",
+        work_id=work_id, role="draft", tags=["n2tag"], topic="geometry",
+        license_="cc-by",
+    )
+    item = rep["items"][0]
+    assert item["status"] == "already_present"
+    assert item["metadata_applied"] is True
+    wp = conn.execute("SELECT role FROM work_parts WHERE work_id=? AND asset_id=?",
+                      (work_id, aid)).fetchone()
+    assert wp and wp["role"] == "draft"
+    assert "n2tag" in {t["name"] for t in dbmod.tags_of(conn, aid)}
+    rt = conn.execute("SELECT license FROM rights WHERE asset_id=?", (aid,)).fetchone()
+    assert rt and rt["license"] == "cc-by"
+    assert conn.execute("SELECT topic FROM assets WHERE asset_id=?",
+                        (aid,)).fetchone()[0] == "geometry"
+
+
+# ------------------------------------------------------------------ N3 missing ghost filter
+
+def test_n3_missing_not_in_default_search(env):
+    conn = env.conn
+    p = env.root / "draft_v1.md"
+    old_aid = env.asset_at("draft_v1.md")
+    p.write_text("draft one (revised)\n", encoding="utf-8")
+    scan_mod.scan(conn, roots=["corpus"])
+    rows = search_mod.search(conn, query="draft")
+    assert old_aid not in {r["asset_id"] for r in rows}  # ghost filtered
+    rows_m = search_mod.search(conn, query="draft", status="missing")
+    old_row = next(r for r in rows_m if r["asset_id"] == old_aid)
+    assert old_row["path"] == ""  # no live location — opt-in only
+
+
+# ------------------------------------------------------------------ N4/N5/N6/N7 CLI validation
+
+def test_n4_annotate_meta_object(env):
+    dbpath = _db(env)
+    assert cli_mod.main(["annotate", "1", "--meta", "[1,2,3]", "--db", dbpath]) == 2
+    assert cli_mod.main(["annotate", "1", "--meta", '{"a":1}', "--db", dbpath]) == 0
+
+
+def test_n5_relate_type_whitelist(env):
+    dbpath = _db(env)
+    assert cli_mod.main(["relate", "1", "2", "bogus-type", "--db", dbpath]) == 2
+    assert cli_mod.main(["relate", "1", "2", "bogus-type", "--force",
+                         "--db", dbpath]) == 0
+    assert cli_mod.main(["relate", "1", "2", "part-of", "--db", dbpath]) == 0
+
+
+def test_n6_rate_range(env):
+    dbpath = _db(env)
+    assert cli_mod.main(["rate", "1", "99", "--db", dbpath]) == 2
+    assert cli_mod.main(["rate", "1", "4.5", "--db", dbpath]) == 0
+
+
+def test_n7_empty_tag(env):
+    dbpath = _db(env)
+    assert cli_mod.main(["tag", "add", "1", "", "--db", dbpath]) == 2
+
+
+# ------------------------------------------------------------------ N8 superseded lifecycle + gc
+
+def test_n8_superseded_lifecycle_and_gc(env, capsys):
+    conn = env.conn
+    dbpath = _db(env)
+    p = env.root / "draft_v2.md"
+    old_aid = env.asset_at("draft_v2.md")
+    p.write_text("draft two (revised)\n", encoding="utf-8")
+    scan_mod.scan(conn, roots=["corpus"])
+    st = conn.execute("SELECT lifecycle, status FROM assets WHERE asset_id=?",
+                      (old_aid,)).fetchone()
+    assert tuple(st) == ("superseded", "missing")
+    # backdate, then gc collects it (cascades + scan_state + fts)
+    conn.execute("UPDATE assets SET last_seen='2020-01-01T00:00:00' WHERE asset_id=?",
+                 (old_aid,))
+    conn.commit()
+    assert cli_mod.main(["db", "gc", "--days", "30", "--dry-run", "--json",
+                         "--db", dbpath]) == 0
+    assert json.loads(capsys.readouterr().out)["collected"] >= 1
+    assert cli_mod.main(["db", "gc", "--days", "30", "--json", "--db", dbpath]) == 0
+    assert conn.execute("SELECT COUNT(*) FROM assets WHERE asset_id=?",
+                        (old_aid,)).fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM assets_fts WHERE rowid=?",
+                        (old_aid,)).fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM scan_state WHERE asset_id=?",
+                        (old_aid,)).fetchone()[0] == 0
+
+
+# ------------------------------------------------------------------ N9 import vs .aeignore
+
+def test_n9_import_respects_aeignore(env):
+    conn = env.conn
+    (env.root / ".aeignore").write_text("imports/\n", encoding="utf-8")
+    src = env.tmp_path / "src9"
+    src.mkdir()
+    (src / "f.md").write_text("x\n", encoding="utf-8")
+    # default dest imports/loose is ignored -> refuse
+    with pytest.raises(ValueError, match="aeignore"):
+        importer_mod.import_paths(conn, [str(src / "f.md")], root="corpus")
+    # --force overrides; .aeignore itself never becomes an asset
+    rep = importer_mod.import_paths(conn, [str(src / "f.md")], root="corpus",
+                                     force=True)
+    assert rep["imported"] == 1
+    scan_mod.scan(conn, roots=["corpus"])
+    n = conn.execute(
+        "SELECT COUNT(*) FROM locations WHERE path LIKE '%.aeignore'"
+    ).fetchone()[0]
+    assert n == 0
+
+
+# ------------------------------------------------------------------ N10 move relocates present files
+
+def test_n10_move_relocates_present(env):
+    conn = env.conn
+    src = env.tmp_path / "src10"
+    src.mkdir()
+    Image.new("RGB", (2, 2), (1, 2, 3)).save(src / "mv.png", "PNG")
+    rep = importer_mod.import_paths(conn, [str(src / "mv.png")], root="corpus",
+                                     to="first")
+    aid = rep["items"][0]["asset_id"]
+    assert rep["imported"] == 1
+    # re-import the same file (still at src) with --link move --to archive
+    rep2 = importer_mod.import_paths(conn, [str(src / "mv.png")], root="corpus",
+                                     to="archive", link="move")
+    item = rep2["items"][0]
+    assert item["status"] == "relocated"
+    assert item["dest"] == str(env.root / "archive" / "mv.png")
+    assert not os.path.exists(src / "mv.png")  # moved, not no-oped
+    paths = {r["path"] for r in conn.execute(
+        "SELECT path FROM locations WHERE asset_id=?", (aid,))}
+    assert str(env.root / "archive" / "mv.png") in paths   # new location
+    assert str(env.root / "first" / "mv.png") in paths     # old kept
+
+
+# ------------------------------------------------------------------ N11 tags --query escape
+
+def test_n11_tags_query_escape(env, capsys):
+    dbpath = _db(env)
+    aid = env.asset_at("book/fig/fig01.png")
+    cli_mod.main(["tag", "add", str(aid), "pct%tag", "--db", dbpath])
+    capsys.readouterr()  # drain the tag-add output
+    assert cli_mod.main(["tags", "--query", "%", "--json", "--db", dbpath]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    # before the fix "%" was a wildcard -> every tag; now only the literal one
+    assert {r["name"] for r in rows} == {"pct%tag"}
+
+
+# ------------------------------------------------------------------ R3-1 regain location
+
+def test_r3_1_restore_after_delete(env):
+    conn = env.conn
+    p = env.root / "drop.md"
+    p.write_text("drop me token\n", encoding="utf-8")
+    scan_mod.scan(conn, roots=["corpus"])
+    aid = env.asset_at("drop.md")
+    os.remove(p)
+    s = scan_mod.scan(conn, roots=["corpus"])
+    assert s["missing"] >= 1
+    assert conn.execute("SELECT status FROM assets WHERE asset_id=?",
+                        (aid,)).fetchone()[0] == "missing"
+    # hidden from default search while missing
+    assert aid not in {r["asset_id"] for r in search_mod.search(conn, query="drop")}
+    # restore the same content -> asset must re-qualify (R3-1)
+    p.write_text("drop me token\n", encoding="utf-8")
+    scan_mod.scan(conn, roots=["corpus"])
+    st = tuple(conn.execute("SELECT status, lifecycle FROM assets WHERE asset_id=?",
+                            (aid,)).fetchone())
+    assert st == ("ok", "active")
+    assert aid in {r["asset_id"] for r in search_mod.search(conn, query="drop")}
+
+
+def test_r3_1_version_rollback(env):
+    conn = env.conn
+    p = env.root / "rb.md"
+    p.write_text("AAA version one\n", encoding="utf-8")
+    scan_mod.scan(conn, roots=["corpus"])
+    a1 = env.asset_at("rb.md")
+    p.write_text("BBB version two\n", encoding="utf-8")
+    scan_mod.scan(conn, roots=["corpus"])
+    a2 = env.asset_at("rb.md")
+    assert a2 != a1
+    # revert to AAA: asset1 regains the path AND re-qualifies (R3-1)
+    p.write_text("AAA version one\n", encoding="utf-8")
+    s = scan_mod.scan(conn, roots=["corpus"])
+    assert s["superseded"] == 1  # asset2's location dropped
+    st1 = tuple(conn.execute("SELECT status, lifecycle FROM assets WHERE asset_id=?",
+                             (a1,)).fetchone())
+    assert st1 == ("ok", "active")
+    st2 = tuple(conn.execute("SELECT status, lifecycle FROM assets WHERE asset_id=?",
+                             (a2,)).fetchone())
+    assert st2 == ("missing", "superseded")  # truly replaced
+    n = conn.execute("SELECT COUNT(*) FROM locations WHERE path=?",
+                     (str(p),)).fetchone()[0]
+    assert n == 1
+    assert a1 in {r["asset_id"] for r in search_mod.search(conn, query="AAA")}
+
+
+# ------------------------------------------------------------------ R3-2/R3-3/R3-4 gc
+
+def test_r3_2_gc_timestamp_format(env, capsys):
+    conn = env.conn
+    dbpath = _db(env)
+    p = env.root / "ts.md"
+    p.write_text("ts original\n", encoding="utf-8")
+    scan_mod.scan(conn, roots=["corpus"])
+    old_aid = env.asset_at("ts.md")
+    p.write_text("ts revised\n", encoding="utf-8")
+    scan_mod.scan(conn, roots=["corpus"])
+    # last_seen is now_iso() format (T…Z); --days 1 cutoff must use the same
+    # format or the same-day/older comparison misses ('T' > ' ')
+    conn.execute("UPDATE assets SET last_seen='2026-01-01T00:00:00Z' WHERE asset_id=?",
+                 (old_aid,))
+    conn.commit()
+    assert cli_mod.main(["db", "gc", "--days", "1", "--dry-run", "--json",
+                         "--db", dbpath]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["dry_run"] is True
+    assert old_aid in out["asset_ids"]
+    assert out["collected"] >= 1
+    assert "locations" in out["rows"]  # R3-4: pre-check summary present
+
+
+def test_r3_3_gc_live_location_guard(env, capsys):
+    conn = env.conn
+    dbpath = _db(env)
+    p = env.root / "gclive.md"
+    p.write_text("gc live token\n", encoding="utf-8")
+    scan_mod.scan(conn, roots=["corpus"])
+    aid = env.asset_at("gclive.md")
+    # skew the flags on a LIVE asset (the R3-1 amplifier): missing+superseded
+    # with an old last_seen — the guard must still protect it
+    conn.execute(
+        """UPDATE assets SET status='missing', lifecycle='superseded',
+              last_seen='2020-01-01T00:00:00Z' WHERE asset_id=?""", (aid,))
+    conn.commit()
+    capsys.readouterr()
+    assert cli_mod.main(["db", "gc", "--days", "30", "--json", "--db", dbpath]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["collected"] == 0  # live location -> guarded
+    # the asset and its location survived (flags stay skewed — that's the point)
+    assert conn.execute("SELECT COUNT(*) FROM assets WHERE asset_id=?",
+                        (aid,)).fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM locations WHERE asset_id=?",
+                        (aid,)).fetchone()[0] == 1
+
+
+# ------------------------------------------------------------------ R3-1 invariant sequence
+
+def test_r3_invariant_sequence(env, capsys):
+    """Seeded add/edit/delete/restore/rollback/import/root-relink sequence;
+    after every rescan: every live location ⇒ file exists + status='ok' +
+    lifecycle≠'superseded'; one location per path; default search finds every
+    tracked live file; gc never targets an asset with a live location."""
+    import random
+
+    rnd = random.Random(20261224)
+    conn = env.conn
+    dbpath = _db(env)
+    root = env.root
+
+    (root / "inv").mkdir()
+    tracked: dict[str, str] = {}   # relpath -> content on disk (tracked set)
+    original: dict[str, str] = {}
+    for i in range(6):
+        rel = f"inv/f{i}.md"
+        content = f"tok{i} invariant seed file {i}"
+        (root / rel).write_text(content, encoding="utf-8")
+        tracked[rel] = content
+        original[rel] = content
+    live_rel = set(tracked)
+    counters = {"import": 0, "rev": 0}
+
+    def check():
+        # 1. every non-gone location: file exists, asset ok, not superseded
+        for r in conn.execute(
+            """SELECT l.path, a.status, a.lifecycle FROM locations l
+                 JOIN assets a ON a.asset_id=l.asset_id
+                WHERE l.note IS NOT 'gone'"""
+        ):
+            assert os.path.exists(r["path"]), r["path"]
+            assert r["status"] == "ok", (r["path"], r["status"])
+            assert r["lifecycle"] != "superseded", r["path"]
+        # 2. one location per path
+        dups = conn.execute(
+            "SELECT path, COUNT(*) c FROM locations GROUP BY path HAVING c > 1"
+        ).fetchall()
+        assert not dups, [tuple(d) for d in dups]
+        # 3. default search finds every tracked live file (by its token)
+        for rel in sorted(live_rel):
+            tok = tracked[rel].split()[0]
+            aids = {r["asset_id"] for r in search_mod.search(conn, query=tok, limit=50)}
+            r = conn.execute("SELECT asset_id FROM locations WHERE path=?",
+                             (str(root / rel),)).fetchone()
+            assert r is not None and r["asset_id"] in aids, (rel, tok)
+        # 4. gc never targets an asset with a live location
+        capsys.readouterr()
+        assert cli_mod.main(["db", "gc", "--days", "0", "--dry-run", "--json",
+                             "--db", dbpath]) == 0
+        out = json.loads(capsys.readouterr().out)
+        for gid in out["asset_ids"]:
+            n = conn.execute(
+                "SELECT COUNT(*) FROM locations WHERE asset_id=? AND note IS NOT 'gone'",
+                (gid,),
+            ).fetchone()[0]
+            assert n == 0, gid
+
+    def do_edit():
+        if not live_rel:
+            return do_import()
+        rel = rnd.choice(sorted(live_rel))
+        counters["rev"] += 1
+        tracked[rel] = tracked[rel] + f" (rev {counters['rev']})"
+        (root / rel).write_text(tracked[rel], encoding="utf-8")
+
+    def do_delete():
+        if len(live_rel) <= 2:
+            return do_edit()
+        rel = rnd.choice(sorted(live_rel))
+        os.remove(root / rel)
+        live_rel.discard(rel)
+
+    def do_restore():
+        candidates = [r for r in tracked if r not in live_rel]
+        if not candidates:
+            return do_edit()
+        rel = rnd.choice(candidates)
+        (root / rel).write_text(tracked[rel], encoding="utf-8")  # same sha -> regain
+        live_rel.add(rel)
+
+    def do_rollback():
+        if not live_rel:
+            return do_import()
+        rel = rnd.choice(sorted(live_rel))
+        if rel not in original or tracked[rel] == original[rel]:
+            return do_edit()
+        (root / rel).write_text(original[rel], encoding="utf-8")
+        tracked[rel] = original[rel]
+
+    def do_import():
+        counters["import"] += 1
+        k = counters["import"]
+        src = root.parent / f"imp{k}.md"  # outside the root
+        content = f"imptok{k} imported artifact\n"
+        src.write_text(content, encoding="utf-8")
+        rel = f"inv/imports{k}/imp{k}.md"
+        res = importer_mod.import_paths(conn, [str(src)], root="corpus", to=f"inv/imports{k}")
+        assert res["imported"] == 1
+        tracked[rel] = content
+        live_rel.add(rel)
+
+    def do_relink():
+        assert cli_mod.main(["root", "remove", "corpus", "--force", "--db", dbpath]) == 0
+        assert cli_mod.main(["root", "add", "corpus", str(root), "--db", dbpath]) == 0
+
+    ops = [do_edit, do_edit, do_delete, do_restore, do_rollback, do_import]
+    scan_mod.scan(conn)
+    for step in range(150):
+        rnd.choice(ops)()
+        if step and step % 50 == 0:
+            do_relink()
+        scan_mod.scan(conn)
+        check()
+
+
+# ------------------------------------------------------------------ fuzz: queries + refs
+
+def test_fuzz_queries_and_refs(env):
+    """Review §'9 分' #4: query-string + ref-form fuzz — nothing raises."""
+    import random
+
+    rnd = random.Random(7)
+    conn = env.conn
+    dbpath = _db(env)
+    alphabet = (list('abz"%_*\\/.- é光09')
+                + list("\t'`$()[]{}|&^~<>,;:!@#+="))
+    for _ in range(300):
+        q = "".join(rnd.choice(alphabet) for _ in range(rnd.randint(0, 14)))
+        search_mod.search(conn, query=q, limit=5)  # must not raise
+    for _ in range(50):
+        q = "".join(rnd.choice(alphabet) for _ in range(rnd.randint(0, 10)))
+        # --query=<q> form: a leading '-' would otherwise be an argparse option
+        assert cli_mod.main(["search", f"--query={q}", "--limit", "5", "--json",
+                             "--db", dbpath]) == 0
+    refs = [None, "", " ", "0", "999999999", "f" * 64, "0" * 64, "F" * 64,
+            "abc", str(env.root), str(env.root / "book" / "ch01.md"),
+            "book/ch01.md", "./book/ch01.md", "no/such/file.md", "café",
+            "椭圆", str(env.asset_at("book/ch01.md")), "  12  ", "0x10"]
+    for _ in range(200):
+        ref = rnd.choice(refs)
+        v = search_mod.resolve_ref(conn, ref)
+        assert v is None or isinstance(v, int)

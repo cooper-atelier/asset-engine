@@ -1,0 +1,1020 @@
+"""``ae`` — command-line interface (argparse; ``--json`` on every read command).
+
+DB path resolution: ``--db`` > env ``AE_DB`` > ``data/assets.db``.
+Ref resolution (``ae get``/``tag``/``rate``/``relate``/``annotate``/``works``/
+``collections``): asset_id | sha256 | path (absolute, root-relative, or a
+registered manifest id) — the primary location always wins.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import sqlite3
+import sys
+
+from . import __version__
+from . import adopt
+from . import db as dbmod
+from . import importer as importer_mod
+from . import optimize as optimize_mod
+from . import relations as relations_mod
+from . import scan as scan_mod
+from . import search as search_mod
+from . import sidecars as sidecars_mod
+
+DEFAULT_DB = "data/assets.db"
+
+
+def _db_path(args) -> str:
+    return getattr(args, "db", None) or os.environ.get("AE_DB") or DEFAULT_DB
+
+
+def _open_db(args) -> dbmod.sqlite3.Connection:
+    return dbmod.init_db(_db_path(args))
+
+
+# ------------------------------------------------------------------ output helpers
+
+def _table(rows: list[dict], columns: list[str]) -> str:
+    if not rows:
+        return "(no rows)"
+    str_rows = [[str(r.get(c, "") if r.get(c) is not None else "") for c in columns] for r in rows]
+    widths = [
+        max(len(c), *(len(row[i]) for row in str_rows)) for i, c in enumerate(columns)
+    ]
+    lines = ["  ".join(c.ljust(widths[i]) for i, c in enumerate(columns)).rstrip()]
+    lines.append("  ".join("-" * w for w in widths))
+    for row in str_rows:
+        lines.append("  ".join(v.ljust(widths[i]) for i, v in enumerate(row)).rstrip())
+    return "\n".join(lines)
+
+
+def _short_path(path: str, width: int = 68) -> str:
+    if len(path) <= width:
+        return path
+    return "…" + path[-(width - 1):]
+
+
+def _out(args, obj, table: str | None = None) -> None:
+    if getattr(args, "json", False):
+        print(json.dumps(obj, ensure_ascii=False, indent=1, default=str))
+    else:
+        print(table if table is not None else json.dumps(obj, ensure_ascii=False, indent=1, default=str))
+
+
+def _require_ref(conn, ref) -> int:
+    aid = search_mod.resolve_ref(conn, ref)
+    if aid is None:
+        raise SystemExit(f"unresolved ref: {ref}")
+    return aid
+
+
+# ------------------------------------------------------------------ dispatch
+
+def _cmd_init(conn, args) -> int:
+    _out(args, {"db": _db_path(args), "db_version": dbmod.db_version(conn),
+                "schema_version": dbmod.SCHEMA_VERSION})
+    return 0
+
+
+def _cmd_root(conn, args) -> int:
+    if args.root_command == "add":
+        r = conn.execute("SELECT root_id FROM roots WHERE name=?", (args.name,)).fetchone()
+        if r:
+            conn.execute("UPDATE roots SET path=?, label=COALESCE(label,?) WHERE root_id=?",
+                         (args.path, args.path, r["root_id"]))
+            rid = r["root_id"]
+        else:
+            # P2-20: same path under two roots doubles every scan
+            dup = conn.execute("SELECT root_id, name FROM roots WHERE path=?",
+                               (args.path,)).fetchone()
+            if dup is not None:
+                raise SystemExit(
+                    f"path already registered as root {dup['name']!r} "
+                    f"(root_id={dup['root_id']}) — remove it first or reuse the name")
+            rid = conn.execute(
+                "INSERT INTO roots(name, path, label) VALUES(?,?,?)",
+                (args.name, args.path, args.path),
+            ).lastrowid
+        conn.commit()
+        _out(args, {"root_id": rid, "name": args.name, "path": args.path})
+    elif args.root_command == "list":
+        rows = [dict(r) for r in conn.execute("SELECT * FROM roots ORDER BY root_id")]
+        _out(args, rows, _table(rows, ["root_id", "name", "path", "registered_at"]))
+    elif args.root_command == "remove":
+        r = conn.execute("SELECT * FROM roots WHERE name=?", (args.name,)).fetchone()
+        if r is None:
+            raise SystemExit(f"unknown root: {args.name}")
+        n = conn.execute(
+            "SELECT COUNT(*) FROM locations WHERE root_id=?", (r["root_id"],)
+        ).fetchone()[0]
+        if n and not args.force:
+            raise SystemExit(
+                f"root {args.name!r} has {n} location(s) — pass --force to detach "
+                f"(assets stay; re-add the root and rescan to relink)")
+        detached = 0
+        if args.force:
+            # P0-5: clear locations + scan_state so the next scan re-hashes and
+            # re-inserts locations under the (new) root_id — no permanent
+            # rootless rows.
+            conn.execute("DELETE FROM locations WHERE root_id=?", (r["root_id"],))
+            conn.execute("DELETE FROM scan_state WHERE root_id=?", (r["root_id"],))
+            detached = n
+        else:
+            conn.execute(
+                "UPDATE scan_state SET root_id=NULL WHERE root_id=?", (r["root_id"],)
+            )
+        conn.execute("UPDATE works SET root_id=NULL WHERE root_id=?", (r["root_id"],))
+        conn.execute("DELETE FROM roots WHERE root_id=?", (r["root_id"],))
+        conn.commit()
+        _out(args, {"removed": args.name, "detached_locations": detached})
+    return 0
+
+
+def _cmd_scan(conn, args) -> int:
+    def progress(s):
+        print(
+            f"scan: {s['scanned']} files, {s['hashed']} hashed, {s['new']} new, "
+            f"{s['updated']} locations, {s['unchanged']} unchanged",
+            file=sys.stderr,
+        )
+
+    summary = scan_mod.scan(
+        conn,
+        roots=args.roots or None,
+        rehash=args.rehash,
+        limit=args.limit,
+        progress_every=5000,
+        progress_cb=None if args.json else progress,
+    )
+    _out(args, summary,
+         _table([summary], ["scanned", "hashed", "new", "updated", "unchanged",
+                            "missing", "unreadable", "superseded", "roots"]))
+    return 0
+
+
+def _cmd_adopt_manifest(conn, args) -> int:
+    result = adopt.adopt_manifest(conn, args.path)
+    _out(args, result)
+    return 0
+
+
+def _cmd_adopt_listscan(conn, args) -> int:
+    result = adopt.adopt_listscan(conn, args.path, root=args.root)
+    _out(args, result)
+    return 0
+
+
+def _cmd_infer_relations(conn, args) -> int:
+    result = relations_mod.infer_relations(conn, rule=args.rule, dry_run=args.dry_run)
+    _out(args, result)
+    return 0
+
+
+def _cmd_search(conn, args) -> int:
+    rows = search_mod.search(
+        conn,
+        query=args.query,
+        tags=args.tags,
+        tag_ns=args.tag_ns,
+        tag_not=args.tag_not,
+        category=args.category,
+        kind=args.kind,
+        subtype=args.subtype,
+        topic=args.topic,
+        project=args.project,
+        root=args.root,
+        license=args.license,
+        status=args.status,
+        lifecycle=args.lifecycle,
+        rating_min=args.rating_min,
+        min_bytes=args.min_bytes,
+        max_bytes=args.max_bytes,
+        has_dims=args.has_dims,
+        publishable=args.publishable,
+        limit=args.limit,
+        offset=args.offset,
+    )
+    table_rows = []
+    for r in rows:
+        table_rows.append({
+            "id": r["asset_id"],
+            "sha256": (r.get("sha256") or "")[:12],
+            "path": _short_path(r.get("path") or ""),
+            "category": r.get("category") or "",
+            "kind": r.get("kind") or "",
+            "subtype": r.get("subtype") or "",
+            "topic": r.get("topic") or "",
+            "tags": ",".join(r.get("tags", [])[:4]),
+            "bytes": r.get("bytes"),
+            "score": r.get("score"),
+        })
+    _out(args, rows, _table(table_rows, ["id", "sha256", "path", "category", "kind",
+                                          "subtype", "topic", "tags", "bytes", "score"]))
+    return 0
+
+
+def _cmd_get(conn, args) -> int:
+    bundle = search_mod.asset_bundle(conn, args.ref)
+    if bundle is None:
+        raise SystemExit(f"unresolved ref: {args.ref}")
+    if getattr(args, "json", False):
+        print(json.dumps(bundle, ensure_ascii=False, indent=1, default=str))
+        return 0
+    a = bundle
+    print(f"asset {a['asset_id']}  {a['sha256']}")
+    facets = " ".join(
+        f"{k}={a[k]}" for k in ("category", "kind", "subtype", "topic", "project") if a.get(k)
+    )
+    dims = " ".join(
+        f"{k}={a[k]}" for k in ("width", "height", "duration_ms", "bytes") if a.get(k) is not None
+    )
+    print(f"  facets: {facets}")
+    print(f"  state:  status={a['status']} lifecycle={a['lifecycle']} rating={a['rating']} {dims}")
+    print("  locations:")
+    for loc in a["locations"]:
+        mark = "P" if loc["is_primary"] else " "
+        note = f"  note={loc['note']}" if loc["note"] else ""
+        print(f"    [{mark}] {loc['path']}  (root={loc['root']}){note}")
+    if a["tags"]:
+        print("  tags:")
+        for t in a["tags"]:
+            print(f"    {t['name']}  ({t['source']})")
+    if a["relations"]:
+        print("  relations:")
+        for r in a["relations"]:
+            if r["direction"] == "out":
+                tgt = r["target"]
+                print(f"    out {r['type']} -> {tgt['asset_id']} {_short_path(tgt['path'] or '', 50)}")
+            else:
+                src = r["source"]
+                print(f"    in  {r['type']} <- {src['asset_id']} {_short_path(src['path'] or '', 50)}")
+    if a["works"]:
+        print("  works:")
+        for w in a["works"]:
+            print(f"    {w['work_id']} {w['title']} ({w['kind']}, role={w['role']}, status={w['status']})")
+    if a["rights"]:
+        rt = a["rights"]
+        print(f"  rights: license={rt['license']} credit={rt['credit']} "
+              f"attribution={rt['attribution_required']} publishable={rt['publishable']}")
+    if a["provenance"]:
+        print("  provenance:")
+        for p in a["provenance"]:
+            print(f"    {p['source_path']}  (root={p['source_root']} by={p['harvested_by']} "
+                  f"at={p['harvested_at']})")
+    if a["text"]:
+        t = a["text"]
+        print(f"  text ({t['kind']}, {t['chars']} chars, truncated={t['truncated']}):")
+        print(f"    {t['head']}")
+    if a.get("meta"):
+        print(f"  meta: {json.dumps(a['meta'], ensure_ascii=False)}")
+    return 0
+
+
+def _cmd_tags(conn, args) -> int:
+    if args.asset:
+        aid = _require_ref(conn, args.asset)
+        rows = dbmod.tags_of(conn, aid)
+        _out(args, {"asset_id": aid, "tags": rows})
+        return 0
+    sql = """SELECT t.tag_id, t.name, t.namespace, t.description, COUNT(at.asset_id) AS n
+               FROM tags t LEFT JOIN asset_tags at ON at.tag_id=t.tag_id"""
+    conds, params = [], []
+    if args.namespace:
+        conds.append("t.namespace=?")
+        params.append(args.namespace)
+    if args.query:
+        q = search_mod._like_escape(args.query)  # N11: escape %/_/\
+        conds.append("(t.name LIKE ? ESCAPE '\\' OR t.norm LIKE ? ESCAPE '\\')")
+        params += [f"%{q}%", f"%{q}%"]
+    if conds:
+        sql += " WHERE " + " AND ".join(conds)
+    sql += " GROUP BY t.tag_id ORDER BY t.namespace, t.name"
+    rows = [dict(r) for r in conn.execute(sql, params)]
+    _out(args, rows, _table(rows, ["tag_id", "name", "namespace", "n"]))
+    return 0
+
+
+def _cmd_tag(conn, args) -> int:
+    aid = _require_ref(conn, args.ref)
+    if args.tag_command == "add":
+        for name in args.tags:
+            dbmod.add_tag(conn, aid, name, source="manual", note=args.note, namespace=args.ns)
+        search_mod.refresh_fts(conn, [aid])  # P0-6: tags_text mirror
+        conn.commit()
+        _out(args, {"asset_id": aid, "added": args.tags, "ns": args.ns})
+    else:
+        removed = sum(dbmod.remove_tag(conn, aid, name) for name in args.tags)
+        search_mod.refresh_fts(conn, [aid])
+        conn.commit()
+        _out(args, {"asset_id": aid, "removed": removed, "tags": args.tags})
+    return 0
+
+
+def _cmd_rate(conn, args) -> int:
+    aid = _require_ref(conn, args.ref)
+    v = dbmod.set_rating(conn, aid, args.value, args.note)  # N6: 0..5 check
+    conn.commit()
+    _out(args, {"asset_id": aid, "rating": v, "note": args.note})
+    return 0
+
+
+def _cmd_relate(conn, args) -> int:
+    src = _require_ref(conn, args.src)
+    dst = _require_ref(conn, args.dst)
+    changed = relations_mod._write_relation(
+        conn, src, dst, args.type, "manual", args.note, validate=not args.force,
+    )  # N5: whitelist, --force escapes
+    conn.commit()
+    _out(args, {"src": src, "dst": dst, "type": args.type, "changed": changed})
+    return 0
+
+
+def _merge_meta(dst: dict, src: dict) -> None:
+    for k, v in src.items():
+        if isinstance(v, dict) and isinstance(dst.get(k), dict):
+            _merge_meta(dst[k], v)
+        else:
+            dst[k] = v
+
+
+def _cmd_annotate(conn, args) -> int:
+    aid = _require_ref(conn, args.ref)
+    if args.meta_file:
+        with open(args.meta_file, encoding="utf-8") as f:
+            patch = json.load(f)
+    else:
+        patch = json.loads(args.meta)
+    if not isinstance(patch, dict):
+        raise ValueError("--meta must be a JSON object")  # N4
+    row = conn.execute("SELECT meta FROM assets WHERE asset_id=?", (aid,)).fetchone()
+    try:
+        meta = json.loads(row["meta"]) if row and row["meta"] else {}
+    except (ValueError, TypeError):
+        meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    _merge_meta(meta, patch)
+    conn.execute("UPDATE assets SET meta=? WHERE asset_id=?",
+                 (json.dumps(meta, ensure_ascii=False), aid))
+    conn.commit()
+    _out(args, {"asset_id": aid, "meta": meta})
+    return 0
+
+
+def _cmd_works(conn, args) -> int:
+    if args.works_command == "list":
+        rows = adopt.works_list(conn, kind=args.kind)
+        table_rows = [{k: w.get(k) for k in ("work_id", "title", "kind", "status", "dir")}
+                      | {"parts": len(w["parts"])} for w in rows]
+        _out(args, rows, _table(table_rows, ["work_id", "title", "kind", "status", "parts", "dir"]))
+    elif args.works_command == "add":
+        root_id = None
+        if args.root:
+            rr = conn.execute("SELECT root_id FROM roots WHERE name=?", (args.root,)).fetchone()
+            if rr is None:
+                raise SystemExit(f"unknown root: {args.root}")
+            root_id = rr["root_id"]
+        work_id = adopt.works_add(conn, args.title, kind=args.kind, dirpath=args.dir,
+                                  root_id=root_id)
+        conn.commit()
+        _out(args, {"work_id": work_id, "title": args.title, "kind": args.kind})
+    elif args.works_command == "show":
+        w = adopt.works_show(conn, args.work_id)
+        if w is None:
+            raise SystemExit(f"no such work: {args.work_id}")
+        _out(args, w)
+    elif args.works_command == "part":
+        if args.part_command == "add":
+            aid = _require_ref(conn, args.ref)
+            adopt.work_part_add(conn, args.work_id, aid, args.role,
+                                position=args.position, note=args.note)
+            conn.commit()
+            _out(args, {"work_id": args.work_id, "asset_id": aid, "role": args.role})
+    elif args.works_command == "merge":
+        _out(args, adopt.works_merge(conn, args.keep_id, args.into_id))
+    return 0
+
+
+def _resolve_collection(conn, ref) -> int:
+    """collection_id (int) or name — P2-20: docs say <coll>, agents pass names."""
+    s = str(ref).strip()
+    row = None
+    if s.isdigit():
+        row = conn.execute(
+            "SELECT collection_id FROM collections WHERE collection_id=?", (int(s),)
+        ).fetchone()
+    if row is None:
+        row = conn.execute("SELECT collection_id FROM collections WHERE name=?", (s,)).fetchone()
+    if row is None:
+        raise SystemExit(f"no such collection: {ref}")
+    return row["collection_id"]
+
+
+def _cmd_collections(conn, args) -> int:
+    if args.collections_command == "list":
+        rows = adopt.collections_list(conn)
+        table_rows = [{k: c.get(k) for k in ("collection_id", "name", "kind", "parent_id")}
+                      | {"assets": len(c["assets"])} for c in rows]
+        _out(args, rows, _table(table_rows, ["collection_id", "name", "kind", "parent_id", "assets"]))
+    elif args.collections_command == "add":
+        cid = adopt.collection_add(conn, args.name, kind=args.kind, parent_id=args.parent,
+                                   description=args.description)
+        _out(args, {"collection_id": cid, "name": args.name})
+    elif args.collections_command == "remove":
+        cid = _resolve_collection(conn, args.collection_id)
+        ok = adopt.collection_remove(conn, cid)
+        _out(args, {"removed": cid, "ok": ok})
+    elif args.collections_command == "asset":
+        cid = _resolve_collection(conn, args.collection_id)
+        if args.asset_command == "add":
+            aid = _require_ref(conn, args.ref)
+            adopt.collection_asset_add(conn, cid, aid,
+                                       position=args.position, note=args.note)
+            _out(args, {"collection_id": cid, "asset_id": aid})
+        else:
+            aid = _require_ref(conn, args.ref)
+            ok = adopt.collection_asset_rm(conn, cid, aid)
+            _out(args, {"collection_id": cid, "asset_id": aid, "ok": ok})
+    return 0
+
+
+def _cmd_optimize(conn, args) -> int:
+    if args.optimize_command == "report":
+        result = optimize_mod.optimize_report(conn, rules=args.rules)
+        _out(args, result)
+        return 0
+    # apply
+    run_id = args.run_id
+    q = "SELECT COUNT(*) FROM optimize_proposals WHERE run_id=? AND state='proposed'"
+    params = [run_id]
+    if args.rules:
+        q += " AND rule IN (%s)" % ",".join("?" * len(args.rules))
+        params += args.rules
+    if args.actions:
+        q += " AND action IN (%s)" % ",".join("?" * len(args.actions))
+        params += args.actions
+    n = conn.execute(q, params).fetchone()[0]
+    if n == 0:
+        _out(args, {"run_id": run_id, "applied": 0, "by_action": {}, "note": "nothing to apply"})
+        return 0
+    if not args.yes:
+        if not sys.stdin.isatty():
+            # P1-9: agents/cron/CI — never EOFError on input()
+            print(f"run {run_id}: {n} proposed proposal(s) match the filters — "
+                  f"non-interactive, pass --yes to apply", file=sys.stderr)
+            return 2
+        print(f"run {run_id}: {n} proposed proposal(s) match the filters.", file=sys.stderr)
+        if args.quarantine_dir:
+            print(f"files WILL be moved into {args.quarantine_dir}", file=sys.stderr)
+        ans = input("apply? [y/N] ").strip().lower()
+        if ans not in ("y", "yes"):
+            print("aborted.", file=sys.stderr)
+            return 0
+    result = optimize_mod.optimize_apply(
+        conn, run_id, rules=args.rules, actions=args.actions,
+        quarantine_dir=args.quarantine_dir, decided_by="cli",
+    )
+    _out(args, result)
+    return 0
+
+
+def _cmd_report(conn, args) -> int:
+    if args.report_command == "duplicates":
+        sha_groups = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT sha256, COUNT(*) AS n FROM assets GROUP BY sha256 HAVING n>1"
+            )
+        ]
+        multi_count = conn.execute(
+            """SELECT COUNT(*) FROM (SELECT 1 FROM locations GROUP BY asset_id HAVING COUNT(*)>1)"""
+        ).fetchone()[0]
+        if args.count_only:
+            _out(args, {"duplicate_sha_groups": sha_groups,
+                        "multi_location_count": multi_count})
+            return 0
+        multi = [
+            dict(r)
+            for r in conn.execute(
+                """SELECT a.asset_id, a.sha256, COUNT(l.location_id) AS n,
+                          group_concat(l.path, ' | ') AS paths
+                     FROM assets a JOIN locations l ON l.asset_id=a.asset_id
+                    GROUP BY a.asset_id HAVING n>1 ORDER BY n DESC, a.asset_id LIMIT ?""",
+                (args.limit,),
+            )
+        ]
+        _out(args, {"duplicate_sha_groups": sha_groups, "multi_location_count": multi_count,
+                    "multi_location_assets": multi, "limit": args.limit})
+    elif args.report_command == "orphans":
+        where = """FROM assets a
+                     JOIN locations l ON l.asset_id=a.asset_id AND l.is_primary=1
+                    WHERE a.ext IN ('.mp4','.mov','.gif','.webm')
+                      AND (l.path LIKE '%/media/videos/%' OR l.path LIKE '%partial_movie_files/%')
+                      AND NOT EXISTS (SELECT 1 FROM relations r
+                                       WHERE r.src_id=a.asset_id AND r.type='generated-by')"""
+        total = conn.execute(f"SELECT COUNT(*) {where}").fetchone()[0]
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                f"""SELECT a.asset_id, a.sha256, l.path {where}
+                     ORDER BY a.asset_id LIMIT 200"""
+            )
+        ]
+        _out(args, {"render_orphans": rows, "count": total})
+    elif args.report_command == "missing":
+        works = [
+            dict(r)
+            for r in conn.execute(
+                """SELECT w.work_id, w.title, w.dir FROM works w
+                    WHERE w.status='active'
+                      AND NOT EXISTS (SELECT 1 FROM work_parts wp
+                                       WHERE wp.work_id=w.work_id AND wp.role='source')
+                    ORDER BY w.work_id"""
+            )
+        ]
+        missing = conn.execute(
+            "SELECT COUNT(*) FROM assets WHERE status='missing'"
+        ).fetchone()[0]
+        # N8: split the two ways an asset goes missing — edited in place
+        # (lifecycle='superseded', collectible by ``ae db gc``) vs truly lost.
+        superseded_n = conn.execute(
+            "SELECT COUNT(*) FROM assets WHERE status='missing' AND lifecycle='superseded'"
+        ).fetchone()[0]
+        samples = [
+            dict(r)
+            for r in conn.execute(
+                """SELECT asset_id, sha256, lifecycle, last_seen FROM assets
+                    WHERE status='missing' ORDER BY asset_id LIMIT 50"""
+            )
+        ]
+        _out(args, {"works_without_source": works, "missing_assets": missing,
+                    "superseded": superseded_n,
+                    "truly_missing": missing - superseded_n,
+                    "missing_samples": samples})
+    return 0
+
+
+def _cmd_stats(conn, args) -> int:
+    s = search_mod.stats(conn)
+    if getattr(args, "json", False):
+        print(json.dumps(s, ensure_ascii=False, indent=1, default=str))
+        return 0
+    print(f"assets={s['assets']}  locations={s['locations']}  bytes={s['bytes']}  "
+          f"tags={s['tags']}  works={s['works']}  relations={s['relations']}  "
+          f"fts_rows={s['fts_rows']}")
+    for section in ("by_root", "by_category", "by_kind", "by_lifecycle", "by_status"):
+        rows = s[section]
+        cols = list(rows[0].keys()) if rows else []
+        if cols:
+            print(f"\n{section}:")
+            print(_table(rows, cols))
+    props = s["proposals"]
+    if props:
+        print("\nproposals:")
+        print(_table(props, ["state", "n"]))
+    return 0
+
+
+def _cmd_export_sidecars(conn, args) -> int:
+    result = sidecars_mod.export_sidecars(
+        conn, root=args.root, out=args.out, dry_run=args.dry_run,
+        only_tagged=args.only_tagged,
+        skip_kinds=tuple(args.skip_kinds.split(",")) if args.skip_kinds else (),
+    )
+    _out(args, result)
+    return 0
+
+
+def _cmd_path(conn, args) -> int:
+    aid = search_mod.resolve_ref(conn, args.ref)
+    if aid is None:
+        raise SystemExit(f"unresolved ref: {args.ref}")
+    path = search_mod._rel_endpoint_path(conn, aid)
+    if getattr(args, "json", False):
+        print(json.dumps({"asset_id": aid, "path": path}, ensure_ascii=False))
+    else:
+        print(path)
+    return 0
+
+
+def _cmd_import(conn, args) -> int:
+    result = importer_mod.import_paths(
+        conn, args.paths, root=args.root, to=args.to, work_id=args.work,
+        role=args.role, tags=args.tags, topic=args.topic, project=args.project,
+        license_=args.license_, credit=args.credit, link=args.link,
+        report=args.report, recursive=args.recursive, force=args.force,
+    )
+    _out(args, result)
+    return 0
+
+
+def _cmd_db(conn, args) -> int:
+    if args.db_command == "info":
+        info = {
+            "db": _db_path(args),
+            "db_version": dbmod.db_version(conn),
+            "schema_version": dbmod.SCHEMA_VERSION,
+            "assets": conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0],
+            "locations": conn.execute("SELECT COUNT(*) FROM locations").fetchone()[0],
+            "works": conn.execute("SELECT COUNT(*) FROM works").fetchone()[0],
+            "fts_rows": conn.execute("SELECT COUNT(*) FROM assets_fts").fetchone()[0],
+            "proposals": conn.execute("SELECT COUNT(*) FROM optimize_proposals").fetchone()[0],
+        }
+        _out(args, info, _table([info], list(info.keys())))
+    elif args.db_command == "gc":
+        # N8: collect superseded missing assets older than --days. FK cascades
+        # cover locations/asset_tags/work_parts/relations/rights/provenance/
+        # texts/collection_assets/optimize_proposals; scan_state and the
+        # contentless FTS need explicit deletes.
+        # R3-2: last_seen is now_iso() (%Y-%m-%dT%H:%M:%SZ, UTC) — the cutoff
+        # must use the same format or same-day assets never match ('T' > ' ').
+        # R3-3: live-location guard — flags alone are not trusted (a skewed
+        # flag must not delete an asset that still has a live location).
+        rows = conn.execute(
+            """SELECT asset_id FROM assets
+                WHERE status='missing' AND lifecycle='superseded'
+                  AND last_seen IS NOT NULL
+                  AND last_seen < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)
+                  AND NOT EXISTS (SELECT 1 FROM locations l
+                                   WHERE l.asset_id=assets.asset_id
+                                     AND l.note IS NOT 'gone')""",
+            (f"-{args.days} days",),
+        ).fetchall()
+        ids = [r["asset_id"] for r in rows]
+        # R3-4 + pre-check summary: identical output shape in both branches,
+        # with per-table row counts of what the delete cascades.
+        rows_will_delete: dict = {}
+        if ids:
+            q = ",".join("?" * len(ids))
+            for t in ("locations", "asset_tags", "work_parts", "rights", "provenance",
+                      "texts", "collection_assets", "optimize_proposals", "scan_state"):
+                rows_will_delete[t] = conn.execute(
+                    f"SELECT COUNT(*) FROM {t} WHERE asset_id IN ({q})", ids
+                ).fetchone()[0]
+            rows_will_delete["relations"] = conn.execute(
+                f"SELECT COUNT(*) FROM relations WHERE src_id IN ({q}) OR dst_id IN ({q})",
+                ids + ids,
+            ).fetchone()[0]
+            rows_will_delete["assets_fts"] = len(ids)
+        if args.dry_run:
+            _out(args, {"collected": len(ids), "dry_run": True, "days": args.days,
+                        "rows": rows_will_delete, "asset_ids": ids[:100]})
+            return 0
+        if ids:
+            q = ",".join("?" * len(ids))
+            conn.execute(f"DELETE FROM scan_state WHERE asset_id IN ({q})", ids)
+            conn.execute(f"DELETE FROM assets_fts WHERE rowid IN ({q})", ids)
+            conn.execute(f"DELETE FROM assets WHERE asset_id IN ({q})", ids)
+        conn.commit()
+        _out(args, {"collected": len(ids), "dry_run": False, "days": args.days,
+                    "rows": rows_will_delete})
+    else:
+        n = search_mod.reindex_fts(conn)
+        _out(args, {"fts_rows": n})
+    return 0
+
+
+def _cmd_mcp(conn, args) -> int:
+    from . import mcp as mcp_mod
+
+    mcp_mod.serve(conn)
+    return 0
+
+
+def _dispatch(conn, args) -> int:
+    cmd = args.command
+    if cmd == "init":
+        return _cmd_init(conn, args)
+    if cmd == "root":
+        return _cmd_root(conn, args)
+    if cmd == "scan":
+        return _cmd_scan(conn, args)
+    if cmd == "adopt-manifest":
+        return _cmd_adopt_manifest(conn, args)
+    if cmd == "adopt-listscan":
+        return _cmd_adopt_listscan(conn, args)
+    if cmd == "infer-relations":
+        return _cmd_infer_relations(conn, args)
+    if cmd == "search":
+        return _cmd_search(conn, args)
+    if cmd == "get":
+        return _cmd_get(conn, args)
+    if cmd == "tags":
+        return _cmd_tags(conn, args)
+    if cmd == "tag":
+        return _cmd_tag(conn, args)
+    if cmd == "rate":
+        return _cmd_rate(conn, args)
+    if cmd == "relate":
+        return _cmd_relate(conn, args)
+    if cmd == "annotate":
+        return _cmd_annotate(conn, args)
+    if cmd == "works":
+        return _cmd_works(conn, args)
+    if cmd == "collections":
+        return _cmd_collections(conn, args)
+    if cmd == "optimize":
+        return _cmd_optimize(conn, args)
+    if cmd == "report":
+        return _cmd_report(conn, args)
+    if cmd == "stats":
+        return _cmd_stats(conn, args)
+    if cmd == "export-sidecars":
+        return _cmd_export_sidecars(conn, args)
+    if cmd == "db":
+        return _cmd_db(conn, args)
+    if cmd == "path":
+        return _cmd_path(conn, args)
+    if cmd == "import":
+        return _cmd_import(conn, args)
+    if cmd == "mcp":
+        return _cmd_mcp(conn, args)
+    raise SystemExit(f"unknown command: {cmd}")
+
+
+# ------------------------------------------------------------------ parser
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="ae", description="asset-engine — headless data-asset management engine"
+    )
+    p.add_argument("--version", action="version", version=f"asset-engine {__version__}")
+    # P1-7: --db works before AND after the subcommand. SUPPRESS on both so a
+    # leaf default never clobbers a group/top-level value.
+    p.add_argument("--db", default=argparse.SUPPRESS,
+                   help=f"DB path (env AE_DB, default {DEFAULT_DB})")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--db", default=argparse.SUPPRESS,
+                        help=f"DB path (env AE_DB, default {DEFAULT_DB})")
+
+    sub.add_parser("init", parents=[common], help="create/migrate the database")
+
+    rp = sub.add_parser("root", parents=[common], help="manage roots")
+    rsub = rp.add_subparsers(dest="root_command", required=True)
+    ra = rsub.add_parser("add", parents=[common], help="root add <name> <path>")
+    ra.add_argument("name")
+    ra.add_argument("path")
+    ra.add_argument("--json", action="store_true")
+    rl = rsub.add_parser("list", parents=[common], help="root list")
+    rl.add_argument("--json", action="store_true")
+    rr = rsub.add_parser("remove", parents=[common], help="root remove <name>")
+    rr.add_argument("name")
+    rr.add_argument("--force", action="store_true",
+                    help="detach even with locations (assets stay; rescan relinks)")
+    rr.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("scan", parents=[common], help="scan roots")
+    sp.add_argument("roots", nargs="*", help="root names (default: all)")
+    sp.add_argument("--all", action="store_true", help="scan all registered roots")
+    sp.add_argument("--rehash", action="store_true")
+    sp.add_argument("--limit", type=int)
+    sp.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("adopt-manifest", parents=[common],
+                        help="adopt a manifest.jsonl (sha256 + path rows) into the DB")
+    sp.add_argument("path")
+    sp.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("adopt-listscan", parents=[common],
+                        help="adopt a list-scan JSON snapshot (work structure)")
+    sp.add_argument("path")
+    sp.add_argument("--root", help="root the snapshot describes (default: first root)")
+    sp.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("infer-relations", parents=[common], help="infer relations")
+    sp.add_argument("--rule")
+    sp.add_argument("--dry-run", action="store_true")
+    sp.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("search", parents=[common], help="facet+FTS+tag search")
+    sp.add_argument("--query")
+    sp.add_argument("--tag", action="append", dest="tags")
+    sp.add_argument("--tag-ns")
+    sp.add_argument("--tag-not", action="append", dest="tag_not")
+    sp.add_argument("--category")
+    sp.add_argument("--kind")
+    sp.add_argument("--subtype")
+    sp.add_argument("--topic")
+    sp.add_argument("--project")
+    sp.add_argument("--root")
+    sp.add_argument("--license")
+    sp.add_argument("--status")
+    sp.add_argument("--lifecycle")
+    sp.add_argument("--rating-min", type=float)
+    sp.add_argument("--min-bytes", type=int)
+    sp.add_argument("--max-bytes", type=int)
+    sp.add_argument("--has-dims", action="store_true")
+    sp.add_argument("--publishable", action="store_true",
+                    help="only assets with rights.publishable=1")
+    sp.add_argument("--limit", type=int, default=20)
+    sp.add_argument("--offset", type=int, default=0)
+    sp.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("get", parents=[common], help="full asset bundle by ref")
+    sp.add_argument("ref")
+    sp.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("tags", parents=[common], help="list/intern tags")
+    sp.add_argument("--namespace")
+    sp.add_argument("--query")
+    sp.add_argument("--asset", help="tags of this asset ref")
+    sp.add_argument("--json", action="store_true")
+
+    tp = sub.add_parser("tag", parents=[common], help="tag add|remove")
+    tsub = tp.add_subparsers(dest="tag_command", required=True)
+    ta = tsub.add_parser("add", parents=[common])
+    ta.add_argument("ref")
+    ta.add_argument("tags", nargs="+")
+    ta.add_argument("--ns")
+    ta.add_argument("--note")
+    ta.add_argument("--json", action="store_true")
+    tr = tsub.add_parser("remove", parents=[common])
+    tr.add_argument("ref")
+    tr.add_argument("tags", nargs="+")
+    tr.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("rate", parents=[common], help="set rating")
+    sp.add_argument("ref")
+    sp.add_argument("value", type=float)
+    sp.add_argument("--note")
+    sp.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("relate", parents=[common],
+                        help="manual relation (type: generated-by | version-of | "
+                             "translation-of | part-of | duplicate-of | variant-of | "
+                             "source-of)")
+    sp.add_argument("src")
+    sp.add_argument("dst")
+    sp.add_argument("type")
+    sp.add_argument("--note")
+    sp.add_argument("--force", action="store_true",
+                    help="write a type outside the known relation vocabulary")
+    sp.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("annotate", parents=[common], help="merge JSON into assets.meta")
+    sp.add_argument("ref")
+    g = sp.add_mutually_exclusive_group(required=True)
+    g.add_argument("--meta")
+    g.add_argument("--meta-file")
+    sp.add_argument("--json", action="store_true")
+
+    wp = sub.add_parser("works", parents=[common], help="works model")
+    wsub = wp.add_subparsers(dest="works_command", required=True)
+    wl = wsub.add_parser("list", parents=[common])
+    wl.add_argument("--kind")
+    wl.add_argument("--json", action="store_true")
+    wnew = wsub.add_parser("add", parents=[common], help="works add <title>")
+    wnew.add_argument("title")
+    wnew.add_argument("--kind", default="project")
+    wnew.add_argument("--dir")
+    wnew.add_argument("--root")
+    wnew.add_argument("--json", action="store_true")
+    ws = wsub.add_parser("show", parents=[common])
+    ws.add_argument("work_id", type=int)
+    ws.add_argument("--json", action="store_true")
+    wpa = wsub.add_parser("part", parents=[common])
+    psub = wpa.add_subparsers(dest="part_command", required=True)
+    wadd = psub.add_parser("add", parents=[common])
+    wadd.add_argument("work_id", type=int)
+    wadd.add_argument("ref")
+    wadd.add_argument("--role", required=True)
+    wadd.add_argument("--position", type=int)
+    wadd.add_argument("--note")
+    wadd.add_argument("--json", action="store_true")
+    wm = wsub.add_parser("merge", parents=[common])
+    wm.add_argument("keep_id", type=int)
+    wm.add_argument("into_id", type=int)
+    wm.add_argument("--json", action="store_true")
+
+    cp = sub.add_parser("collections", parents=[common], help="collections")
+    csub = cp.add_subparsers(dest="collections_command", required=True)
+    cl = csub.add_parser("list", parents=[common])
+    cl.add_argument("--json", action="store_true")
+    ca = csub.add_parser("add", parents=[common])
+    ca.add_argument("name")
+    ca.add_argument("--kind", default="manual")
+    ca.add_argument("--parent", type=int)
+    ca.add_argument("--description")
+    ca.add_argument("--json", action="store_true")
+    cr = csub.add_parser("remove", parents=[common])
+    cr.add_argument("collection_id", help="collection_id or name")
+    cr.add_argument("--json", action="store_true")
+    casset = csub.add_parser("asset", parents=[common])
+    casub = casset.add_subparsers(dest="asset_command", required=True)
+    caa = casub.add_parser("add", parents=[common])
+    caa.add_argument("collection_id", help="collection_id or name")
+    caa.add_argument("ref")
+    caa.add_argument("--position", type=int)
+    caa.add_argument("--note")
+    caa.add_argument("--json", action="store_true")
+    car = casub.add_parser("rm", parents=[common])
+    car.add_argument("collection_id", help="collection_id or name")
+    car.add_argument("ref")
+    car.add_argument("--json", action="store_true")
+
+    op = sub.add_parser("optimize", parents=[common], help="optimize report/apply")
+    osub = op.add_subparsers(dest="optimize_command", required=True)
+    ore = osub.add_parser("report", parents=[common])
+    ore.add_argument("--rule", action="append", dest="rules")
+    ore.add_argument("--json", action="store_true")
+    opa = osub.add_parser("apply", parents=[common])
+    opa.add_argument("run_id", type=int)
+    opa.add_argument("--rule", action="append", dest="rules")
+    opa.add_argument("--action", action="append", dest="actions")
+    opa.add_argument("--quarantine-dir")
+    opa.add_argument("--yes", action="store_true")
+    opa.add_argument("--json", action="store_true")
+
+    rpp = sub.add_parser("report", parents=[common], help="duplicates|orphans|missing")
+    rpsub = rpp.add_subparsers(dest="report_command", required=True)
+    for name in ("duplicates", "orphans", "missing"):
+        r = rpsub.add_parser(name, parents=[common])
+        r.add_argument("--json", action="store_true")
+        if name == "duplicates":
+            r.add_argument("--limit", type=int, default=50)
+            r.add_argument("--count-only", action="store_true")
+
+    sp = sub.add_parser("stats", parents=[common], help="counts + bytes")
+    sp.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("export-sidecars", parents=[common], help="export .ae sidecars")
+    sp.add_argument("--root")
+    sp.add_argument("--out")
+    sp.add_argument("--dry-run", action="store_true")
+    sp.add_argument("--only-tagged", action="store_true")
+    sp.add_argument("--skip-kinds", help="comma-separated kinds to skip (e.g. code,font)")
+    sp.add_argument("--json", action="store_true")
+
+    dp = sub.add_parser("db", parents=[common], help="db info|reindex-fts|gc")
+    dsub = dp.add_subparsers(dest="db_command", required=True)
+    di = dsub.add_parser("info", parents=[common])
+    di.add_argument("--json", action="store_true")
+    dr = dsub.add_parser("reindex-fts", parents=[common])
+    dr.add_argument("--json", action="store_true")
+    dg = dsub.add_parser("gc", parents=[common],
+                         help="collect superseded missing assets older than --days")
+    dg.add_argument("--days", type=int, default=30)
+    dg.add_argument("--dry-run", action="store_true")
+    dg.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("path", parents=[common],
+                        help="primary location path of a ref (fetch convenience)")
+    sp.add_argument("ref")
+    sp.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser(
+        "import", parents=[common],
+        help="deposit files under a root (scan-ingest + metadata). NOTE: the "
+             "default --link hardlink shares the inode with the source — "
+             "in-place edits to the source rewrite the corpus copy and "
+             "supersede on the next rescan; use --link copy for artifacts "
+             "you will edit",
+    )
+    sp.add_argument("paths", nargs="+")
+    sp.add_argument("--root")
+    sp.add_argument("--to", help="root-relative destination directory")
+    sp.add_argument("--work", type=int, help="attach to this work (default role: supplement)")
+    sp.add_argument("--role", default="supplement")
+    sp.add_argument("--tag", action="append", dest="tags")
+    sp.add_argument("--topic")
+    sp.add_argument("--project")
+    sp.add_argument("--license", dest="license_")
+    sp.add_argument("--credit")
+    sp.add_argument("--link", choices=("hardlink", "copy", "move"), default="hardlink")
+    sp.add_argument("--report", help="write the deposit record JSON here")
+    sp.add_argument("--recursive", action="store_true")
+    sp.add_argument("--force", action="store_true",
+                    help="deposit into a directory the root's .aeignore skips")
+    sp.add_argument("--json", action="store_true")
+
+    sub.add_parser("mcp", parents=[common], help="run the MCP stdio server")
+
+    return p
+
+
+def main(argv=None) -> int:
+    if hasattr(signal, "SIGPIPE"):
+        try:
+            signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # `ae … | head` parity
+        except (ValueError, OSError):
+            pass
+    args = build_parser().parse_args(argv)
+    conn = _open_db(args)
+    try:
+        return _dispatch(conn, args)
+    except (ValueError, sqlite3.Error) as e:
+        # P1-11: clean message + exit 2 instead of a traceback
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

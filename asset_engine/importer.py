@@ -1,0 +1,307 @@
+"""``ae import`` — the deposit surface: place files under a root, ingest.
+
+The agent workflow counterpart of search/get: a project produces assets; the
+user reviews the project's asset report; then the agent runs ``ae import``
+to place the new files into the engine's corpus.
+
+Per file:
+1. sha256 — dedupe first: an existing asset with a live location means the
+   file is already in the corpus → reported ``already_present`` with its
+   existing path (nothing placed twice, nothing mis-shelved). Deposit
+   metadata (facets/tags/work/rights) is applied to present files too (N2 —
+   the report never claims writes that didn't happen), and ``--link move``
+   relocates the source file into the corpus instead of no-opping (N10).
+2. Destination: ``--to`` (root-relative, containment-checked against the
+   root — N1) > the work's ``dir`` when it sits under the root >
+   ``<root>/imports/<work-title-slug>``. Name collisions get a ``-2``/``-3``
+   suffix. The destination is checked against the root's ``.aeignore`` (N9 —
+   a deposit into a scanner-skipped dir would be half-tracked); ``--force``
+   overrides.
+3. Placement: ``hardlink`` (default — matches the engine's hardlink identity
+   contract; **in-place edits to the source file rewrite the corpus copy**
+   and supersede on the next rescan — use ``copy`` for artifacts you will
+   edit; falls back to copy when cross-device) | ``copy`` | ``move``.
+4. Ingest: the regular scan pipeline (``scan._process_file``) — scan_state,
+   extract (texts.body), classify (NULL-fill), FTS.
+5. Metadata: facet overrides (``--topic``/``--project`` — explicit beats
+   classify), manual tags, work part (``--role``, default ``supplement``),
+   rights (``--license``/``--credit``), then FTS refresh.
+
+``--report <path>`` writes the deposit record (items with src/dest/asset_id/
+sha/status/work/tags) — the JSON the user reviews before/after depositing.
+Directories need ``--recursive``. Zero-byte files are skipped (scan parity).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sqlite3
+
+from . import adopt as adopt_mod
+from . import db as dbmod
+from . import scan as scan_mod
+from . import search as search_mod
+from .db import now_iso
+
+SKIP_DIRS = scan_mod.SKIP_DIRS
+SKIP_FILES = scan_mod.SKIP_FILES
+
+
+def _slug(s: str) -> str:
+    s = re.sub(r"[^\w\-]+", "-", s.strip().lower())
+    return re.sub(r"^-+|-+$", "", s) or "loose"
+
+
+def _resolve_root(conn: sqlite3.Connection, root: str | None):
+    if root:
+        r = conn.execute("SELECT * FROM roots WHERE name=?", (root,)).fetchone()
+        if r is None:
+            raise ValueError(f"unknown root: {root!r} (ae root list)")
+        return dict(r)
+    all_roots = [dict(r) for r in conn.execute("SELECT * FROM roots ORDER BY root_id")]
+    if len(all_roots) == 1:
+        return all_roots[0]
+    raise ValueError(
+        f"{len(all_roots)} roots registered — pass --root "
+        f"({', '.join(r['name'] for r in all_roots)})"
+    )
+
+
+def _collect_files(paths, recursive: bool) -> list[str]:
+    out: list[str] = []
+    for p in paths:
+        p = os.path.abspath(os.path.expanduser(p))
+        if os.path.isfile(p):
+            out.append(p)
+        elif os.path.isdir(p) and recursive:
+            for dirpath, dirnames, filenames in os.walk(p):
+                dirnames[:] = sorted(
+                    d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")
+                )
+                for fn in sorted(filenames):
+                    if fn in SKIP_FILES:
+                        continue
+                    out.append(os.path.join(dirpath, fn))
+        elif os.path.isdir(p):
+            raise ValueError(f"{p} is a directory — pass --recursive")
+        else:
+            raise ValueError(f"no such file: {p}")
+    return out
+
+
+def _dest_dir(conn: sqlite3.Connection, root: dict, to: str | None,
+              work_id: int | None) -> str:
+    if to:
+        # N1: --to is root-relative; normpath + containment so ``..`` or an
+        # absolute path can't deposit outside the root.
+        d = os.path.normpath(os.path.join(root["path"], to))
+        rp = root["path"]
+        if d != rp and not d.startswith(rp + os.sep):
+            raise ValueError(f"--to escapes the root: {to!r} (must stay under {rp})")
+        return d
+    if work_id is not None:
+        w = conn.execute("SELECT dir FROM works WHERE work_id=?", (work_id,)).fetchone()
+        if w and w["dir"]:
+            d = os.path.abspath(w["dir"])
+            if d == root["path"] or d.startswith(root["path"] + os.sep):
+                return d
+    if work_id is not None:
+        w = conn.execute("SELECT title FROM works WHERE work_id=?", (work_id,)).fetchone()
+        title = w["title"] if w else "loose"
+        return os.path.join(root["path"], "imports", _slug(title))
+    return os.path.join(root["path"], "imports", "loose")
+
+
+def _unique_dest(dest_dir: str, name: str, sha: str) -> str:
+    dest = os.path.join(dest_dir, name)
+    if not os.path.exists(dest):
+        return dest
+    stem, ext = os.path.splitext(name)
+    i = 2
+    while os.path.exists(dest):
+        dest = os.path.join(dest_dir, f"{stem}-{i}{ext}")
+        i += 1
+    return dest
+
+
+def _apply_deposit_meta(conn: sqlite3.Connection, asset_id: int, work_id: int | None,
+                        role: str, tags: list[str] | None, topic: str | None,
+                        project: str | None, license_: str | None,
+                        credit: str | None) -> bool:
+    """Facet overrides + manual tags + work part + rights. Returns whether
+    anything was written (the caller refreshes FTS). Used for both new and
+    already-present assets (N2)."""
+    applied = False
+    if topic is not None or project is not None:
+        conn.execute(
+            "UPDATE assets SET topic=COALESCE(?, topic), project=COALESCE(?, project) "
+            "WHERE asset_id=?",
+            (topic, project, asset_id),
+        )
+        applied = True
+    for t in tags or []:
+        dbmod.add_tag(conn, asset_id, t, source="manual")
+        applied = True
+    if work_id is not None:
+        adopt_mod.work_part_add(conn, work_id, asset_id, role)
+        applied = True
+    if license_ is not None or credit is not None:
+        conn.execute(
+            """INSERT INTO rights(asset_id, license, credit) VALUES(?,?,?)
+               ON CONFLICT(asset_id) DO UPDATE SET license=COALESCE(excluded.license, license),
+                 credit=COALESCE(excluded.credit, credit)""",
+            (asset_id, license_, credit),
+        )
+        applied = True
+    return applied
+
+
+def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = None,
+                 to: str | None = None, work_id: int | None = None,
+                 role: str = "supplement", tags: list[str] | None = None,
+                 topic: str | None = None, project: str | None = None,
+                 license_: str | None = None, credit: str | None = None,
+                 link: str = "hardlink", report: str | None = None,
+                 recursive: bool = False, force: bool = False) -> dict:
+    root_row = _resolve_root(conn, root)
+    root_id = root_row["root_id"]
+    root_name = root_row["name"]
+    if work_id is not None:
+        w = conn.execute("SELECT work_id FROM works WHERE work_id=?", (work_id,)).fetchone()
+        if w is None:
+            raise ValueError(f"no such work: {work_id}")
+    files = _collect_files(paths, recursive)
+    summary = scan_mod.ScanSummary()
+    roots_map = scan_mod._roots_map(conn)
+    dest_dir = _dest_dir(conn, root_row, to, work_id)
+    # N9: a deposit into a dir the scanner skips (.aeignore) would be
+    # half-tracked — never rehashed, never extracted on rescan. Check every
+    # ancestor of the destination; --force overrides.
+    ignore = scan_mod.Ignore.from_file(
+        os.path.join(root_row["path"], scan_mod.IGNORE_NAME)
+    )
+    rel_dir = os.path.relpath(dest_dir, root_row["path"]).replace(os.sep, "/")
+    if rel_dir != "." and not force:
+        parts = rel_dir.split("/")
+        for i in range(1, len(parts) + 1):
+            if ignore.ignored("/".join(parts[:i]), True):
+                raise ValueError(
+                    f"destination {'/'.join(parts[:i])!r} is ignored by .aeignore — "
+                    f"pass --force or pick another --to/work dir"
+                )
+    items: list[dict] = []
+    imported = already = zero = 0
+    errors: list[dict] = []
+
+    for src in files:
+        try:
+            st = os.stat(src)
+        except OSError as e:
+            errors.append({"src": src, "error": str(e)})
+            continue
+        if st.st_size == 0:
+            zero += 1
+            continue
+        sha = scan_mod.sha256_file(src)
+
+        # dedupe: sha already in the corpus with a live location
+        arow = conn.execute(
+            "SELECT asset_id FROM assets WHERE sha256=?", (sha,)
+        ).fetchone()
+        if arow is not None:
+            aid = arow["asset_id"]
+            nloc = conn.execute(
+                "SELECT COUNT(*) FROM locations WHERE asset_id=?", (aid,)
+            ).fetchone()[0]
+            if nloc > 0:
+                existing = search_mod._rel_endpoint_path(conn, aid)
+                status, dest = "already_present", None
+                if link == "move":
+                    # N10: relocate intent — move the source file in and give
+                    # the existing asset the new location (scan pipeline),
+                    # instead of silently no-opping on the dedupe short-circuit.
+                    os.makedirs(dest_dir, exist_ok=True)
+                    cand = _unique_dest(dest_dir, os.path.basename(src), sha)
+                    if os.path.exists(cand) and os.path.samefile(src, cand):
+                        status = "already_in_place"
+                    else:
+                        shutil.move(src, cand)
+                        rrel = os.path.relpath(cand, root_row["path"]).replace(os.sep, "/")
+                        scan_mod._process_file(
+                            conn, root_row, root_name, rrel, cand,
+                            os.stat(cand, follow_symlinks=False), False, summary, roots_map,
+                        )
+                        dest, status = cand, "relocated"
+                # N2: deposit metadata applies to present files too — the
+                # report must never claim writes that didn't happen.
+                applied = _apply_deposit_meta(
+                    conn, aid, work_id, role, tags, topic, project, license_, credit
+                )
+                if applied:
+                    search_mod.refresh_fts(conn, [aid])
+                already += 1
+                items.append({
+                    "src": src, "dest": dest, "asset_id": aid,
+                    "sha256": sha, "status": status, "existing_path": existing,
+                    "work_id": work_id, "role": role if work_id else None,
+                    "tags": list(tags or []), "metadata_applied": applied,
+                })
+                continue
+
+        os.makedirs(dest_dir, exist_ok=True)
+        dest = _unique_dest(dest_dir, os.path.basename(src), sha)
+        if link == "hardlink":
+            try:
+                os.link(src, dest)
+            except OSError:
+                shutil.copy2(src, dest)  # cross-device / EPERM
+        elif link == "move":
+            shutil.move(src, dest)
+        else:
+            shutil.copy2(src, dest)
+
+        rel = os.path.relpath(dest, root_row["path"]).replace(os.sep, "/")
+        dst_st = os.stat(dest, follow_symlinks=False)
+        scan_mod._process_file(conn, root_row, root_name, rel, dest, dst_st,
+                               False, summary, roots_map)
+        # locate the fresh asset (sha is unique per file)
+        r = conn.execute("SELECT asset_id FROM assets WHERE sha256=?", (sha,)).fetchone()
+        asset_id = r["asset_id"]
+
+        _apply_deposit_meta(conn, asset_id, work_id, role, tags, topic, project,
+                            license_, credit)
+        search_mod.refresh_fts(conn, [asset_id])
+        imported += 1
+        items.append({
+            "src": src, "dest": dest, "asset_id": asset_id, "sha256": sha,
+            "status": "imported", "work_id": work_id, "role": role if work_id else None,
+            "tags": list(tags or []),
+        })
+
+    conn.commit()
+    result = {
+        "root": root_name,
+        "dest_dir": dest_dir,
+        "link": link,
+        "files": len(files),
+        "imported": imported,
+        "already_present": already,
+        "zero_byte_skipped": zero,
+        "superseded": summary.superseded,
+        "errors": errors,
+        "items": items,
+    }
+    if report:
+        report = os.path.abspath(os.path.expanduser(report))
+        os.makedirs(os.path.dirname(report) or ".", exist_ok=True)
+        payload = {k: v for k, v in result.items() if k != "items"}
+        payload["imported_at"] = now_iso()
+        payload["items"] = items
+        with open(report, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        result["report"] = report
+    return result
