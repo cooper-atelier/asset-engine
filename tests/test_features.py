@@ -1,0 +1,254 @@
+"""Feature tests for the COMPARISON.md roadmap additions (①–④):
+
+① tag alias/parent management entries (CLI + MCP)
+② dHash near-duplicate report (report-only)
+③ export CSV/JSONL/BibTeX + import-sidecars read-back
+④ annotate --text-file (SLM backfill)
+
+The env fixture supplies the standard corpus (root 'corpus', work 'book').
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+
+from PIL import Image
+
+from asset_engine import cli as cli_mod
+from asset_engine import db as dbmod
+from asset_engine import mcp as mcp_mod
+from asset_engine import near as near_mod
+from asset_engine import scan as scan_mod
+from asset_engine import search as search_mod
+from asset_engine import sidecars as sidecars_mod
+
+
+def _db(env):
+    return str(env.tmp_path / "assets.db")
+
+
+def _rpc(conn, tool, arguments, msg_id=1):
+    resp = mcp_mod.handle_message(conn, {
+        "jsonrpc": "2.0", "id": msg_id, "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments},
+    })
+    result = resp["result"]
+    if result.get("isError"):
+        raise AssertionError(result["content"][0]["text"])
+    return json.loads(result["content"][0]["text"])
+
+
+# ------------------------------------------------- ① tag alias/parent entries
+
+def test_tag_alias_cli(env, capsys):
+    conn, dbpath = env.conn, _db(env)
+    aid = env.asset_at("draft_v1.md")
+    dbmod.add_tag(conn, aid, "geometry")
+    conn.commit()
+
+    assert cli_mod.main(["tag", "alias", "add", "geo", "geometry", "--json",
+                         "--db", dbpath]) == 0
+    capsys.readouterr()
+    assert dbmod.resolve_tag_ids(conn, "geo") == dbmod.resolve_tag_ids(conn, "geometry")
+    assert [r["alias_norm"] for r in dbmod.list_tag_aliases(conn)] == ["geo"]
+
+    # remove by alias: the asset link goes, the alias row stays
+    assert dbmod.remove_tag(conn, aid, "geo") == 1
+    assert dbmod.list_tag_aliases(conn)
+
+    # unknown target -> exit 2
+    assert cli_mod.main(["tag", "alias", "add", "nope", "no-such-tag", "--json",
+                         "--db", dbpath]) == 2
+
+    assert cli_mod.main(["tag", "alias", "list", "--json", "--db", dbpath]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [r["alias_norm"] for r in rows] == ["geo"]
+
+
+def test_tag_parent_cli(env):
+    conn, dbpath = env.conn, _db(env)
+    aid = env.asset_at("draft_v1.md")
+    dbmod.add_tag(conn, aid, "ellipse")
+    dbmod.add_tag(conn, aid, "conic")
+    conn.commit()
+
+    assert cli_mod.main(["tag", "parent", "add", "ellipse", "conic", "--json",
+                         "--db", dbpath]) == 0
+    parents = dbmod.list_tag_parents(conn)
+    assert len(parents) == 1
+    assert parents[0]["child_name"] == "ellipse" and parents[0]["parent_name"] == "conic"
+
+    # idempotent; own-parent rejected; remove works
+    assert cli_mod.main(["tag", "parent", "add", "ellipse", "conic", "--json",
+                         "--db", dbpath]) == 0
+    assert len(dbmod.list_tag_parents(conn)) == 1
+    assert cli_mod.main(["tag", "parent", "add", "ellipse", "ellipse", "--json",
+                         "--db", dbpath]) == 2
+    assert cli_mod.main(["tag", "parent", "remove", "ellipse", "conic", "--json",
+                         "--db", dbpath]) == 0
+    assert dbmod.list_tag_parents(conn) == []
+
+
+def test_mcp_tag_tree_actions(env):
+    conn = env.conn
+    aid = env.asset_at("draft_v1.md")
+    dbmod.add_tag(conn, aid, "geometry")
+    dbmod.add_tag(conn, aid, "conic")
+    conn.commit()
+
+    r = _rpc(conn, "tag", {"action": "alias_add", "name": "geom", "target": "geometry"})
+    assert r["target"] == "geometry" and isinstance(r["tag_id"], int)
+    r = _rpc(conn, "tag", {"action": "parent_add", "name": "conic", "target": "geometry"})
+    assert r == {"child": "conic", "parent": "geometry"}
+    assert len(_rpc(conn, "tag", {"action": "alias_list"})) == 1
+    assert len(_rpc(conn, "tag", {"action": "parent_list"})) == 1
+    r = _rpc(conn, "tag", {"action": "alias_remove", "name": "geom"})
+    assert r["removed"] == 1
+    r = _rpc(conn, "tag", {"action": "parent_remove", "name": "conic", "target": "geometry"})
+    assert r["removed"] == 1
+
+    # own parent -> isError
+    resp = mcp_mod.handle_message(conn, {
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "tag", "arguments": {
+            "action": "parent_add", "name": "geometry", "target": "geometry"}},
+    })
+    assert resp["result"]["isError"] is True
+
+
+# ------------------------------------------------------- ② dHash near report
+
+def _grad_image(path, tweak: bool = False, seed: int | None = None):
+    if seed is not None:
+        rnd = random.Random(seed)
+        data = [rnd.randrange(256) for _ in range(64 * 64)]
+    else:
+        data = [(x * 4) % 256 for _ in range(64) for x in range(64)]
+        if tweak:
+            data[0] = 255  # one-pixel change -> dHash distance ~1
+    im = Image.new("L", (64, 64))
+    im.putdata(data)
+    im.convert("RGB").save(path)
+
+
+def test_near_duplicates(env):
+    conn, dbpath = env.conn, _db(env)
+    book = env.book
+    _grad_image(book / "near_a.png")
+    _grad_image(book / "near_b.png", tweak=True)
+    _grad_image(book / "near_c.png", seed=7)
+    scan_mod.scan(conn, roots=["corpus"])
+    aid_a = env.asset_at("book/near_a.png")
+    aid_b = env.asset_at("book/near_b.png")
+    aid_c = env.asset_at("book/near_c.png")
+
+    res = near_mod.near_duplicates(conn, threshold=5, limit=200)
+    assert res["hashed"] >= 3
+    pair_ids = {(min(p["a"], p["b"]), max(p["a"], p["b"])) for p in res["pairs"]}
+    assert (min(aid_a, aid_b), max(aid_a, aid_b)) in pair_ids
+    # C is noise: no near pair with A or B
+    for p in res["pairs"]:
+        assert aid_c not in (p["a"], p["b"])
+
+    # second call: hashes cached in meta, nothing re-hashed
+    res2 = near_mod.near_duplicates(conn, threshold=5, limit=200)
+    assert res2["hashed"] == 0 and res2["cached"] >= 3
+
+    # CLI surface
+    assert cli_mod.main(["report", "duplicates", "--near", "--threshold", "5",
+                         "--json", "--db", dbpath]) == 0
+
+
+# -------------------------------------------- ③ export + import-sidecars
+
+def test_export_formats(env, capsys):
+    dbpath = _db(env)
+    out = env.tmp_path / "export"
+    n_assets = env.conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+
+    assert cli_mod.main(["export", "--format", "jsonl", "--out", str(out / "a.jsonl"),
+                         "--db", dbpath]) == 0
+    lines = (out / "a.jsonl").read_text().strip().splitlines()
+    assert len(lines) == n_assets
+    row = json.loads(lines[0])
+    assert "asset_id" in row and "path" in row and "tags" in row
+
+    assert cli_mod.main(["export", "--format", "csv", "--out", str(out / "a.csv"),
+                         "--db", dbpath]) == 0
+    head = (out / "a.csv").read_text().splitlines()[0]
+    assert head.startswith("asset_id,sha256,ext")
+
+    # bibtex: the fixture's book work
+    assert cli_mod.main(["export", "--format", "bibtex", "--out", str(out / "a.bib"),
+                         "--db", dbpath]) == 0
+    bib = (out / "a.bib").read_text()
+    assert "@book{book," in bib and "title = {book}" in bib
+
+    # root filter + limit (--json prints rows to stdout; the --out calls above
+    # each printed a summary line, so drain first)
+    capsys.readouterr()
+    assert cli_mod.main(["export", "--format", "csv", "--json", "--root", "corpus",
+                         "--limit", "3", "--db", dbpath]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert len(rows) == 3
+
+
+def test_import_sidecars_roundtrip(env, capsys):
+    conn, dbpath = env.conn, _db(env)
+    aid = env.asset_at("draft_v1.md")
+
+    # export the mirrors, then hand-edit one sidecar (external tool)
+    assert cli_mod.main(["export-sidecars", "--json", "--db", dbpath]) == 0
+    capsys.readouterr()
+    sc = env.root / ".ae" / "draft_v1.md.json"
+    assert sc.exists()
+    data = json.loads(sc.read_text())
+    data["tags"].setdefault("tag", []).append("fromsidecar")
+    sc.write_text(json.dumps(data))
+
+    # dry run: counted, not applied
+    res = sidecars_mod.import_sidecars(conn, dry_run=True)
+    assert res["dry_run"] is True and res["applied"] >= 1
+    names = {t["name"] for t in dbmod.tags_of(conn, aid)}
+    assert "fromsidecar" not in names
+
+    # real run: folds into the DB as a manual tag
+    res = sidecars_mod.import_sidecars(conn)
+    assert res["dry_run"] is False
+    names = {t["name"] for t in dbmod.tags_of(conn, aid)}
+    assert "fromsidecar" in names
+    src = [t for t in dbmod.tags_of(conn, aid) if t["name"] == "fromsidecar"][0]
+    assert src["source"] == "manual"
+
+    # CLI surface + corrupt sidecar skipped
+    sc2 = env.root / ".ae" / "corrupt.json"
+    sc2.write_text("{not json")
+    assert cli_mod.main(["import-sidecars", "--dry-run", "--json", "--db", dbpath]) == 0
+    res = json.loads(capsys.readouterr().out)
+    assert res["scanned"] >= 2 and res["skipped"] >= 1  # corrupt sidecar skipped
+
+
+# ------------------------------------------------- ④ annotate --text-file
+
+def test_annotate_text_file(env):
+    conn, dbpath = env.conn, _db(env)
+    aid = env.asset_at("draft_v1.md")
+    tf = env.tmp_path / "backfill.md"
+    tf.write_text("zebrafish quantum ledger\n", encoding="utf-8")
+
+    assert cli_mod.main(["annotate", str(aid), "--text-file", str(tf), "--json",
+                         "--db", dbpath]) == 0
+    body = conn.execute("SELECT body FROM texts WHERE asset_id=?", (aid,)).fetchone()
+    assert body["body"].startswith("zebrafish quantum")
+    hits = search_mod.search(conn, query="zebrafish")
+    assert {r["asset_id"] for r in hits} == {aid}
+
+    # MCP text_file path
+    tf2 = env.tmp_path / "backfill2.md"
+    tf2.write_text("platypus archive note\n", encoding="utf-8")
+    r = _rpc(conn, "annotate", {"ref": str(aid), "text_file": str(tf2)}, msg_id=3)
+    assert r["asset_id"] == aid
+    body = conn.execute("SELECT body FROM texts WHERE asset_id=?", (aid,)).fetchone()
+    assert body["body"].startswith("platypus")

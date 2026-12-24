@@ -211,6 +211,9 @@ def connect(path: str | os.PathLike) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
+    # CLI + MCP server + background scans are concurrent surfaces in real
+    # use; wait (5s) instead of failing straight away on "database is locked"
+    conn.execute("PRAGMA busy_timeout=5000")
     return conn
 
 
@@ -304,6 +307,133 @@ def set_rating(conn: sqlite3.Connection, asset_id: int, value: float,
         (v, note, asset_id),
     )
     return v
+
+
+def gc_assets(conn: sqlite3.Connection, days: int = 30, dry_run: bool = False) -> dict:
+    """Collect assets that went missing via in-place supersede
+    (``status='missing' ∧ lifecycle='superseded'``) older than ``days``.
+    Shared by the CLI ``db gc`` and the MCP ``db`` tool (R4-2).
+
+    - R3-2: the cutoff uses ``now_iso()`` format (``%Y-%m-%dT%H:%M:%SZ``,
+      UTC) — ``datetime('now')``'s space-separated local form never matches.
+      The comparison is ``<=``: both sides truncate to whole seconds, so a
+      strict ``<`` would drop assets superseded within the same second as
+      the call (``--days 0`` must mean "collect everything eligible").
+    - R3-3: live-location guard — flags alone are not trusted; an asset with
+      a non-gone location is never collected.
+    - R3-4: dry-run and real runs share one output shape; ``rows`` is the
+      per-table pre-check count of what the delete cascades.
+    - Negative ``days`` rejected (both surfaces).
+    FK cascades cover locations/asset_tags/work_parts/relations/rights/
+    provenance/texts/collection_assets/optimize_proposals; scan_state and
+    the contentless FTS are deleted explicitly."""
+    if days < 0:
+        raise ValueError(f"days must be >= 0, got {days}")
+    rows = conn.execute(
+        """SELECT asset_id FROM assets
+            WHERE status='missing' AND lifecycle='superseded'
+              AND last_seen IS NOT NULL
+              AND last_seen <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)
+              AND NOT EXISTS (SELECT 1 FROM locations l
+                               WHERE l.asset_id=assets.asset_id
+                                 AND l.note IS NOT 'gone')""",
+        (f"-{days} days",),
+    ).fetchall()
+    ids = [r["asset_id"] for r in rows]
+    rows_will_delete: dict = {}
+    if ids:
+        q = ",".join("?" * len(ids))
+        for t in ("locations", "asset_tags", "work_parts", "rights", "provenance",
+                  "texts", "collection_assets", "optimize_proposals", "scan_state"):
+            rows_will_delete[t] = conn.execute(
+                f"SELECT COUNT(*) FROM {t} WHERE asset_id IN ({q})", ids
+            ).fetchone()[0]
+        rows_will_delete["relations"] = conn.execute(
+            f"SELECT COUNT(*) FROM relations WHERE src_id IN ({q}) OR dst_id IN ({q})",
+            ids + ids,
+        ).fetchone()[0]
+        rows_will_delete["assets_fts"] = len(ids)
+    if not dry_run and ids:
+        q = ",".join("?" * len(ids))
+        conn.execute(f"DELETE FROM scan_state WHERE asset_id IN ({q})", ids)
+        conn.execute(f"DELETE FROM assets_fts WHERE rowid IN ({q})", ids)
+        conn.execute(f"DELETE FROM assets WHERE asset_id IN ({q})", ids)
+        conn.commit()
+    result = {"collected": len(ids), "dry_run": dry_run, "days": days,
+              "rows": rows_will_delete}
+    if dry_run:
+        result["asset_ids"] = ids[:100]
+    return result
+
+
+def add_tag_alias(conn: sqlite3.Connection, alias: str, target: str) -> int:
+    """Intern an alias resolving to an existing tag (target: display name or
+    another alias). The read paths (resolve_tag_ids/remove_tag/search) already
+    honour aliases — this is the missing management entry (COMPARISON 3.2)."""
+    ids = resolve_tag_ids(conn, target)
+    if not ids:
+        raise ValueError(
+            f"unknown tag: {target!r} (intern it via 'ae tag add' first, "
+            f"or point at an existing tag)")
+    conn.execute(
+        """INSERT INTO tag_aliases(alias_norm, tag_id, source) VALUES(?,?,?)
+           ON CONFLICT(alias_norm) DO UPDATE SET tag_id=excluded.tag_id,
+             source=excluded.source""",
+        (norm_tag(alias), ids[0], "manual"),
+    )
+    return ids[0]
+
+
+def remove_tag_alias(conn: sqlite3.Connection, alias: str) -> int:
+    return conn.execute(
+        "DELETE FROM tag_aliases WHERE alias_norm=?", (norm_tag(alias),)
+    ).rowcount
+
+
+def list_tag_aliases(conn: sqlite3.Connection) -> list[dict]:
+    return [dict(r) for r in conn.execute(
+        """SELECT ta.alias_norm, ta.tag_id, t.name, t.namespace, ta.source
+             FROM tag_aliases ta JOIN tags t ON t.tag_id=ta.tag_id
+            ORDER BY ta.alias_norm""")]
+
+
+def add_tag_parent(conn: sqlite3.Connection, child: str, parent: str) -> None:
+    """Declarative parent hint (child is-a parent). Storage + management only
+    — no inheritance semantics are inferred at query time yet."""
+    cids = resolve_tag_ids(conn, child)
+    pids = resolve_tag_ids(conn, parent)
+    if not cids:
+        raise ValueError(f"unknown tag: {child!r}")
+    if not pids:
+        raise ValueError(f"unknown parent tag: {parent!r}")
+    if cids[0] == pids[0]:
+        raise ValueError("a tag cannot be its own parent")
+    conn.execute(
+        "INSERT OR IGNORE INTO tag_parents(parent_id, child_id) VALUES(?,?)",
+        (pids[0], cids[0]),
+    )
+
+
+def remove_tag_parent(conn: sqlite3.Connection, child: str, parent: str) -> int:
+    cids = resolve_tag_ids(conn, child)
+    pids = resolve_tag_ids(conn, parent)
+    if not cids or not pids:
+        return 0
+    return conn.execute(
+        "DELETE FROM tag_parents WHERE parent_id=? AND child_id=?",
+        (pids[0], cids[0]),
+    ).rowcount
+
+
+def list_tag_parents(conn: sqlite3.Connection) -> list[dict]:
+    return [dict(r) for r in conn.execute(
+        """SELECT tp.parent_id, tp.child_id,
+                  pc.name AS parent_name, pc.namespace AS parent_namespace,
+                  cc.name AS child_name, cc.namespace AS child_namespace
+             FROM tag_parents tp
+             JOIN tags pc ON pc.tag_id=tp.parent_id
+             JOIN tags cc ON cc.tag_id=tp.child_id
+            ORDER BY tp.parent_id, tp.child_id""")]
 
 
 def add_tag(conn: sqlite3.Connection, asset_id: int, name: str, source: str = "manual",

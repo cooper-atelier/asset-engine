@@ -1,0 +1,69 @@
+# Commands
+
+Global conventions: `--json` on every read command; mutating commands confirm
+via JSON output. `--db` works **before or after** the subcommand
+(`ae --db X root list` ≡ `ae root list --db X`), or env `AE_DB`. Errors
+(bad rule/root/filter, unresolved refs, bad relation type, rating out of
+0..5, empty tag, non-object `--meta`, sqlite errors) exit **2** with
+`error: …` on stderr — no tracebacks.
+
+```text
+ae init [--db …]
+ae root add <name> <path> | root list | root remove <name> [--force]
+ae scan [root…] [--all] [--rehash] [--limit N] [--json]
+ae adopt-manifest <manifest.jsonl> [--json]
+ae adopt-listscan <list-scan.json> [--root NAME] [--json]
+ae infer-relations [--rule NAME] [--dry-run] [--json]
+ae search [--query T] [--tag T]… [--tag-ns NS] [--tag-not T]… [--category C] [--kind K]
+          [--subtype S] [--topic T] [--project P] [--root R] [--license L] [--status S]
+          [--lifecycle L] [--rating-min R] [--min-bytes N] [--max-bytes N] [--has-dims]
+          [--publishable] [--limit N] [--offset N] [--json]
+ae get <ref> [--json]
+ae path <ref> [--json]
+ae tags [--namespace NS] [--query T] [--asset <ref>] [--json]
+ae tag add|remove <ref> <tag>… [--ns NS] [--note S] [--json]
+ae tag alias add <alias> <target> | alias remove <alias> | alias list [--json]
+ae tag parent add <child> <parent> | parent remove <child> <parent> | parent list [--json]
+ae rate <ref> <value> [--note S] [--json]
+ae relate <src-ref> <dst-ref> <type> [--note S] [--force] [--json]
+ae annotate <ref> --meta '<json>' | --meta-file <path> | --text-file <path> [--json]
+ae works list [--kind K] | works add <title> [--kind project] [--dir P] [--root R]
+ae works show <id> | works part add <work-id> <ref> --role R [--position N] [--note S]
+ae works merge <keep-id> <into-id> [--json]
+ae collections list|add|remove | collections asset add|rm <coll-id-or-name> <ref> [--json]
+ae optimize report [--rule NAME]… [--json]
+ae optimize apply <run-id> [--rule NAME]… [--action A]… [--quarantine-dir D] [--yes] [--json]
+ae report duplicates [--limit N|--count-only|--near [--threshold N]] | orphans | missing [--json]
+ae stats [--json]
+ae export [--format csv|jsonl|bibtex] [--root R] [--limit N] [--out FILE] [--json]
+ae export-sidecars [--root R] [--out DIR] [--dry-run] [--only-tagged] [--skip-kinds a,b] [--json]
+ae import-sidecars [--root R] [--out DIR] [--dry-run] [--json]
+ae db info | db reindex-fts [--json] | db gc [--days N] [--dry-run] [--json]
+ae import <paths…> [--root R] [--to RELDIR] [--work ID] [--role R] [--tag T]…
+           [--topic T] [--project P] [--license L] [--credit S]
+           [--link hardlink|copy|move] [--report OUT] [--recursive] [--force] [--json]
+ae mcp
+```
+
+Notes:
+
+- `ae get` prints (or `--json` dumps): asset row + all locations + namespaced
+  tags (with source) + relations (both directions) + work membership + rights
+  + provenance + texts head (500 chars) + meta.
+- `root remove` refuses while the root has locations unless `--force` (force
+  detaches locations + scan_state; the next scan re-hashes and relinks).
+- `relate` validates the type against `RELATION_TYPES` (`--force` escapes).
+- `report duplicates --near` is the dHash near-duplicate report: report-only
+  candidates (Pillow dHash, cached in `assets.meta.dhash`), never decisions.
+- `export` is a read-only snapshot (CSV header row / JSONL objects / BibTeX
+  `@book` per active book work). `--out` writes the file and prints a
+  summary; without `--json` it prints the formatted text.
+- `import-sidecars` folds `.ae/*.json` mirrors back in: tags → manual tags,
+  rating, rights. Corrupt JSON files are skipped.
+- `annotate --text-file` writes/overwrites `texts.body` (SLM backfill) and
+  refreshes FTS.
+- `db gc --days N` collects `missing ∧ superseded` assets older than N days
+  (negative days errors). Dry-run and real runs share one output shape:
+  `{collected, dry_run, days, rows (per-table pre-check counts), asset_ids}`
+  (asset_ids dry-run only).
+- `report missing` splits `superseded` vs `truly_missing`.

@@ -32,7 +32,12 @@ placement, metadata and a reviewable deposit report).
   sources reported) staged as proposals an agent applies; optional quarantine
   (moves, never deletes).
 - **Sidecars** — `ae export-sidecars` writes `.ae/<relpath>.json` mirrors
-  (TagSpaces-style allowlist).
+  (TagSpaces-style allowlist); `ae import-sidecars` folds externally edited
+  mirrors back (tags/rating/rights).
+- **Interop** — `ae export --format csv|jsonl|bibtex` read-only snapshots.
+- **Near-duplicates** — `ae report duplicates --near` (Pillow dHash,
+  report-only candidates, never decisions).
+- **Tag tree** — `ae tag alias …` / `ae tag parent …` management entries.
 
 ## Install
 
@@ -56,7 +61,16 @@ uv run ae stats
 ```
 
 Agent contract (commands, ref forms, query surface, optimize workflow,
-sidecar format): **[AGENTS.md](AGENTS.md)**.
+sidecar format, pitfalls): the bundled **skill** —
+[`skill/asset-engine/`](skill/asset-engine/SKILL.md). Install it for
+cross-directory agent use:
+
+```sh
+ln -s <repo>/skill/asset-engine ~/.agents/skills/asset-engine
+```
+
+Contributor guide (schema, scan invariants, module map):
+**[AGENTS.md](AGENTS.md)**.
 
 ## Agent workflow
 
@@ -87,9 +101,11 @@ uv run pytest tests/ -q
 Fixture corpus: a generic book tree (source ebook, chapter md + translation,
 fig PNGs, manim render mp4, scripts, hardlink pair, version pair) —
 scan/classify/adopt/relations/search/optimize/MCP/import covered, plus
-regression suites keyed to three review rounds (P0-1…P2-20, N1–N11,
-R3-1…R3-4), a seeded 150-step invariant sequence (edit/delete/restore/
-rollback/import/root-relink) and query/ref fuzz.
+regression suites keyed to four review rounds (P0-1…P2-20, N1–N11,
+R3-1…R3-4, R4-1…R4-3), a seeded 150-step invariant sequence (edit/
+delete/restore/rollback/import/root-relink), a mixed-ops invariant
+gauntlet (optimize verdict / import / quarantine / root churn), a
+CLI↔MCP parity test, and query/ref fuzz.
 
 ## MCP
 

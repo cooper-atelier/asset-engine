@@ -275,13 +275,17 @@ def _process_file(conn: sqlite3.Connection, root: dict, root_name: str, rel: str
                 WHERE location_id=?""",
             (st.st_ino, st.st_size, st.st_mtime_ns, lrow["location_id"]),
         )
-    # R3-1: a file that regains a location re-qualifies its asset — the
-    # invariant "live location ⇒ status='ok' ∧ lifecycle≠'superseded'" is
-    # maintained here and in the hit fast path, covering every path back:
-    # delete-then-restore, version rollback, import relocate.
+    # R3-1/R4-1: a file that regains a location re-qualifies its asset
+    # (delete-then-restore, version rollback, import relocate). The
+    # lifecycle rollback is CONDITIONAL on the old status:
+    #   missing ∧ superseded  -> auto-demote by an in-place edit -> active
+    #   ok ∧ superseded       -> version-supersede verdict -> PRESERVED
+    # (the CASE reads the pre-update status). Unconditional rollback used to
+    # erase optimize's verdict on every touch/--rehash.
     conn.execute(
         """UPDATE assets SET status='ok',
-              lifecycle=CASE WHEN lifecycle='superseded' THEN 'active' ELSE lifecycle END,
+              lifecycle=CASE WHEN status='missing' AND lifecycle='superseded'
+                             THEN 'active' ELSE lifecycle END,
               last_seen=?
            WHERE asset_id=?""",
         (now, asset_id),

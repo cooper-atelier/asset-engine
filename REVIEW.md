@@ -1,9 +1,9 @@
 # asset-engine 评审报告
 
-- 评审日期：2026-12-24（第一轮 15:0x，第二轮 16:5x，**第三轮 17:3x**）
-- 被测版本：`asset-engine 0.1.0`；**第一轮** 4,679 行 / schema v1 / 34 tests；**第二轮** 4,990 行 / schema v2 / 58 tests；**第三轮** 5,168 行 / 69 tests
-- 结果：第一轮 20 项 → 第二轮 18 修复 + 11 新发现（N1–N11）→ 第三轮 **N1–N11 全部修复**，新增 `db gc`，新发现 **4 项（R3-1…R3-4）**，其中 R3-1 仍是 P0
-- 总评：**7.5 / 10**（详见文末《评分》）
+- 评审日期：2026-12-24（第一轮 15:0x，第二轮 16:5x，第三轮 17:3x，**第四轮 18:1x**）
+- 被测版本：`asset-engine 0.1.0`；第一轮 4,679 行 / schema v1 / 34 tests → 第二轮 4,990 / v2 / 58 → 第三轮 5,168 / 69 → **第四轮 6,564 行 / 75 tests**
+- 结果：第一轮 20 项 → 第二轮 18 修复 + 11 新（N1–N11）→ 第三轮 N1–N11 全修 + 4 新（R3-1…R3-4，含 1 个 P0）→ 第四轮 **R3-1…R3-4 全修**（含不变量测试与 fuzz）+ 3 新（R4-1…R4-3，均为 P2）
+- 总评：**8.5 / 10**（详见文末《评分》）
 - 测试语料：[`pdoom-video-main`](/Users/dino/Documents/Tools/pdoom-video-main)（23 MB / 157 个文件：58 `.ts`、42 `.ttf`、14 `.jpg`、11 `.py`、8 `.svg`、8 `.json`、6 `.md`、2 `.mp3` 等）
 - 测试方式：独立临时库（`/tmp/aetest/`），**未触碰**项目自带的 `data/assets.db`（423 MB，32,476 assets / 62,973 locations）
 - 复现命令均假设 `export AE_DB=/tmp/aetest/test.db`（原因见 P1-7）
@@ -667,44 +667,130 @@ sqlite3> select last_seen, datetime('now','-0 days'), last_seen < datetime('now'
 
 ---
 
-# 评分
+# 第四轮复审（第三次修复后）
 
-## 总评：**7.5 / 10**
+17:57–18:01 又一轮修改：6,564 行、75 tests 全绿。新增 `test_r3_invariant_sequence`（随机操作序列）+ `test_fuzz_queries_and_refs`（查询/ref fuzz），正是上一轮建议的两项。
 
-| 维度 | 权重 | 得分 | 依据 |
-|---|---|---|---|
-| 架构与设计 | 20% | 9.0 | 单一真相源（SQLite）+ sidecar 镜像、sha256 身份 + N locations、source priority（manual>rule>manifest>scan）、case-keyed staging、core/CLI/MCP 三层分离、无重型依赖（stdlib+Pillow）。设计上是“照着 Hydrus/TagSpaces/Omeka 的教训长出来的”，不是拍脑袋。 |
-| 数据正确性 | 25% | 6.0 | 三轮下来从 6 个 P0 降到 1 个，但 R3-1（regain-location 不回滚 status）+ `db gc` 无守卫能删掉活文件的元数据，是“静默丢数据”级别的。正确性是这个引擎的全部价值（它是 agent 的记忆体），所以扣得重。 |
-| 性能与规模 | 15% | 9.0 | 32,476 assets / 423 MB → 402 MB；`--query the --limit 5` 11.9 s → **0.17 s**；scan 157 文件 0.29 s；`db reindex-fts` 32k 行 7.7 s；contentless FTS + `texts.body` 是对的选择。 |
-| 文档与契约 | 15% | 9.0 | AGENTS.md 是真正可执行的契约（ref 解析顺序、source priority、sidecar 格式、MCP schema）；代码注释里带 P0-x / N-x 回指，可追溯。README/AGENTS/REVIEW 三层分工清楚。 |
-| 测试 | 15% | 7.0 | 34 → 58 → 69 个用例，`test_regressions.py` 逐条对应报告；但都是“复现 → 断言”型，缺不变量/属性测试（所以 R3-1 这种对称路径漏网），也缺 fuzz（查询字符串、ref 形态）。 |
-| 工程与演进 | 10% | 9.5 | 三轮共报告 31 项（第一轮 20 + 第二轮 11），29 项在下一次提交里命中根因并附回归测试（另 1 项部分改进、1 项未复测）；不护短、不写“已修复”了事（N1 的报错文案、N8 的 lifecycle 语义都按建议做了）。 |
+## 1. R3-1…R3-4 复测
 
-加权：`0.20×9.0 + 0.25×6.0 + 0.15×9.0 + 0.15×9.0 + 0.15×7.0 + 0.10×9.5 = 8.00`，再因 R3-1 的“活文件被 gc 删元数据”扣 0.5 → **7.5**。
+| 编号 | 状态 | 复测证据 |
+|---|---|---|
+| R3-1 回归不变量 | ✅ | 删后恢复：`1|ok|active`，手动 tag 保留，`search drop` 命中，`report missing` → `truly_missing:0`；改回旧版本：旧 asset 回到 `ok/active`、新 asset 转 `missing/superseded`、`search AAA` 命中 2 |
+| R3-2 gc 时间戳 | ✅ | 同日资产 `db gc --days 0 --dry-run` → `collected:1`（原 0） |
+| R3-3 gc 活 location 守卫 | ✅ | 手工把带活 location 的 asset 改成 `missing/superseded` + `last_seen` 回拨到 2020 → `gc --days 1` → `collected:0`（不删） |
+| R3-4 输出形状 | ✅ | dry-run 与实际执行同形：`{collected, dry_run, days, rows{10 张表}, asset_ids}`；真实运行 `rows` 与实际级联一致（`texts:1, assets_fts:1`） |
 
-## 为什么不是更高
+**独立验证**：我自己写了 40 步随机序列（write/delete/restore/touch/gc × 3 文件 × 每步 `scan --all`），每步断言：① 文件存在 ⇒ 有 location 的 asset `status='ok'`；② 无重复 `locations.path`；③ 每个活文件的 token 能被默认 `search` 命中且首条就是它 → **0 violations**。另外重跑了前两轮的全部回归点（多词 AND、引号、通配符、.aeignore、tag→FTS、mp3 时长、代码正文、各参数校验）均保持修复。
 
-1. **正确性靠“修一个复现”推进**：P0-4 修了“改文件 → 新 asset 接管 path”，没修“path 回到旧 asset”；两边是同一个不变量。没有不变量测试，下一条对称路径还会漏。
-2. **破坏性命令的守卫不足**：`db gc`（唯一会 DELETE 数据的命令）只信 flag 不信事实（location 是否存在），且时间戳格式都未对齐就上线了。
-3. **新增模块带新风险**：`ae import` 是写入语料库的入口（`hardlink` 默认 + `move`），第二轮 N1 的 `--to` 逃逸说明这类“押金面”需要单独的威胁模型（路径规范化、.aeignore、幂等）。
+**遗留（可接受）**：`gc --days -1` / `--days 99999` 不崩但返回 0 候选（负数语义未校验）；`collected` 在 dry-run 下含义是“将收集数”（文档已说明同形）。
 
-## 为什么不是更低
+## 2. 第四轮新发现（均为 P2）
 
-- 这个体量（5k 行、无框架、纯 stdlib）做到 CLI + MCP 双面、schema 迁移、可恢复扫描、contentless FTS、分阶段 optimize 工作流，且文档先行、契约可验——在同类“agent 的本地资产库”里属于上游水平。
-- 三轮响应质量很高：29/31 项在下一次提交内修复，且都带回归测试；没有一项是“改文档绕过”。
-- 剩下的问题都是**局部**的（一个分支、一个 SQL 守卫、一个格式），不是架构性的。
+### R4-1 `scan` 把 `lifecycle='superseded'` 一律回滚为 `active` —— 抹掉 `version-supersede` 规则的裁定
 
-## 拿到 9 分需要做什么
+R3-1 的修复把不变量写成“有活 location ⇒ `lifecycle≠'superseded'`”，但 `lifecycle='superseded'` 在引擎里有**两种含义**：
 
-1. 修 R3-1/R3-3：`lrow is None` 分支统一回写 `status='ok'` / `lifecycle` / `last_seen`；`db gc` 加 `NOT EXISTS (live location)` 守卫。
-2. 写**不变量测试**（而非更多复现测试）：随机 200 步操作序列（改/删/恢复/回退/导入/隔离/根重挂）后断言：
-   - 每个存在的文件 → 有且仅有一个活 location，`status='ok'`；
-   - 默认 `search` 能找到每个活文件；
-   - `db gc` 永不删除有活 location 的 asset；
-   - `locations` 无重复 `(asset_id, path)`，无重复 path。
-3. 给破坏性命令加“干跑默认 + 预检摘要”（gc 已有 `--dry-run`，补 `--force` 确认 / 输出将删的行数明细）。
-4. 查询字符串 fuzz（引号/通配符/CJK/超长词）与 ref 形态 fuzz（整数/hex/相对/绝对/manifest_id）进 CI。
+1. 原地改文件自动降级（`status='missing'`，应该回滚）—— `scan.py` supersede 分支写入；
+2. `optimize apply --rule version-supersede` 对版本链旧版的裁定（`status='ok'` + 活 location，**不应该回滚**）—— `optimize.py:113`。
+
+`scan.py:278-289` 的慢路径不看前一个 `status`，无条件把 `superseded → active`。而慢路径只要 mtime/size/inode 变了就会进，`scan --rehash` 更是全进：
+
+```sh
+draft_v1.md / draft_v2.md → infer-relations → optimize apply --rule version-supersede --yes
+sqlite> select asset_id, lifecycle from assets;
+1|superseded        ← 正确：v1 被版本链裁定为旧版
+
+ touch draft_v1.md   # 只改 mtime，内容没变
+uv run ae scan --all
+sqlite> select asset_id, lifecycle from assets;
+1|active            ← 裁定被抹掉
+# 或直接 scan --rehash：2 个 asset 的 lifecycle 全被抹
+```
+
+副作用：`value:superseded-candidate` 标签还在，`lifecycle` 却是 `active`（状态自相矛盾）；下次 `optimize report` 又把它当候选重新提案，形成“应用 → 被扫描抹掉 → 再应用”的循环。真实库目前 `lifecycle='superseded'` 为 0（还没跑过 version-supersede），但一旦启用就会命中。
+
+**建议** 把回滚限定在“刚重新获得 location”的情形，而不是看 lifecycle：
+
+```sql
+UPDATE assets SET status='ok',
+  lifecycle=CASE WHEN status='missing' AND lifecycle='superseded' THEN 'active' ELSE lifecycle END,
+  last_seen=? WHERE asset_id=?
+```
+
+更彻底的方案：把“自动降级”与“裁定”分开存（如 `lifecycle='auto_superseded'` vs `'superseded'`，或把原因写进 `meta.supersede = {reason: 'inplace-edit'|'version-chain'}`），这样不变量不再需要枚举例外；同时把 AGENTS.md:198 的不变量改写成带条件的表述。
 
 ---
 
-*附：本轮测试产生的临时文件在 `/tmp/aetest/`（`r3*.db`、`c3/` 语料副本等），可随时删除；`pdoom-video-main` 未改动（第二轮曾误删并已按原 sha1 / mtime / 权限还原 `lyrics/lyrics.src.js`，仅目录 mtime 变化）。*
+### R4-2 MCP `db` 工具没有 `gc`，与 CLI 不对齐
+
+```json
+{"method":"tools/call","params":{"name":"db","arguments":{"action":"gc","days":0}}}
+→ {"content":[{"text":"ValueError: unknown db action: gc"}],"isError":true}
+```
+
+`mcp.py:157-160` 的 enum 还是 `["info","reindex_fts"]`，description 也没改。AGENTS.md 把 MCP 写成主要 agent 面，这意味着 agent 无法通过 MCP 做回收，只能走 CLI（而 MCP 连接时又拿不到 CLI 的 `--db` 语境）。
+
+**建议** enum 加 `gc`，参数 `days`/`dry_run`，并在 `_tool_db` 分支复用 CLI 的同一实现（最好抽到 `db.gc_assets()` 供两边调用）。
+
+---
+
+### R4-3 MCP `export_sidecars` 静默忽略 `dry_run`，要“干跑”却真写了文件
+
+```sh
+# 请求 dry_run:true
+{"name":"export_sidecars","arguments":{"dry_run":true,"only_tagged":true}}
+→ {"written":1,"dry_run":false}      ← 实际写出 1 个 sidecar
+find <root>/.ae -type f | wc -l   → 1
+```
+
+`mcp.py:314-315` 只传了 `root`/`out`，schema 也没声明 `dry_run`/`only_tagged`/`skip_kinds`；而 JSON-RPC 层不做参数校验，未知参数直接丢弃 → 调用方以为在看预览，实际发生了写入。这类“静默降级为写”比报错更危险。
+
+**建议**（1）`_tool_export_sidecars` 透传三个新参数、schema 同步；（2）给 `tools/call` 加最小参数校验（未知键报错或返回 `ignored_args` 提示）；（3）加一条 parity 测试：对每个工具断言“CLI 有的参数，MCP schema 里也有”。
+
+---
+
+## 3. 第四轮结论
+
+- R3-1 这个 P0 修得干净，且配上了我建议的不变量序列测试和 fuzz（75 tests）；我的独立 40 步随机验证 0 违规。
+- 代价是修复“过头”：不变量写得比事实强，把 `version-supersede` 的裁定也当成该回滚的状态（R4-1）。
+- 新增能力（`db gc`、`export-sidecars --dry-run` 等）只落在 CLI，MCP 侧没跟上（R4-2/R4-3）；R4-3 是“要求干跑却写入”，对 agent 而言是静默副作用。
+
+---
+
+# 评分
+
+## 总评：**8.5 / 10**（第四轮）
+
+| 维度 | 权重 | 得分 | 依据 |
+|---|---|---|---|
+| 架构与设计 | 20% | 9.0 | 单一真相源（SQLite）+ sidecar 镜像、sha256 身份 + N locations、source priority、case-keyed staging、core/CLI/MCP 三层分离、无重型依赖。设计上是“照着 Hydrus/TagSpaces/Omeka 的教训长出来的”。 |
+| 数据正确性 | 25% | 8.0 | 四轮从 6 个 P0 降到 0 个 P0；不变量“活 location ⇒ status ok”在快/慢两条路径都维护，我的独立 40 步随机序列 0 违规。扣分项：R4-1（`touch`/`--rehash` 会把 `version-supersede` 的 lifecycle 裁定抹回 active，状态自相矛盾 + 提案循环）。 |
+| 性能与规模 | 15% | 9.0 | 32,476 assets / 402 MB；`--query the --limit 5` 11.9 s → **0.17 s**；scan 157 文件 0.29 s；`reindex-fts` 32k 行 7.7 s；`db gc --dry-run` 在真实库 0.065 s。 |
+| 文档与契约 | 15% | 8.5 | AGENTS.md 仍是可执行契约（含不变量、gc 选择条件、dry-run 同形输出）；扣分：不变量表述与 `version-supersede` 规则相矛盾（R4-1），MCP 侧文档/实现没跟上新 CLI 选项（R4-2/R4-3）。 |
+| 测试 | 15% | 8.5 | 34 → 58 → 69 → 75；新增随机不变量序列 + 查询/ref fuzz（正是上一轮建议）；扣分：没有 CLI↔MCP parity 测试，所以 R4-2/R4-3 两个“新参数没透传”直接漏网。 |
+| 工程与演进 | 10% | 9.5 | 四轮共报告 38 项（20 + 11 + 4 + 3）：其中 33 项在下一版修复并附回归测试（18 + 11 + 4）、1 项部分改进、1 项未复测（BrokenPipe）、3 项为本轮新报；不护短，按建议补了不变量测试与 fuzz。 |
+
+加权：`0.20×9.0 + 0.25×8.0 + 0.15×9.0 + 0.15×8.5 + 0.15×8.5 + 0.10×9.5 = 8.65` → **8.5**。
+
+## 为什么不是更高（9+）
+
+1. **修一个、过一点**：R3-1 的修复把不变量写得比事实强，抹掉了 `version-supersede` 的裁定（R4-1）——同一个词 `superseded` 承载了两种语义，说明状态模型还差一层（“为什么被取代”）。
+2. **CLI 与 MCP 的 parity 没有机制保障**：两轮新增的 CLI 能力（`db gc`、`export-sidecars --dry-run/--only-tagged`）在 MCP 侧要么缺失要么静默忽略，而 MCP 是文档里的主 agent 面；R4-3 甚至“要干跑却写入”。
+3. **参数校验仍靠手写**：JSON-RPC 层不校验 schema，未知参数静默丢弃（R4-3 的根因），这类问题会随工具增长反复出现。
+
+## 为什么不是更低
+
+- 无 P0/P1；两个 P0（P0-4 与 R3-1）都修到了根因，且现在有随机不变量序列 + fuzz 兜底（我的独立 40 步验证 0 违规）。
+- 性能、文档、演进三项持续高分：32k assets 的搜索 0.17 s、文档先行、四轮 38 项报告 33 项在下一版修复。
+- 剩下的三个问题都是局部且低风险的（一个 CASE 条件、两个 MCP 工具的参数透传）。
+
+## 拿到 9.5 分需要做什么
+
+1. 修 R4-1：把回滚条件改为 `status='missing'` 前置判断（或把“自动降级/规则裁定”拆成两个 lifecycle/meta 原因），并把 AGENTS.md 的不变量改成带条件的表述。
+2. 修 R4-2/R4-3：MCP `db` 加 `gc`，`export_sidecars` 透传三个新参数；抽共享函数避免两套实现漂移。
+3. 加 **CLI↔MCP parity 测试**（对每个工具比对 argparse 选项与 JSON schema 属性，缺一即失败）+ `tools/call` 未知参数告警。
+4. 把 `gc --days` 负数校验；把“不变量序列”扩到包含 `import` / `quarantine` / `optimize apply` / `root remove --force` 的操作集（现在主要是 scan 面）。
+
+---
+
+*附：本轮测试产生的临时文件在 `/tmp/aetest/`（`r4*.db`、`c4/`、`c4b/`、`cv/`、`cf4/` 语料副本等），可随时删除；`pdoom-video-main` 未改动（第二轮曾误删并已按原 sha1 / mtime / 权限还原 `lyrics/lyrics.src.js`，仅目录 mtime 变化）。*

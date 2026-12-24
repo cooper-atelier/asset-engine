@@ -56,6 +56,7 @@ _TOOLS = [
             "license": {"type": "string"}, "status": {"type": "string"},
             "lifecycle": {"type": "string"}, "rating_min": {"type": "number"},
             "min_bytes": {"type": "integer"}, "max_bytes": {"type": "integer"},
+            "publishable": {"type": "boolean"},
             "has_dims": {"type": "boolean"},
             "limit": {"type": "integer"}, "offset": {"type": "integer"},
         }),
@@ -67,14 +68,22 @@ _TOOLS = [
     },
     {
         "name": "tag",
-        "description": "Add/remove tags (source='manual'; manual beats rule/manifest/scan).",
+        "description": "Tag management: add/remove (ref+tags, source='manual'; "
+                       "manual beats rule/manifest/scan) or alias_add/alias_remove/"
+                       "alias_list/parent_add/parent_remove/parent_list (name+target; "
+                       "parents are declarative hints, no query-time inheritance).",
         "inputSchema": _schema({
-            "action": {"type": "string", "enum": ["add", "remove"]},
-            "ref": {"type": "string"},
+            "action": {"type": "string", "enum": [
+                "add", "remove", "alias_add", "alias_remove", "alias_list",
+                "parent_add", "parent_remove", "parent_list"]},
+            "ref": {"type": "string"}, "name": {"type": "string"},
+            "target": {"type": "string"},
             "tags": {"type": "array", "items": {"type": "string"}},
             "ns": {"type": "string", "description": "namespace for bare tags"},
+            # add/remove need ref+tags; the alias_/parent_ actions need
+            # name+target (required is the union: "action" only)
             "note": {"type": "string"},
-        }, ["action", "ref", "tags"]),
+        }, ["action"]),
     },
     {
         "name": "rate",
@@ -94,8 +103,13 @@ _TOOLS = [
     },
     {
         "name": "annotate",
-        "description": "Deep-merge a JSON object into assets.meta (the EAV escape hatch).",
-        "inputSchema": _schema({"ref": {"type": "string"}, "meta": {"type": "object"}}, ["ref", "meta"]),
+        "description": "Deep-merge a JSON object into assets.meta (the EAV escape "
+                       "hatch), or pass text_file to write/overwrite texts.body "
+                       "(the SLM backfill path; FTS refreshes).",
+        "inputSchema": _schema({
+            "ref": {"type": "string"}, "meta": {"type": "object"},
+            "text_file": {"type": "string"},
+        }, ["ref"]),
     },
     {
         "name": "works",
@@ -148,15 +162,20 @@ _TOOLS = [
     },
     {
         "name": "export_sidecars",
-        "description": "Export .ae/<relpath>.json sidecar mirrors per location (DB is source of truth).",
+        "description": "Export .ae/<relpath>.json sidecar mirrors per location (DB is source of truth). dry_run previews without writing; only_tagged/skip_kinds filter.",
         "inputSchema": _schema({
             "root": {"type": "string"}, "out": {"type": "string"},
+            "dry_run": {"type": "boolean"}, "only_tagged": {"type": "boolean"},
+            "skip_kinds": {"type": "string", "description": "comma-separated kinds"},
         }),
     },
     {
         "name": "db",
-        "description": "db info | reindex_fts.",
-        "inputSchema": _schema({"action": {"type": "string", "enum": ["info", "reindex_fts"]}}, ["action"]),
+        "description": "db info | reindex_fts | gc — collect superseded-missing assets older than days days (dry_run previews with the same output shape).",
+        "inputSchema": _schema({
+            "action": {"type": "string", "enum": ["info", "reindex_fts", "gc"]},
+            "days": {"type": "integer"}, "dry_run": {"type": "boolean"},
+        }, ["action"]),
     },
 ]
 
@@ -171,7 +190,7 @@ def _tool_scan(conn, args):
 def _tool_search(conn, args):
     keys = ("query", "tags", "tag_ns", "tag_not", "category", "kind", "subtype", "topic",
             "project", "root", "license", "status", "lifecycle", "rating_min", "min_bytes",
-            "max_bytes", "has_dims", "limit", "offset")
+            "max_bytes", "has_dims", "publishable", "limit", "offset")
     return search_mod.search(conn, **{k: args[k] for k in keys if k in args})
 
 
@@ -184,6 +203,27 @@ def _tool_get(conn, args):
 
 def _tool_tag(conn, args):
     action = args.get("action")
+    if action in ("alias_add", "alias_remove", "alias_list",
+                  "parent_add", "parent_remove", "parent_list"):
+        if action == "alias_add":
+            tid = dbmod.add_tag_alias(conn, args["name"], args["target"])
+            conn.commit()
+            return {"alias": args["name"], "tag_id": tid, "target": args["target"]}
+        if action == "alias_remove":
+            n = dbmod.remove_tag_alias(conn, args["name"])
+            conn.commit()
+            return {"alias": args["name"], "removed": n}
+        if action == "alias_list":
+            return dbmod.list_tag_aliases(conn)
+        if action == "parent_add":
+            dbmod.add_tag_parent(conn, args["name"], args["target"])
+            conn.commit()
+            return {"child": args["name"], "parent": args["target"]}
+        if action == "parent_remove":
+            n = dbmod.remove_tag_parent(conn, args["name"], args["target"])
+            conn.commit()
+            return {"child": args["name"], "parent": args["target"], "removed": n}
+        return dbmod.list_tag_parents(conn)
     aid = search_mod.resolve_ref(conn, args["ref"])
     if aid is None:
         raise ValueError(f"unresolved ref: {args['ref']}")
@@ -227,6 +267,16 @@ def _tool_annotate(conn, args):
     aid = search_mod.resolve_ref(conn, args["ref"])
     if aid is None:
         raise ValueError(f"unresolved ref: {args['ref']}")
+    tf = args.get("text_file")
+    if tf:
+        from . import extract as extract_mod
+
+        with open(tf, encoding="utf-8") as f:
+            body = f.read()
+        chars = extract_mod.write_body(conn, aid, body)
+        search_mod.upsert_fts_row(conn, aid)
+        conn.commit()
+        return {"asset_id": aid, "chars": chars, "source": tf}
     patch = args["meta"]
     if not isinstance(patch, dict):
         raise ValueError("--meta must be a JSON object")  # N4
@@ -312,7 +362,15 @@ def _tool_stats(conn, args):
 
 
 def _tool_export_sidecars(conn, args):
-    return sidecars_mod.export_sidecars(conn, root=args.get("root"), out=args.get("out"))
+    sk = args.get("skip_kinds") or ()
+    if isinstance(sk, str):
+        sk = tuple(x for x in sk.split(",") if x)
+    return sidecars_mod.export_sidecars(
+        conn, root=args.get("root"), out=args.get("out"),
+        dry_run=bool(args.get("dry_run", False)),
+        only_tagged=bool(args.get("only_tagged", False)),
+        skip_kinds=sk,
+    )  # R4-3: silent arg drops used to turn dry_run into a real write
 
 
 def _tool_db(conn, args):
@@ -329,6 +387,9 @@ def _tool_db(conn, args):
         }
     if action == "reindex_fts":
         return {"fts_rows": search_mod.reindex_fts(conn)}
+    if action == "gc":
+        return dbmod.gc_assets(conn, days=int(args.get("days", 30)),
+                               dry_run=bool(args.get("dry_run", False)))
     raise ValueError(f"unknown db action: {action}")
 
 
@@ -380,10 +441,24 @@ def handle_message(conn, msg: dict) -> dict | None:
         params = msg.get("params") or {}
         name = params.get("name")
         arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            arguments = {}
         func = TOOL_FUNCS.get(name)
         if func is None:
             return _resp(msg_id, {
                 "content": [{"type": "text", "text": f"unknown tool: {name}"}],
+                "isError": True,
+            })
+        # R4-3 root cause: the JSON-RPC layer never checked arguments, so a
+        # typo'd or undeclared key was silently dropped — "dry_run" that
+        # degraded into a real write. Unknown keys now error out.
+        allowed = next((set(t["inputSchema"].get("properties", {}))
+                        for t in _TOOLS if t["name"] == name), None)
+        unknown = sorted(k for k in arguments if allowed is None or k not in allowed)
+        if unknown:
+            return _resp(msg_id, {
+                "content": [{"type": "text",
+                             "text": f"unknown argument(s) for {name}: {', '.join(unknown)}"}],
                 "isError": True,
             })
         try:

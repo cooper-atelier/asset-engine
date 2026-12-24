@@ -786,3 +786,254 @@ def test_fuzz_queries_and_refs(env):
         ref = rnd.choice(refs)
         v = search_mod.resolve_ref(conn, ref)
         assert v is None or isinstance(v, int)
+
+# ---------------------------------------------------------------- round 4 ---
+
+def test_r4_1_verdict_survives_rescan(env):
+    """R4-1: the version-supersede verdict (status='ok' ∧ lifecycle=
+    'superseded') survives touch and --rehash; only the in-place auto-demote
+    (missing ∧ superseded) rolls back to active."""
+    conn = env.conn
+    scan_mod.scan(conn, roots=["corpus"])
+    rel_mod.infer_relations(conn)
+    rep = optimize_mod.optimize_report(conn, rules=["version-supersede"])
+    optimize_mod.optimize_apply(conn, rep["run_id"], rules=["version-supersede"],
+                                decided_by="test")
+    v1 = env.asset_at("draft_v1.md")
+    row = conn.execute(
+        "SELECT status, lifecycle FROM assets WHERE asset_id=?", (v1,)
+    ).fetchone()
+    assert [row["status"], row["lifecycle"]] == ["ok", "superseded"]
+
+    # touch: mtime-only change -> slow path, same sha
+    p = env.root / "draft_v1.md"
+    st = os.stat(p)
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    scan_mod.scan(conn, roots=["corpus"])
+    row = conn.execute("SELECT status, lifecycle FROM assets WHERE asset_id=?", (v1,)).fetchone()
+    assert [row["status"], row["lifecycle"]] == ["ok", "superseded"]
+
+    # --rehash: every file through the slow path
+    scan_mod.scan(conn, roots=["corpus"], rehash=True)
+    row = conn.execute("SELECT status, lifecycle FROM assets WHERE asset_id=?", (v1,)).fetchone()
+    assert [row["status"], row["lifecycle"]] == ["ok", "superseded"]
+
+    # the conditional rollback still works for the auto-demote case:
+    # edit in place (v1 -> missing/superseded), edit back (-> active again)
+    orig = p.read_text()
+    p.write_text("draft one revised\n", encoding="utf-8")
+    scan_mod.scan(conn, roots=["corpus"])
+    row = conn.execute("SELECT status, lifecycle FROM assets WHERE asset_id=?", (v1,)).fetchone()
+    assert [row["status"], row["lifecycle"]] == ["missing", "superseded"]
+    p.write_text(orig, encoding="utf-8")
+    scan_mod.scan(conn, roots=["corpus"])
+    row = conn.execute("SELECT status, lifecycle FROM assets WHERE asset_id=?", (v1,)).fetchone()
+    assert [row["status"], row["lifecycle"]] == ["ok", "active"]
+
+
+def test_r4_2_mcp_db_gc(env):
+    """R4-2: the MCP db tool gained gc, sharing db.gc_assets with the CLI."""
+    conn = env.conn
+    p = env.root / "book" / "gcme.md"
+    p.write_text("v1\n", encoding="utf-8")
+    scan_mod.scan(conn, roots=["corpus"])
+    p.write_text("v2\n", encoding="utf-8")
+    scan_mod.scan(conn, roots=["corpus"])
+    old = None
+    for r in conn.execute("SELECT asset_id FROM assets WHERE status='missing'"):
+        old = r["asset_id"]
+    assert old is not None
+
+    resp = mcp_mod.handle_message(conn, {
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "db", "arguments": {"action": "gc", "days": 0, "dry_run": True}},
+    })
+    result = json.loads(resp["result"]["content"][0]["text"])
+    assert result["dry_run"] is True and result["collected"] == 1
+    assert result["asset_ids"] == [old]
+
+    resp = mcp_mod.handle_message(conn, {
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "db", "arguments": {"action": "gc", "days": 0}},
+    })
+    result = json.loads(resp["result"]["content"][0]["text"])
+    assert result["collected"] == 1 and result["dry_run"] is False
+    assert conn.execute("SELECT COUNT(*) FROM assets WHERE asset_id=?", (old,)).fetchone()[0] == 0
+
+    # negative days rejected on the shared implementation
+    resp = mcp_mod.handle_message(conn, {
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "db", "arguments": {"action": "gc", "days": -1}},
+    })
+    assert resp["result"]["isError"] is True
+    assert "days must be >= 0" in resp["result"]["content"][0]["text"]
+
+
+def test_r4_3_mcp_export_dry_run(env):
+    """R4-3: export_sidecars passes dry_run/only_tagged/skip_kinds through —
+    a dry run no longer silently writes."""
+    conn = env.conn
+    aid = env.asset_at("draft_v1.md")
+    dbmod.add_tag(conn, aid, "preview", source="manual")
+    conn.commit()
+
+    resp = mcp_mod.handle_message(conn, {
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "export_sidecars",
+                   "arguments": {"dry_run": True, "only_tagged": True}},
+    })
+    result = json.loads(resp["result"]["content"][0]["text"])
+    assert result["dry_run"] is True and result["written"] == 1
+    assert not (env.root / ".ae").exists()  # nothing touched the disk
+
+    resp = mcp_mod.handle_message(conn, {
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "export_sidecars",
+                   "arguments": {"only_tagged": True, "skip_kinds": "code,font"}},
+    })
+    result = json.loads(resp["result"]["content"][0]["text"])
+    assert result["dry_run"] is False and result["written"] == 1
+    assert (env.root / ".ae").exists()
+
+
+def test_unknown_tool_args_rejected(env):
+    """R4-3 root cause: tools/call now errors on undeclared argument keys
+    instead of dropping them silently."""
+    resp = mcp_mod.handle_message(env.conn, {
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "export_sidecars", "arguments": {"dry_rn": True}},
+    })
+    assert resp["result"]["isError"] is True
+    assert "unknown argument(s) for export_sidecars: dry_rn" in \
+        resp["result"]["content"][0]["text"]
+
+
+def test_gc_negative_days_cli(env, capsys):
+    conn = env.conn
+    dbpath = _db(env)
+    rc = cli_mod.main(["db", "gc", "--days", "-1", "--json", "--db", dbpath])
+    assert rc == 2
+    assert "days must be >= 0" in capsys.readouterr().err
+
+
+PARITY_MAP = {
+    # tool: CLI subcommand paths whose options must all be reachable
+    "scan": [["scan"]],
+    "search": [["search"]],
+    "get": [["get"]],
+    "tag": [["tag", "add"], ["tag", "remove"],
+            ["tag", "alias", "add"], ["tag", "alias", "remove"], ["tag", "alias", "list"],
+            ["tag", "parent", "add"], ["tag", "parent", "remove"], ["tag", "parent", "list"]],
+    "rate": [["rate"]],
+    "relate": [["relate"]],
+    "annotate": [["annotate"]],
+    "works": [["works", "list"], ["works", "add"],
+              ["works", "part", "add"], ["works", "merge"]],
+    "import": [["import"]],
+    "optimize_report": [["optimize", "report"]],
+    "optimize_apply": [["optimize", "apply"]],
+    "export_sidecars": [["export-sidecars"]],
+    "db": [["db", "gc"]],
+}
+# dests intentionally CLI-only (schema has no counterpart; reason inline)
+PARITY_EXC = {
+    "scan": {"all"},                     # MCP roots=[] scans all roots
+    "annotate": {"meta_file"},           # filesystem input; MCP takes the object
+    "optimize_apply": {"yes"},           # tty confirmation; MCP has no tty
+}
+# CLI dest renamed in the MCP schema
+PARITY_RENAME = {
+    "works": {"root": "root_id"},
+    "import": {"work": "work_id", "license_": "license"},
+}
+
+
+def _leaf_dests(path: list[str]) -> list[str]:
+    import argparse
+
+    node = cli_mod.build_parser()
+    for name in path:
+        node = next(a.choices[name] for a in node._actions
+                    if isinstance(a, argparse._SubParsersAction))
+    return [a.dest for a in node._actions
+            if a.option_strings and a.dest not in ("db", "json", "help")]
+
+
+def test_cli_mcp_parity():
+    """Every CLI leaf option appears in the mapped MCP tool's schema (or is
+    listed in PARITY_EXC with a reason). Catches the R4-2/R4-3 drift class."""
+    tools = {t["name"]: set(t["inputSchema"].get("properties", {}))
+             for t in mcp_mod._TOOLS}
+    for tool, paths in PARITY_MAP.items():
+        props = tools[tool]
+        exc = PARITY_EXC.get(tool, set())
+        ren = PARITY_RENAME.get(tool, {})
+        for path in paths:
+            for dest in _leaf_dests(path):
+                if dest in exc:
+                    continue
+                expect = ren.get(dest, dest)
+                assert expect in props, (
+                    f"{tool} (ae {' '.join(path)}): CLI option --"
+                    f"{dest.replace('_', '-')} missing from the MCP schema "
+                    f"(props: {sorted(props)})"
+                )
+
+
+def test_r4_mixed_ops_invariants(env, tmp_path):
+    """Wishlist 4: the invariant sequence beyond the scan surface —
+    optimize verdict, import deposit, quarantine apply, root remove --force
+    + re-add, each followed by a full invariant check."""
+    conn, root = env.conn, env.root
+    dbpath = _db(env)
+
+    def check():
+        rows = conn.execute(
+            """SELECT l.path, a.status FROM locations l
+                 JOIN assets a ON a.asset_id=l.asset_id
+                WHERE l.note IS NOT 'gone'"""
+        ).fetchall()
+        for r in rows:
+            assert os.path.exists(r["path"]), f"live location without file: {r['path']}"
+            assert r["status"] == "ok", f"live location but {r['status']}: {r['path']}"
+        dups = conn.execute(
+            """SELECT path, COUNT(*) c FROM locations WHERE note IS NOT 'gone'
+                GROUP BY path HAVING c > 1"""
+        ).fetchall()
+        assert not dups, [d["path"] for d in dups]
+
+    check()  # fixture scan baseline
+
+    # 1. version-supersede verdict
+    rel_mod.infer_relations(conn)
+    rep = optimize_mod.optimize_report(conn, rules=["version-supersede"])
+    optimize_mod.optimize_apply(conn, rep["run_id"], rules=["version-supersede"],
+                                decided_by="test")
+    v1 = env.asset_at("draft_v1.md")
+    check()
+
+    # 2. deposit: file staged outside the root, imported into book/
+    stage = tmp_path / "stage" / "extra.txt"
+    stage.parent.mkdir()
+    stage.write_text("deposit\n", encoding="utf-8")
+    res = importer_mod.import_paths(conn, [str(stage)], root="corpus", to="book",
+                                     role="supplement")
+    assert res["imported"] == 1
+    check()
+
+    # 3. quarantine: render-generated demoted, file moved out of the root
+    rep2 = optimize_mod.optimize_report(conn, rules=["render-generated"])
+    qdir = tmp_path / "quarantine"
+    optimize_mod.optimize_apply(conn, rep2["run_id"], rules=["render-generated"],
+                                quarantine_dir=str(qdir), decided_by="test")
+    check()
+
+    # 4. root remove --force + re-add + rescan relinks everything
+    assert cli_mod.main(["root", "remove", "corpus", "--force", "--db", dbpath]) == 0
+    assert cli_mod.main(["root", "add", "corpus", str(root), "--db", dbpath]) == 0
+    scan_mod.scan(conn, roots=["corpus"])
+    check()
+
+    # the verdict survived the whole gauntlet (R4-1 through root churn)
+    row = conn.execute("SELECT status, lifecycle FROM assets WHERE asset_id=?", (v1,)).fetchone()
+    assert [row["status"], row["lifecycle"]] == ["ok", "superseded"]

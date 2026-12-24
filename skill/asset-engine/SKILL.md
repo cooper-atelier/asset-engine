@@ -1,0 +1,87 @@
+---
+name: asset-engine
+description: Search, tag, and curate local file assets with the asset-engine CLI (ae) or its MCP server. Use when the user asks to find files by content or tag, tag/rate assets, ingest files into a root, run optimize reports/applies, or manage works and collections.
+---
+
+# asset-engine
+
+Headless local data-asset management engine: sha256 identity, N locations per
+asset (hardlinks collapse), namespaced tags with source priority, works,
+relations, rights, FTS5 search, proposal-based optimize. Roots are any
+directories the user registers. The DB (`data/assets.db`) is the source of
+truth; `.ae/*.json` sidecars are exported mirrors.
+
+**Read `references/commands.md` for the full command table,
+`references/contract.md` for the semantics (refs, query, priorities,
+sidecars, works, MCP), `references/pitfalls.md` before anything unusual.**
+From a directory other than the engine repo, invoke as
+`uv run --directory <engine-path> ae …` (or connect the MCP server).
+
+## Hard rules
+
+1. Every read command takes `--json`; after every write, verify with
+   `search --query …` or `get` — never trust the write alone.
+2. The DB is the source of truth. Never hand-edit `.ae/*.json` to change the
+   engine — write tags via `tag add`/MCP. (The exception: an *external tool*
+   edited sidecars and you run `ae import-sidecars` to fold them back.)
+3. `scan` only reads user files. The only file-moving operations are
+   `optimize apply --quarantine-dir` and `ae import` (`--link move` being
+   the only variant that leaves the source).
+4. Default `search` hides `status='missing'` (versions superseded in place).
+   To see them: `--status missing` explicitly.
+5. `import` defaults to `hardlink` — the corpus copy shares the inode with
+   your source file, so in-place edits rewrite the corpus copy and supersede
+   on the next rescan. Artifacts you will edit: `--link copy`.
+6. `optimize`: `report` → review proposals per rule/action → `apply <run-id>
+   [--rule …] [--action …] --yes`. Quarantine executes only with
+   `--quarantine-dir` and moves **every** location; nothing is ever deleted.
+7. `db gc`: always `--dry-run` first. It collects `missing ∧ superseded`
+   assets (in-place-edit demotions) older than `--days`. A
+   `version-supersede` verdict (`ok ∧ superseded`) is *not* collectible and
+   survives rescan — that's deliberate.
+8. Relation types are a fixed vocabulary (`generated-by`, `version-of`,
+   `translation-of`, `part-of`, `duplicate-of`, `variant-of`, `source-of`);
+   anything else needs `--force`.
+9. Tags normalize (NFC, lowercase, spaces→underscores); namespaces are
+   `tag` (bare) / `style` / `role` / `value` / …; `manual > rule > manifest
+   > scan` — a manual tag is never overwritten by a rule re-run.
+10. Refs: integer asset_id · 64-hex sha256 · absolute path · root-relative
+    path · manifest id. When in doubt, `ae path <ref>` shows what the ref
+    resolves to.
+
+## Recipes
+
+**Find files** — `ae search --query <terms> [--tag …] [--category …] --limit
+10 --json` → shortlist → `ae get <ref> --json` (check rights/lifecycle/
+locations) → `ae path <ref>` → copy/hardlink from the primary location.
+
+**Tag & curate** — `ae tag add <ref> <tag>… --ns <ns>` → `ae rate <ref> <v>`
+→ verify (`ae tags --asset <ref>` / `search --tag …`). Aliases:
+`ae tag alias add <alias> <target>`; parents: `ae tag parent add <child>
+<parent>` (declarative).
+
+**Tidy** — `ae optimize report --json` → review (`sqlite3 … GROUP BY rule,
+action` or the `--json` per-rule summaries) → `ae optimize apply <run-id>
+--rule … --yes` (add `--quarantine-dir <D>` to demote renders/OCR noise
+physically) → `ae db gc --days 30 --dry-run` then real.
+
+**Deposit a project** — `ae works add <title> --kind project` (once) →
+`ae import <files…> --root <R> --work <id> [--to <reldir>] [--tag …]
+[--topic …] [--license …] --report <deposit.json>` → hand the user the
+report JSON → record what the project *consumed* with `ae works part add
+<id> <ref> --role reference`.
+
+**Backfill external products (SLM/OCR)** — an outside tool produced
+`book.pdf → ch01.md`: `ae import ch01.md --root <R> --to <reldir> --work <id>
+--role original_md` (or `translation`), then `ae annotate <md-ref>
+--text-file <path>` if the body needs overwriting, and hang it on the
+source: `ae relate <md> <pdf> source-of`.
+
+## Automation
+
+No watcher — cron/launchd is enough (`scan_state` makes rescans cheap):
+
+```sh
+# crontab: rescan every root nightly
+0 3 * * * cd <engine> && ./../.venv/bin/ae scan --all --json >> /tmp/ae-scan.log 2>&1
+```

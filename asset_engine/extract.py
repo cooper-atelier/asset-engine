@@ -210,6 +210,22 @@ def wav_duration_ms(path: str) -> int | None:
         return None
 
 
+def write_body(conn: sqlite3.Connection, asset_id: int, body: str) -> int:
+    """Write/overwrite ``texts.body`` for an asset (the SLM backfill path:
+    external PDF→MD/OCR products come back via ``ae annotate --text-file``
+    and land in FTS like any extracted text). Returns the char count."""
+    row = conn.execute("SELECT ext FROM assets WHERE asset_id=?", (asset_id,)).fetchone()
+    kind = ((row["ext"] if row else "") or "").lstrip(".") or "text"
+    conn.execute(
+        """INSERT INTO texts(asset_id, kind, chars, truncated, extracted_at, body)
+           VALUES(?,?,?,?,?,?)
+           ON CONFLICT(asset_id) DO UPDATE SET body=excluded.body,
+             chars=excluded.chars, extracted_at=excluded.extracted_at""",
+        (asset_id, kind, len(body), 0, now_iso(), body),
+    )
+    return len(body)
+
+
 def _read_text_body(abspath: str, ext: str):
     """(body, chars, truncated) or (None, 0, 0) on unreadable."""
     try:

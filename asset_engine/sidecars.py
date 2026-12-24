@@ -9,6 +9,12 @@ rights, note). Export is a mirror; the DB is source of truth. No import path
 Conservative options (P2-17): ``dry_run`` counts without writing;
 ``only_tagged`` skips assets carrying no tags; ``skip_kinds`` drops whole
 kinds (e.g. code/font sidecars with no metadata value).
+
+The inverse direction (COMPARISON 3.3): ``import_sidecars`` reads the
+mirrors back — an external tool may edit ``.ae/*.json`` (tags/rating/
+rights) and ``ae import-sidecars`` folds the edits into the DB as manual
+tags / rating / rights. Scope is deliberately narrow: relations, work
+membership and lifecycle stay engine-written.
 """
 
 from __future__ import annotations
@@ -90,6 +96,77 @@ def _sidecar_for(conn, asset_id: int, path: str, note: str | None) -> dict:
     if note:
         data["note"] = note
     return data
+
+
+def import_sidecars(conn: sqlite3.Connection, root: str | None = None,
+                    out: str | None = None, dry_run: bool = False) -> dict:
+    """Read ``.ae/*.json`` mirrors back into the DB (tags → manual, rating,
+    rights license/credit). Asset resolved by asset_id, falling back to the
+    sidecar's location path."""
+    from . import db as dbmod
+    from . import search as search_mod
+
+    roots = [dict(r) for r in conn.execute("SELECT * FROM roots ORDER BY root_id")]
+    if root:
+        roots = [r for r in roots if r["name"] == root]
+        if not roots:
+            raise ValueError(f"unknown root: {root}")
+    scanned = applied = skipped = tags_n = 0
+    touched: set[int] = set()
+    for rt in roots:
+        base = out or os.path.join(rt["path"], ".ae")
+        if not os.path.isdir(base):
+            continue
+        for dirpath, _dirs, files in os.walk(base):
+            for fn in sorted(files):
+                if not fn.endswith(".json"):
+                    continue
+                p = os.path.join(dirpath, fn)
+                scanned += 1
+                try:
+                    with open(p, encoding="utf-8") as f:
+                        data = json.load(f)
+                except (ValueError, OSError):
+                    skipped += 1
+                    continue
+                aid = data.get("asset_id")
+                if aid is None or conn.execute(
+                    "SELECT 1 FROM assets WHERE asset_id=?", (aid,)
+                ).fetchone() is None:
+                    pth = data.get("path")
+                    r = conn.execute(
+                        "SELECT asset_id FROM locations WHERE path=? LIMIT 1", (pth,)
+                    ).fetchone() if pth else None
+                    aid = r["asset_id"] if r else None
+                if aid is None:
+                    skipped += 1
+                    continue
+                if not dry_run:
+                    for ns, names in (data.get("tags") or {}).items():
+                        for name in names:
+                            display = name if ns in ("", "tag") else f"{ns}:{name}"
+                            dbmod.add_tag(conn, aid, display, source="manual")
+                            tags_n += 1
+                    rating = data.get("rating")
+                    if rating:
+                        dbmod.set_rating(conn, aid, float(rating))
+                    rights = data.get("rights") or {}
+                    lic, cred = rights.get("license"), rights.get("credit")
+                    if lic or cred:
+                        conn.execute(
+                            """INSERT INTO rights(asset_id, license, credit) VALUES(?,?,?)
+                               ON CONFLICT(asset_id) DO UPDATE SET
+                                 license=COALESCE(excluded.license, license),
+                                 credit=COALESCE(excluded.credit, credit)""",
+                            (aid, lic, cred),
+                        )
+                    touched.add(aid)
+                applied += 1
+    if not dry_run and touched:
+        search_mod.refresh_fts(conn, touched)
+        conn.commit()
+    return {"scanned": scanned, "applied": applied, "skipped": skipped,
+            "tags": tags_n, "dry_run": dry_run}
 
 
 def export_sidecars(conn: sqlite3.Connection, root: str | None = None,

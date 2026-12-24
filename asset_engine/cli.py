@@ -18,7 +18,9 @@ import sys
 from . import __version__
 from . import adopt
 from . import db as dbmod
+from . import exporting as exporting_mod
 from . import importer as importer_mod
+from . import near as near_mod
 from . import optimize as optimize_mod
 from . import relations as relations_mod
 from . import scan as scan_mod
@@ -299,6 +301,32 @@ def _cmd_tags(conn, args) -> int:
 
 
 def _cmd_tag(conn, args) -> int:
+    if args.tag_command in ("alias", "parent"):
+        if args.tag_command == "alias":
+            c = args.alias_command
+            if c == "add":
+                tid = dbmod.add_tag_alias(conn, args.name, args.target)
+                conn.commit()
+                _out(args, {"alias": args.name, "tag_id": tid, "target": args.target})
+            elif c == "remove":
+                n = dbmod.remove_tag_alias(conn, args.name)
+                conn.commit()
+                _out(args, {"alias": args.name, "removed": n})
+            else:
+                _out(args, dbmod.list_tag_aliases(conn))
+        else:
+            c = args.parent_command
+            if c == "add":
+                dbmod.add_tag_parent(conn, args.name, args.target)
+                conn.commit()
+                _out(args, {"child": args.name, "parent": args.target})
+            elif c == "remove":
+                n = dbmod.remove_tag_parent(conn, args.name, args.target)
+                conn.commit()
+                _out(args, {"child": args.name, "parent": args.target, "removed": n})
+            else:
+                _out(args, dbmod.list_tag_parents(conn))
+        return 0
     aid = _require_ref(conn, args.ref)
     if args.tag_command == "add":
         for name in args.tags:
@@ -341,8 +369,49 @@ def _merge_meta(dst: dict, src: dict) -> None:
             dst[k] = v
 
 
+def _cmd_export(conn, args) -> int:
+    if args.out:
+        parent = os.path.dirname(os.path.abspath(args.out))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+    if args.format == "bibtex":
+        text = exporting_mod.format_bibtex(conn)
+        if args.out:
+            with open(args.out, "w", encoding="utf-8") as f:
+                f.write(text)
+            _out(args, {"format": "bibtex", "out": args.out, "bytes": len(text)})
+        elif args.json:
+            _out(args, {"format": "bibtex", "entries": text.count("@book{")})
+        else:
+            sys.stdout.write(text)
+        return 0
+    rows = exporting_mod.export_rows(conn, root=args.root, limit=args.limit)
+    if args.json:
+        _out(args, rows)
+        return 0
+    text = (exporting_mod.format_csv(rows) if args.format == "csv"
+            else exporting_mod.format_jsonl(rows))
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as f:
+            f.write(text)
+        _out(args, {"format": args.format, "out": args.out, "rows": len(rows)})
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
 def _cmd_annotate(conn, args) -> int:
     aid = _require_ref(conn, args.ref)
+    if args.text_file:
+        from . import extract as extract_mod
+
+        with open(args.text_file, encoding="utf-8") as f:
+            body = f.read()
+        chars = extract_mod.write_body(conn, aid, body)
+        search_mod.upsert_fts_row(conn, aid)
+        conn.commit()
+        _out(args, {"asset_id": aid, "chars": chars, "source": args.text_file})
+        return 0
     if args.meta_file:
         with open(args.meta_file, encoding="utf-8") as f:
             patch = json.load(f)
@@ -484,6 +553,10 @@ def _cmd_optimize(conn, args) -> int:
 
 def _cmd_report(conn, args) -> int:
     if args.report_command == "duplicates":
+        if args.near:
+            _out(args, near_mod.near_duplicates(conn, threshold=args.threshold,
+                                                 limit=args.limit))
+            return 0
         sha_groups = [
             dict(r)
             for r in conn.execute(
@@ -626,52 +699,11 @@ def _cmd_db(conn, args) -> int:
         }
         _out(args, info, _table([info], list(info.keys())))
     elif args.db_command == "gc":
-        # N8: collect superseded missing assets older than --days. FK cascades
-        # cover locations/asset_tags/work_parts/relations/rights/provenance/
-        # texts/collection_assets/optimize_proposals; scan_state and the
-        # contentless FTS need explicit deletes.
-        # R3-2: last_seen is now_iso() (%Y-%m-%dT%H:%M:%SZ, UTC) — the cutoff
-        # must use the same format or same-day assets never match ('T' > ' ').
-        # R3-3: live-location guard — flags alone are not trusted (a skewed
-        # flag must not delete an asset that still has a live location).
-        rows = conn.execute(
-            """SELECT asset_id FROM assets
-                WHERE status='missing' AND lifecycle='superseded'
-                  AND last_seen IS NOT NULL
-                  AND last_seen < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)
-                  AND NOT EXISTS (SELECT 1 FROM locations l
-                                   WHERE l.asset_id=assets.asset_id
-                                     AND l.note IS NOT 'gone')""",
-            (f"-{args.days} days",),
-        ).fetchall()
-        ids = [r["asset_id"] for r in rows]
-        # R3-4 + pre-check summary: identical output shape in both branches,
-        # with per-table row counts of what the delete cascades.
-        rows_will_delete: dict = {}
-        if ids:
-            q = ",".join("?" * len(ids))
-            for t in ("locations", "asset_tags", "work_parts", "rights", "provenance",
-                      "texts", "collection_assets", "optimize_proposals", "scan_state"):
-                rows_will_delete[t] = conn.execute(
-                    f"SELECT COUNT(*) FROM {t} WHERE asset_id IN ({q})", ids
-                ).fetchone()[0]
-            rows_will_delete["relations"] = conn.execute(
-                f"SELECT COUNT(*) FROM relations WHERE src_id IN ({q}) OR dst_id IN ({q})",
-                ids + ids,
-            ).fetchone()[0]
-            rows_will_delete["assets_fts"] = len(ids)
-        if args.dry_run:
-            _out(args, {"collected": len(ids), "dry_run": True, "days": args.days,
-                        "rows": rows_will_delete, "asset_ids": ids[:100]})
-            return 0
-        if ids:
-            q = ",".join("?" * len(ids))
-            conn.execute(f"DELETE FROM scan_state WHERE asset_id IN ({q})", ids)
-            conn.execute(f"DELETE FROM assets_fts WHERE rowid IN ({q})", ids)
-            conn.execute(f"DELETE FROM assets WHERE asset_id IN ({q})", ids)
-        conn.commit()
-        _out(args, {"collected": len(ids), "dry_run": False, "days": args.days,
-                    "rows": rows_will_delete})
+        # N8/R3: superseded-missing collection lives in db.gc_assets —
+        # shared with the MCP db tool (R4-2); now_iso-format cutoff (R3-2),
+        # live-location guard (R3-3), uniform pre-check output (R3-4),
+        # negative-days rejection.
+        _out(args, dbmod.gc_assets(conn, days=args.days, dry_run=args.dry_run))
     else:
         n = search_mod.reindex_fts(conn)
         _out(args, {"fts_rows": n})
@@ -713,6 +745,13 @@ def _dispatch(conn, args) -> int:
         return _cmd_relate(conn, args)
     if cmd == "annotate":
         return _cmd_annotate(conn, args)
+    if cmd == "export":
+        return _cmd_export(conn, args)
+    if cmd == "import-sidecars":
+        result = sidecars_mod.import_sidecars(
+            conn, root=args.root, out=args.out, dry_run=args.dry_run)
+        _out(args, result)
+        return 0
     if cmd == "works":
         return _cmd_works(conn, args)
     if cmd == "collections":
@@ -838,6 +877,33 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument("ref")
     tr.add_argument("tags", nargs="+")
     tr.add_argument("--json", action="store_true")
+    tal = tsub.add_parser("alias", parents=[common],
+                          help="tag alias management (aliases already resolve "
+                               "in tag add/remove/search)")
+    asub = tal.add_subparsers(dest="alias_command", required=True)
+    aa = asub.add_parser("add", parents=[common])
+    aa.add_argument("name", help="alias (normalized on store)")
+    aa.add_argument("target", help="existing tag (display name or alias)")
+    aa.add_argument("--json", action="store_true")
+    ar = asub.add_parser("remove", parents=[common])
+    ar.add_argument("name")
+    ar.add_argument("--json", action="store_true")
+    al = asub.add_parser("list", parents=[common])
+    al.add_argument("--json", action="store_true")
+    tpz = tsub.add_parser("parent", parents=[common],
+                          help="tag parent management (declarative hints; no "
+                               "query-time inheritance yet)")
+    pxsub = tpz.add_subparsers(dest="parent_command", required=True)
+    pa = pxsub.add_parser("add", parents=[common])
+    pa.add_argument("name", help="child tag")
+    pa.add_argument("target", help="parent tag")
+    pa.add_argument("--json", action="store_true")
+    pr = pxsub.add_parser("remove", parents=[common])
+    pr.add_argument("name")
+    pr.add_argument("target")
+    pr.add_argument("--json", action="store_true")
+    pl = pxsub.add_parser("list", parents=[common])
+    pl.add_argument("--json", action="store_true")
 
     sp = sub.add_parser("rate", parents=[common], help="set rating")
     sp.add_argument("ref")
@@ -857,11 +923,15 @@ def build_parser() -> argparse.ArgumentParser:
                     help="write a type outside the known relation vocabulary")
     sp.add_argument("--json", action="store_true")
 
-    sp = sub.add_parser("annotate", parents=[common], help="merge JSON into assets.meta")
+    sp = sub.add_parser("annotate", parents=[common],
+                        help="merge JSON into assets.meta, or write a text body "
+                            "(--text-file: the SLM backfill path — external "
+                            "PDF→MD/OCR products land in texts.body + FTS)")
     sp.add_argument("ref")
     g = sp.add_mutually_exclusive_group(required=True)
     g.add_argument("--meta")
     g.add_argument("--meta-file")
+    g.add_argument("--text-file", dest="text_file")
     sp.add_argument("--json", action="store_true")
 
     wp = sub.add_parser("works", parents=[common], help="works model")
@@ -939,6 +1009,10 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "duplicates":
             r.add_argument("--limit", type=int, default=50)
             r.add_argument("--count-only", action="store_true")
+            r.add_argument("--near", action="store_true",
+                           help="dHash near-duplicate candidates (report only)")
+            r.add_argument("--threshold", type=int, default=5,
+                           help="max Hamming distance for --near (default 5)")
 
     sp = sub.add_parser("stats", parents=[common], help="counts + bytes")
     sp.add_argument("--json", action="store_true")
@@ -949,6 +1023,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--dry-run", action="store_true")
     sp.add_argument("--only-tagged", action="store_true")
     sp.add_argument("--skip-kinds", help="comma-separated kinds to skip (e.g. code,font)")
+    sp.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("export", parents=[common],
+                        help="CSV/JSONL/BibTeX interchange export (read-only snapshot)")
+    sp.add_argument("--format", choices=("csv", "jsonl", "bibtex"), default="csv")
+    sp.add_argument("--root")
+    sp.add_argument("--limit", type=int)
+    sp.add_argument("--out", help="write to this file instead of stdout")
+    sp.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("import-sidecars", parents=[common],
+                        help="read .ae/*.json mirrors back into the DB "
+                             "(tags -> manual, rating, rights)")
+    sp.add_argument("--root")
+    sp.add_argument("--out")
+    sp.add_argument("--dry-run", action="store_true")
     sp.add_argument("--json", action="store_true")
 
     dp = sub.add_parser("db", parents=[common], help="db info|reindex-fts|gc")
