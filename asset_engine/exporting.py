@@ -34,11 +34,9 @@ def export_rows(conn: sqlite3.Connection, root: str | None = None,
                a.width, a.height, a.duration_ms,
                (SELECT l.path FROM locations l WHERE l.asset_id=a.asset_id
                  ORDER BY l.is_primary DESC, l.location_id LIMIT 1) AS path,
-               (SELECT group_concat(
-                         CASE WHEN t.namespace = 'tag' THEN t.name
-                              ELSE t.namespace || ':' || t.name END, ',')
+               (SELECT group_concat(t.name, ',')  -- tags.name is already the
                   FROM asset_tags at JOIN tags t ON t.tag_id=at.tag_id
-                  WHERE at.asset_id=a.asset_id) AS tags,
+                  WHERE at.asset_id=a.asset_id) AS tags,  -- display name (R5-3)
                (SELECT w2.title FROM work_parts wp
                   JOIN works w2 ON w2.work_id=wp.work_id
                   WHERE wp.asset_id=a.asset_id ORDER BY wp.work_id LIMIT 1) AS work,
@@ -95,8 +93,7 @@ def format_bibtex(conn: sqlite3.Connection) -> str:
                 ORDER BY is_primary DESC, location_id LIMIT 1""", (src_id,),
         ).fetchone()
         tags = conn.execute(
-            """SELECT group_concat(CASE WHEN t.namespace='tag' THEN t.name
-                                   ELSE t.namespace || ':' || t.name END, ', ')
+            """SELECT group_concat(t.name, ', ')
                  FROM asset_tags at JOIN tags t ON t.tag_id=at.tag_id
                 WHERE at.asset_id=?""", (src_id,),
         ).fetchone()[0] or ""

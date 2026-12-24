@@ -301,7 +301,11 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
         else:
             frag = "(t2.norm=?)"
             tp = [norm]
-        frag += " OR t2.tag_id IN (SELECT tag_id FROM tag_aliases WHERE alias_norm IN (?,?))"
+        # R5-1: the alias clause must join INSIDE the parens — an unwrapped
+        # OR escaped the EXISTS's asset_id correlation and made the clause
+        # true for every asset once any alias existed (and --tag-not 0).
+        frag = f"({frag} OR t2.tag_id IN " \
+               f"(SELECT tag_id FROM tag_aliases WHERE alias_norm IN (?,?)))"
         tp += [norm_tag(name), norm]
         return frag, tp
 

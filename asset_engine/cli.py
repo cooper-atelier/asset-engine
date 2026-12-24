@@ -386,15 +386,17 @@ def _cmd_export(conn, args) -> int:
             sys.stdout.write(text)
         return 0
     rows = exporting_mod.export_rows(conn, root=args.root, limit=args.limit)
-    if args.json:
-        _out(args, rows)
-        return 0
     text = (exporting_mod.format_csv(rows) if args.format == "csv"
             else exporting_mod.format_jsonl(rows))
     if args.out:
+        # R5-4: --out writes the file FIRST (same shape as the bibtex branch);
+        # --json only changes the machine-readable summary, it must not
+        # silently skip the write.
         with open(args.out, "w", encoding="utf-8") as f:
             f.write(text)
         _out(args, {"format": args.format, "out": args.out, "rows": len(rows)})
+    elif args.json:
+        _out(args, rows)
     else:
         sys.stdout.write(text)
     return 0

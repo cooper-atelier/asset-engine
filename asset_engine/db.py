@@ -281,6 +281,16 @@ def ensure_tag(conn: sqlite3.Connection, name: str, namespace: str | None = None
     norm = norm_tag(local)
     if not norm:
         raise ValueError("empty tag name")  # N7
+    # R5-2: an alias resolves to its target tag instead of forking a new tag
+    # with the alias's own name (aligns tag add with tag remove, which
+    # already resolves aliases). Explicit --ns still wins.
+    if namespace is None:
+        a = conn.execute(
+            "SELECT tag_id FROM tag_aliases WHERE alias_norm IN (?,?)",
+            (norm, norm_tag(name)),
+        ).fetchone()
+        if a is not None:
+            return a["tag_id"]
     row = conn.execute(
         "SELECT tag_id FROM tags WHERE namespace=? AND norm=?", (ns, norm)
     ).fetchone()

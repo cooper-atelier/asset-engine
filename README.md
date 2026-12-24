@@ -35,8 +35,12 @@ placement, metadata and a reviewable deposit report).
   (TagSpaces-style allowlist); `ae import-sidecars` folds externally edited
   mirrors back (tags/rating/rights).
 - **Interop** — `ae export --format csv|jsonl|bibtex` read-only snapshots.
-- **Near-duplicates** — `ae report duplicates --near` (Pillow dHash,
-  report-only candidates, never decisions).
+- **Near-duplicates** — `ae report duplicates --near` (Pillow dHash;
+  identical hashes fold into exact groups, bounded heap, report-only
+  candidates, never decisions).
+- **Format registry** — `asset_engine/formats.py`: one line per format,
+  every ext-set derives from it; native extractors (dims, durations, SMF
+  text events, SVG dims, ipynb cells) + `formats.d/` drop-ins.
 - **Tag tree** — `ae tag alias …` / `ae tag parent …` management entries.
 
 ## Install
@@ -101,10 +105,10 @@ uv run pytest tests/ -q
 Fixture corpus: a generic book tree (source ebook, chapter md + translation,
 fig PNGs, manim render mp4, scripts, hardlink pair, version pair) —
 scan/classify/adopt/relations/search/optimize/MCP/import covered, plus
-regression suites keyed to four review rounds (P0-1…P2-20, N1–N11,
-R3-1…R3-4, R4-1…R4-3), a seeded 150-step invariant sequence (edit/
-delete/restore/rollback/import/root-relink), a mixed-ops invariant
-gauntlet (optimize verdict / import / quarantine / root churn), a
+regression suites keyed to five review rounds (P0-1…P2-20, N1–N11,
+R3-1…R3-4, R4-1…R4-3, R5-1…R5-5), format-registry guards, a write→
+read-back matrix, a seeded 150-step invariant sequence (edit/delete/
+restore/rollback/import/root-relink), a mixed-ops invariant gauntlet, a
 CLI↔MCP parity test, and query/ref fuzz.
 
 ## MCP

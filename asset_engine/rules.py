@@ -18,6 +18,8 @@ from __future__ import annotations
 import os
 import re
 
+from . import formats
+
 # ------------------------------------------------------------------ topic rules (ported verbatim)
 
 TOPIC_RULES = [
@@ -155,32 +157,22 @@ def md_tags(rel: str, kind: str, topic: str) -> list[str]:
 
 
 # ------------------------------------------------------------------ engine extension maps
+# All derived from the formats registry (appendix B) — single source of truth;
+# the old per-module literals drifted (29 exts "text but kind=other", A-1).
 
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
-ANIMATION_EXTS = {".gif"}
-VECTOR_EXTS = {".svg"}
-VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
-CODE_EXTS = {".py", ".js", ".ts", ".sh", ".rb", ".go", ".rs", ".c", ".h", ".cpp", ".hpp", ".java", ".ipynb"}
-DOC_EXTS = {".md", ".txt", ".tex", ".rst", ".html", ".htm", ".rtf"}
-EBOOK_EXTS = {".pdf", ".epub", ".djvu"}
-FONT_EXTS = {".ttf", ".otf", ".woff", ".woff2"}
-AUDIO_EXTS = {".mp3", ".wav", ".flac", ".ogg", ".mid", ".midi", ".sf2", ".m4a", ".aac"}
-DATA_EXTS = {".json", ".yaml", ".yml", ".csv", ".tsv", ".npz", ".xml", ".toml", ".log", ".ini", ".cfg"}
-ARCHIVE_EXTS = {".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar"}
+IMAGE_EXTS = formats.ext_set(lambda f: f.kind == "image")
+ANIMATION_EXTS = formats.ext_set(lambda f: f.kind == "animation")
+VECTOR_EXTS = formats.ext_set(lambda f: f.kind == "vector")
+VIDEO_EXTS = formats.ext_set(lambda f: f.kind == "video")
+CODE_EXTS = formats.ext_set(lambda f: f.kind == "code")
+DOC_EXTS = formats.ext_set(lambda f: f.kind == "doc" and not f.ebook)
+EBOOK_EXTS = formats.ext_set(lambda f: f.ebook)
+FONT_EXTS = formats.ext_set(lambda f: f.kind == "font")
+AUDIO_EXTS = formats.ext_set(lambda f: f.kind == "audio")
+DATA_EXTS = formats.ext_set(lambda f: f.kind == "data")
+ARCHIVE_EXTS = formats.ext_set(lambda f: f.kind == "archive")
 
-KIND_BY_EXT = {
-    **{e: "image" for e in IMAGE_EXTS},
-    **{e: "animation" for e in ANIMATION_EXTS},
-    **{e: "vector" for e in VECTOR_EXTS},
-    **{e: "video" for e in VIDEO_EXTS},
-    **{e: "code" for e in CODE_EXTS},
-    **{e: "doc" for e in DOC_EXTS},
-    **{e: "doc" for e in EBOOK_EXTS},
-    **{e: "font" for e in FONT_EXTS},
-    **{e: "audio" for e in AUDIO_EXTS},
-    **{e: "data" for e in DATA_EXTS},
-    **{e: "archive" for e in ARCHIVE_EXTS},
-}
+KIND_BY_EXT = {e: f.kind for e, f in formats.FORMATS.items()}
 
 ZH_DIRS = {"zh", "中文", "_zh", "_中文"}
 TRANSLATION_SUFFIX_RE = re.compile(r"(__zh|_zh|\.zh)\.md$", re.I)
@@ -242,8 +234,15 @@ def category_for(root_name: str, relpath: str, ext: str, abspath: str | None = N
         return "fonts", "font"
     if ext == ".sf2" or parts[0] == "soundfonts":
         return "soundfonts", "sf2"
-    if ext in (".mid", ".midi") or parts[0] == "music":
+    if ext in (".mid", ".midi"):
         return "music", "midi"
+    fmt = formats.get(ext)
+    # A-3: the music/ dir convention applies to audio, live-coding music and
+    # unknown extensions only — it used to swallow every ext under music/
+    # (cover.jpg -> music/midi).
+    if parts[0] == "music" and (fmt is None or fmt.kind == "audio"
+                                or fmt.category == "music"):
+        return "music", (fmt.subtype if fmt else None) or ext.lstrip(".") or "file"
 
     # 6. by extension
     if ext in EBOOK_EXTS:
@@ -263,6 +262,10 @@ def category_for(root_name: str, relpath: str, ext: str, abspath: str | None = N
             if MANIM_RE.search(head):
                 subtype = "manim-scene"
         return "code_examples", subtype
+    if fmt and fmt.kind == "code":
+        return (fmt.category or "code_examples"), fmt.subtype or ext.lstrip(".")
+    if fmt and fmt.kind == "3d":
+        return "3d", fmt.subtype or ext.lstrip(".")
     if ext in IMAGE_EXTS:
         return "images", "figure"
     if ext in ANIMATION_EXTS:
@@ -275,6 +278,8 @@ def category_for(root_name: str, relpath: str, ext: str, abspath: str | None = N
         return "data", ext.lstrip(".")
     if ext in ARCHIVE_EXTS:
         return "archives", ext.lstrip(".")
+    if fmt and fmt.subtype:  # registry fallback: never the bare ext (B.4 guard)
+        return (fmt.category or "other"), fmt.subtype
     return "other", ext.lstrip(".") or "file"
 
 

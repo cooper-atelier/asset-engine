@@ -1,31 +1,37 @@
 """Near-duplicate candidates via dHash (COMPARISON 3.1) — report-only.
 
 Pillow-only dHash (8x8 grayscale gradient, 64 bits) for raster image
-assets, cached in ``assets.meta.dhash``. Candidate pairing buckets by the
-eight 8-bit blocks of the hash: Hamming distance ≤ 7 forces at least one
-block to match exactly (pigeonhole), so only same-bucket pairs need the
-Hamming check. Oversized buckets (flat-colour images share degenerate
-blocks) are skipped with a count.
+assets, cached in ``assets.meta.dhash``.
+
+R5-5 shape: assets with an IDENTICAL hash fold into one ``exact_group``
+(first run: 621 solid-colour PNGs shared dHash 0 — C(621,2) per bucket was
+the 1 GB blow-up); candidate enumeration runs over unique-hash
+representatives only, counts every within-threshold pair as it goes
+(``total_pairs``), and keeps the closest ``limit`` in a bounded max-heap
+instead of a multi-million-entry set.
 
 Output is candidates, never decisions — no auto-tag, no auto-delete. The
-agent reviews pairs and uses the normal surfaces (``ae relate ...
+agent reviews groups/pairs and uses the normal surfaces (``ae relate ...
 duplicate-of``, ``ae tag add``) to act on them.
 """
 
 from __future__ import annotations
 
+import heapq
 import json
 import sqlite3
-from itertools import combinations
 
-from PIL import Image
+from . import formats
 
-IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff")
-BUCKET_CAP = 1000  # pairs within a bigger bucket are skipped (degenerate)
+IMAGE_EXTS = tuple(sorted(formats.ext_set(lambda f: f.dhash)))
+BUCKET_CAP = 1000   # reps within a bigger bucket are skipped (degenerate)
+MEMBERS_SHOWN = 10  # per exact group
 
 
 def dhash(path: str, hash_size: int = 8) -> int:
     """64-bit difference hash: grayscale (w+1)×w resize, left>right per cell."""
+    from PIL import Image
+
     with Image.open(path) as im:
         im = im.convert("L").resize((hash_size + 1, hash_size))
         px = im.tobytes()  # flat row-major grayscale bytes (getdata is deprecated)
@@ -53,7 +59,7 @@ def near_duplicates(conn: sqlite3.Connection, threshold: int = 5,
         IMAGE_EXTS,
     ).fetchall()
     hashed = cached = unreadable = 0
-    entries: list[tuple[int, int, str]] = []
+    groups: dict[int, list[dict]] = {}  # exact dHash -> members
     dirty = 0
     for r in rows:
         try:
@@ -81,37 +87,71 @@ def near_duplicates(conn: sqlite3.Connection, threshold: int = 5,
                 conn.commit()
         else:
             cached += 1
-        entries.append((r["asset_id"], int(dh), r["path"]))
+        groups.setdefault(int(dh), []).append(
+            {"asset_id": r["asset_id"], "path": r["path"]})
     if dirty:
         conn.commit()
 
-    # bucket by eight 8-bit blocks; candidate pairs share ≥1 bucket
-    by_id = {aid: (dh, path) for aid, dh, path in entries}
-    candidates: set[tuple[int, int]] = set()
+    # exact-duplicate groups (identical dHash) — reported, never expanded
+    exact_groups = [
+        {"dhash": f"{h:016x}", "count": len(members),
+         "members": members[:MEMBERS_SHOWN], "members_total": len(members)}
+        for h, members in groups.items() if len(members) > 1
+    ]
+    exact_groups.sort(key=lambda g: (-g["count"], g["dhash"]))
+
+    # near-duplicate pairs over unique-hash representatives
+    reps = list(groups.keys())
+    heap: list = []  # bounded max-heap: (-distance, a, b, path_a, path_b)
+    total_pairs = 0
+    candidate_pairs = 0
     oversized = 0
     for i in range(8):
         buckets: dict[int, list[int]] = {}
-        for aid, dh, _ in entries:
-            buckets.setdefault((dh >> (8 * i)) & 0xFF, []).append(aid)
+        for h in reps:
+            buckets.setdefault((h >> (8 * i)) & 0xFF, []).append(h)
         for members in buckets.values():
             if len(members) < 2:
                 continue
             if len(members) > BUCKET_CAP:
                 oversized += 1
                 continue
-            for a, b in combinations(sorted(members), 2):
-                candidates.add((a, b) if a < b else (b, a))
-
-    pairs = []
-    for a, b in candidates:
-        d = _hamming(by_id[a][0], by_id[b][0])
-        if d <= threshold:
-            pairs.append({"a": a, "b": b, "distance": d,
-                          "path_a": by_id[a][1], "path_b": by_id[b][1]})
-    pairs.sort(key=lambda p: (p["distance"], p["a"], p["b"]))
+            for bi in range(len(members)):
+                for bj in range(bi + 1, len(members)):
+                    h1, h2 = members[bi], members[bj]
+                    # dedupe across buckets: a pair shares several blocks at
+                    # d<=7; count/enumerate it only in its FIRST matching
+                    # bucket (no seen-set — the old per-asset set held ~6M
+                    # tuples and was the 1 GB blow-up)
+                    if any(((h1 >> (8 * j)) & 0xFF) == ((h2 >> (8 * j)) & 0xFF)
+                           for j in range(i)):
+                        continue
+                    candidate_pairs += 1
+                    d = _hamming(h1, h2)
+                    if d <= threshold:
+                        total_pairs += 1
+                        a, b = (groups[h1][0]["asset_id"], groups[h2][0]["asset_id"])
+                        if a > b:
+                            a, b = b, a
+                        # bounded MAX-heap on distance: key (-d, …) makes
+                        # heap[0] the FARTHEST kept pair; replace when the
+                        # new pair is closer (-d larger) than heap[0].
+                        entry = (-d, a, b, groups[h1][0]["path"], groups[h2][0]["path"])
+                        if len(heap) < limit:
+                            heapq.heappush(heap, entry)
+                        elif entry > heap[0]:
+                            heapq.heapreplace(heap, entry)
+    pairs = [
+        {"a": b_, "b": c_, "distance": -d_, "path_a": pa, "path_b": pb}
+        for d_, b_, c_, pa, pb in sorted(heap, key=lambda e: (-e[0], e[1], e[2]))
+    ]
     return {
-        "images": len(entries), "hashed": hashed, "cached": cached,
+        "images": len(rows), "hashed": hashed, "cached": cached,
         "unreadable": unreadable, "threshold": threshold,
-        "candidate_pairs": len(candidates), "oversized_buckets": oversized,
-        "pairs": pairs[:limit], "truncated": len(pairs) > limit,
+        "exact_groups": exact_groups,
+        "exact_group_assets": sum(g["count"] for g in exact_groups),
+        "candidate_pairs": candidate_pairs,
+        "total_pairs": total_pairs,
+        "oversized_buckets": oversized,
+        "pairs": pairs, "truncated": total_pairs > len(pairs),
     }

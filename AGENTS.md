@@ -20,11 +20,13 @@ ln -s <repo>/skill/asset-engine ~/.agents/skills/asset-engine
 ## Layout
 
 ```text
-asset_engine/        # the library (db, scan, extract, classify+rules, adopt,
-                     # relations, search, importer, optimize, sidecars,
+asset_engine/        # the library (db, scan, extract, formats, classify+rules,
+                     # adopt, relations, search, importer, optimize, sidecars,
                      # exporting, near, cli, mcp)
-tests/               # fixture corpus + four review-round regression suites
-                     # + feature tests + invariant sequence + fuzz
+asset_engine/formats.d/  # L2 drop-in formats (or $AE_FORMATS_D)
+tests/               # fixture corpus + review-round regression suites +
+                     # feature tests + write/read-back matrix + invariant
+                     # sequence + fuzz
 skill/               # operator contract (see above)
 data/assets.db       # the engine DB (gitignored)
 ```
@@ -126,14 +128,15 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 | `db.py` | connect/migrate (v2), tag helpers (`ensure_tag`/`add_tag`/`remove_tag`/`tags_of`/alias+parent tree), `set_rating`, `gc_assets`, `asdataclass` |
 | `model.py` | dataclasses + `norm_tag` (NFC)/`split_tag`/`tag_display` + `SOURCE_RANK` |
 | `scan.py` | walk + scan_state + sha256 + hardlink merge + supersede + missing pass + `.aeignore` |
-| `extract.py` | Pillow dims, MP4/M4A box walk, MP3 frame walk, WAV RIFF, text bodies → `texts.body`, `write_body` (SLM backfill) |
-| `classify.py` + `rules.py` | facet NULL-fill; starter TOPIC_RULES/subtype/tag rules kit |
+| `formats.py` | the format registry (REVIEW appendix B): one `Format` per ext; every ext-set in the engine derives from it; `EXTRACTORS` + `MIME_OVERRIDES` + `load_dropins` (`formats.d/` / `$AE_FORMATS_D`, broken modules isolated) |
+| `extract.py` | table-driven off `formats.FORMATS`: Pillow dims, mp4 boxes, MP3 frames, WAV RIFF, FLAC STREAMINFO, OGG pages, SMF (duration + text events), SVG dims, ipynb cells, text bodies → `texts.body`, `write_body` (SLM backfill) |
+| `classify.py` + `rules.py` | facet NULL-fill; starter TOPIC_RULES/subtype/tag rules kit; ext-sets + `KIND_BY_EXT` derived from the registry |
 | `adopt.py` | manifest + list-scan adoption; works/collections CRUD (`works_add`) |
 | `relations.py` | generated-by / translation-of / version-of / part-of / ocr-hint + `RELATION_TYPES` |
 | `search.py` | search + `resolve_ref` + `reindex_fts`/`refresh_fts` + `asset_bundle` + stats |
 | `importer.py` | `ae import` — dedupe, place, ingest, metadata, deposit report |
 | `exporting.py` | `ae export` — CSV/JSONL/BibTeX read-only snapshots |
-| `near.py` | dHash near-duplicate candidates (report-only, meta-cached) |
+| `near.py` | dHash near-duplicates (report-only, meta-cached; identical hashes fold into `exact_groups`, bounded heap keeps the closest `limit`, `total_pairs` counted pre-truncation) |
 | `optimize.py` | report/apply + quarantine |
 | `sidecars.py` | `.ae/` export + `import_sidecars` read-back |
 | `cli.py` / `mcp.py` | surfaces (parity guarded by `test_cli_mcp_parity`) |
@@ -141,16 +144,18 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 ## Tests
 
 ```sh
-uv run pytest tests/ -q        # ~90 tests, seconds
+uv run pytest tests/ -q        # 100 tests, seconds
 ```
 
 Fixture corpus (`tests/conftest.py`): a generic book tree (source ebook,
 chapter md + translation, fig PNGs, manim render mp4, scripts, hardlink
-pair, version pair). Suites: per-module basics, four review-round
-regressions keyed to IDs (P0-1…P2-20, N1–N11, R3-1…R3-4, R4-1…R4-3), a
-seeded 150-step invariant sequence, a mixed-ops gauntlet (optimize verdict /
-import / quarantine / root churn), CLI↔MCP parity, query/ref fuzz, feature
-tests.
+pair, version pair). Suites: per-module basics, review-round regressions
+keyed to IDs (P0-1…P2-20, N1–N11, R3-1…R3-4, R4-1…R4-3, R5-1…R5-5), format
+registry tests (A-1…A-8 coverage + B.4 guards + drop-in loader), a
+write→read-back matrix (every mutating command read back through
+search/get/export), a seeded 150-step invariant sequence, a mixed-ops
+gauntlet (optimize verdict / import / quarantine / root churn), CLI↔MCP
+parity, query/ref fuzz, feature tests.
 
 ## MCP server (`ae mcp`)
 

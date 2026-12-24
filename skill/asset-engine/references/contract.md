@@ -39,7 +39,9 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
 downgraded by a weaker one; `tag add` / `relate` (manual) always win; rule
 re-runs are idempotent. Tag normalization: NFC, lowercase, spaces→
 underscores. `tag_parents` are declarative hints (no query-time inheritance
-yet).
+yet). Aliases resolve on lookup in both directions: `tag add <alias>`
+interns the **target** (no tag fork; `tag remove` already did), and
+`--tag <alias>` / `--tag-not <alias>` match the target's assets (R5-1/R5-2).
 
 ## Optimize workflow
 
@@ -98,6 +100,44 @@ roles: `source` (ebook) · `original_md` · `translation` · `figure` ·
 Relation types: `generated-by` · `version-of` (src newer → dst older) ·
 `translation-of` (zh → original) · `part-of` (part → work representative) ·
 `duplicate-of` (manual only) · `variant-of` · `source-of`.
+
+## Near-duplicates (`report duplicates --near`)
+
+Pillow dHash (8×8 gradient, 64-bit) cached in `assets.meta.dhash`. R5-5
+shape: assets with an **identical** hash fold into `exact_groups`
+(`{dhash, count, members[≤10], members_total}`) — never expanded into
+C(n,2) pairs; near pairs are enumerated over unique-hash representatives
+with cross-bucket dedupe, counted as they go (`total_pairs`, pre-
+truncation), and the closest `limit` are kept in a bounded heap. Output:
+`{images, hashed, cached, unreadable, threshold, exact_groups,
+exact_group_assets, candidate_pairs, total_pairs, oversized_buckets,
+pairs, truncated}`. Candidates, never decisions.
+
+## Formats registry (`asset_engine/formats.py`)
+
+One `Format(kind, subtype, category, text, markup, dhash, ebook,
+extractor, mime)` per extension; **every** ext-set in the engine derives
+from it (`rules.*_EXTS`, `KIND_BY_EXT`, `extract.TEXT_EXTS/MARKUP_EXTS`,
+`near.IMAGE_EXTS`) — single source, no drift. Extractors are pure
+`(abspath) -> {width, height, duration_ms, mime, format, text_body}`;
+DB writes only ever happen in `extract_asset`. Native extractors: Pillow
+dims, mp4 boxes, mp3 frames, wav RIFF, flac STREAMINFO, ogg pages, SMF
+(midi duration + FF 01/03/05 text events), svg root dims/viewBox, ipynb
+cells. `MIME_OVERRIDES` fixes mimetypes' wrong guesses (.ts etc.).
+
+**Adding a format (checklist):**
+
+1. `formats.py`: one `register([...], Format(...))` line (subtype declared
+   — never the bare ext; code formats need `text=True`).
+2. Body/dims/duration? Pick an existing extractor or add a pure function
+   and `register_extractor(name, fn)`.
+3. Run the B.4 guards (`pytest tests/test_formats.py::test_registry_guards`
+   covers well-formedness, derived-set equality, no bare-ext subtype) and
+   the text-row guard (`test_text_exts_get_texts`).
+4. Third-party/heavy formats stay L0: external tool → `ae annotate
+   --text-file` / `ae import` / `ae relate`. L2 drop-ins: `formats.d/*.py`
+   (package dir or `$AE_FORMATS_D`) calling `register`/`register_extractor`;
+   broken modules are skipped at load.
 
 ## Agent workflow (fetch / deposit)
 

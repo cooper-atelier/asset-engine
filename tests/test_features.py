@@ -120,8 +120,11 @@ def test_mcp_tag_tree_actions(env):
 
 # ------------------------------------------------------- ② dHash near report
 
-def _grad_image(path, tweak: bool = False, seed: int | None = None):
-    if seed is not None:
+def _grad_image(path, tweak: bool = False, seed: int | None = None,
+                pixels: list | None = None):
+    if pixels is not None:
+        data = pixels
+    elif seed is not None:
         rnd = random.Random(seed)
         data = [rnd.randrange(256) for _ in range(64 * 64)]
     else:
@@ -133,32 +136,62 @@ def _grad_image(path, tweak: bool = False, seed: int | None = None):
     im.convert("RGB").save(path)
 
 
-def test_near_duplicates(env):
+def test_near_duplicates(env, capsys):
     conn, dbpath = env.conn, _db(env)
     book = env.book
-    _grad_image(book / "near_a.png")
-    _grad_image(book / "near_b.png", tweak=True)
-    _grad_image(book / "near_c.png", seed=7)
+    # deterministic recipe (RNG created ONCE — a per-element Random(n)
+    # comprehension yields a constant image):
+    #   a    random base image
+    #   a2   base + constant offset -> same dHash (order-preserving), different
+    #        bytes -> different sha256 -> distinct assets in one exact group
+    #        (a byte-identical copy would merge into ONE asset at scan time)
+    #   b    base with the top-left 8x8 block flipped -> measured dHash 4
+    #   c    independent noise -> distance ~24 from everything
+    rnd1 = random.Random(1)
+    base = [rnd1.randrange(201) for _ in range(64 * 64)]  # <=200: +8 never wraps
+    _grad_image(book / "near_a.png", pixels=base)
+    _grad_image(book / "near_a2.png", pixels=[v + 8 for v in base])
+    r = random.Random(6)
+    b = list(base)
+    for y in range(8):
+        for x in range(8):
+            b[y * 64 + x] = r.randrange(256)
+    _grad_image(book / "near_b.png", pixels=b)
+    rnd7 = random.Random(7)
+    _grad_image(book / "near_c.png",
+                pixels=[rnd7.randrange(256) for _ in range(64 * 64)])
     scan_mod.scan(conn, roots=["corpus"])
     aid_a = env.asset_at("book/near_a.png")
+    aid_a2 = env.asset_at("book/near_a2.png")
     aid_b = env.asset_at("book/near_b.png")
     aid_c = env.asset_at("book/near_c.png")
+    assert aid_a != aid_a2  # different bytes -> distinct assets
 
     res = near_mod.near_duplicates(conn, threshold=5, limit=200)
-    assert res["hashed"] >= 3
+    assert res["hashed"] >= 4
+    # R5-5: identical hashes fold into exact groups (never C(n,2) pairs)
+    grp = next((g for g in res["exact_groups"]
+                if {m["asset_id"] for m in g["members"]} >= {aid_a, aid_a2}), None)
+    assert grp is not None and grp["count"] >= 2
+    # near pair across hashes: a is its group's representative (scan order),
+    # so (a, b) is the reported pair
     pair_ids = {(min(p["a"], p["b"]), max(p["a"], p["b"])) for p in res["pairs"]}
     assert (min(aid_a, aid_b), max(aid_a, aid_b)) in pair_ids
-    # C is noise: no near pair with A or B
+    assert res["total_pairs"] >= len(res["pairs"])
+    # C is noise; a2 never appears in a pair (it lives in the exact group)
     for p in res["pairs"]:
         assert aid_c not in (p["a"], p["b"])
+        assert aid_a2 not in (p["a"], p["b"])
 
     # second call: hashes cached in meta, nothing re-hashed
     res2 = near_mod.near_duplicates(conn, threshold=5, limit=200)
-    assert res2["hashed"] == 0 and res2["cached"] >= 3
+    assert res2["hashed"] == 0 and res2["cached"] >= 4
 
-    # CLI surface
+    # CLI surface: same shape through --json
     assert cli_mod.main(["report", "duplicates", "--near", "--threshold", "5",
                          "--json", "--db", dbpath]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["total_pairs"] >= 1 and out["exact_group_assets"] >= 2
 
 
 # -------------------------------------------- ③ export + import-sidecars
