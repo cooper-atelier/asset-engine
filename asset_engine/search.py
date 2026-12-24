@@ -28,13 +28,14 @@ import re
 import sqlite3
 from collections import defaultdict
 
+from . import db as dbmod
 from . import extract as extract_mod
 from .model import norm_tag, split_tag
 
 
 # ------------------------------------------------------------------ FTS text helpers
 
-def _like_escape(t: str) -> str:
+def like_escape(t: str) -> str:
     return t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
@@ -66,15 +67,7 @@ def _fts_text(body: str, ext: str | None) -> str:
 
 
 def _fts_fields(conn: sqlite3.Connection, asset_id: int):
-    loc = conn.execute(
-        "SELECT path FROM locations WHERE asset_id=? AND is_primary=1", (asset_id,)
-    ).fetchone()
-    if loc is None:
-        loc = conn.execute(
-            "SELECT path FROM locations WHERE asset_id=? ORDER BY location_id LIMIT 1",
-            (asset_id,),
-        ).fetchone()
-    path = loc["path"] if loc else ""
+    path = dbmod.primary_path(conn, asset_id)  # C.2: single source
     tags_text = " ".join(
         r["name"]
         for r in conn.execute(
@@ -363,7 +356,7 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
                 " OR EXISTS (SELECT 1 FROM texts t3 WHERE t3.asset_id=a.asset_id "
                 "AND t3.body LIKE ? ESCAPE '\\'))"
             )
-            esc = _like_escape(t)
+            esc = like_escape(t)
             q_params += [f"%{esc}%", f"%{esc}%"]
         if like_parts:
             q_conds.append("(" + " OR ".join(like_parts) + ")")
@@ -443,20 +436,8 @@ def _rel_endpoint(conn: sqlite3.Connection, asset_id: int) -> dict:
     return {
         "asset_id": asset_id,
         "sha256": r["sha256"] if r else None,
-        "path": _rel_endpoint_path(conn, asset_id),
+        "path": dbmod.primary_path(conn, asset_id),
     }
-
-
-def _rel_endpoint_path(conn: sqlite3.Connection, asset_id: int) -> str:
-    r = conn.execute(
-        "SELECT path FROM locations WHERE asset_id=? AND is_primary=1", (asset_id,)
-    ).fetchone()
-    if r is None:
-        r = conn.execute(
-            "SELECT path FROM locations WHERE asset_id=? ORDER BY location_id LIMIT 1",
-            (asset_id,),
-        ).fetchone()
-    return r["path"] if r else ""
 
 
 def asset_bundle(conn: sqlite3.Connection, ref) -> dict | None:

@@ -16,8 +16,6 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from dataclasses import fields
-from typing import Any
 
 from .model import SOURCE_RANK, norm_tag, split_tag, tag_display
 
@@ -247,19 +245,16 @@ def init_db(path: str | os.PathLike) -> sqlite3.Connection:
     return conn
 
 
-def asdataclass(cls: type, row: sqlite3.Row | None) -> Any:
-    """sqlite3.Row -> dataclass instance, matching declared field names."""
-    if row is None:
-        return None
-    keys = set(row.keys())
-    kwargs = {f.name: row[f.name] for f in fields(cls) if f.name in keys}
-    return cls(**kwargs)
-
-
-def row_dict(row: sqlite3.Row | None) -> dict | None:
-    if row is None:
-        return None
-    return {k: row[k] for k in row.keys()}
+def primary_path(conn: sqlite3.Connection, asset_id: int) -> str:
+    """The asset's primary location path (C.2 single source): the location
+    with ``is_primary=1``, else the lowest ``location_id``; ``''`` when the
+    asset has no locations. Equivalent to the old scattered
+    ``ORDER BY is_primary DESC, location_id LIMIT 1`` copies."""
+    r = conn.execute(
+        """SELECT path FROM locations WHERE asset_id=?
+            ORDER BY is_primary DESC, location_id LIMIT 1""", (asset_id,),
+    ).fetchone()
+    return r["path"] if r else ""
 
 
 # ------------------------------------------------------------------ time + tags helpers

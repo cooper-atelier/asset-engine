@@ -217,7 +217,7 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
                 "SELECT COUNT(*) FROM locations WHERE asset_id=?", (aid,)
             ).fetchone()[0]
             if nloc > 0:
-                existing = search_mod._rel_endpoint_path(conn, aid)
+                existing = dbmod.primary_path(conn, aid)
                 status, dest = "already_present", None
                 if link == "move":
                     # N10: relocate intent — move the source file in and give

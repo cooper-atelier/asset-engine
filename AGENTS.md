@@ -52,23 +52,17 @@ data/assets.db       # the engine DB (gitignored)
   `collections`/`collection_assets` · `optimize_runs`/`optimize_proposals`
   (case-keyed staging).
 - FTS is maintained manually (no triggers): `scan` refreshes every file;
-  tag/metadata writes (`tag add/remove`, `infer-relations`, `optimize
-  apply`, `adopt-manifest`, `import`, `annotate --text-file`,
-  `import-sidecars`) call `search.refresh_fts` on the touched assets.
-  `ae db reindex-fts` rebuilds the whole index from `texts.body`.
-- FTS tokenizer: `unicode61 remove_diacritics 2` (CJK runs tokenize whole;
-  exact + prefix match work; this sqlite build registers unicode61, not
-  unicode64 — same tokenizer family). Code-file bodies are indexed with
-  camelCase/snake_case identifier splits (`getTimeline` → `get timeline`).
+  every tag/metadata write site calls `search.upsert_fts_row`/`refresh_fts`
+  on the touched assets. Code-file bodies are indexed with camelCase/
+  snake_case identifier splits (`getTimeline` → `get timeline`). Search
+  semantics + tokenizer: contract.md §Query surface; rebuild via
+  `ae db reindex-fts` (from `texts.body`).
 - `db.gc_assets()` (shared by CLI `db gc` and the MCP `db` tool): collects
-  `status='missing' ∧ lifecycle='superseded'` assets older than `--days`;
-  cutoff in `now_iso()` format with `<=` (same-second eligible; strict `<`
-  dropped same-second assets); live-location guard (`NOT EXISTS` a non-gone
-  location — flags alone are not trusted); negative days errors; dry-run and
-  real runs share one output shape with per-table pre-check counts. FK
-  cascades cover locations/asset_tags/work_parts/relations/rights/
-  provenance/texts/collection_assets/optimize_proposals; scan_state and FTS
-  are deleted explicitly.
+  `status='missing' ∧ lifecycle='superseded'` assets older than `--days`.
+  Invariants: a live (non-gone) location blocks collection; the `<=`
+  cutoff is `now_iso()`-format UTC (same-second eligible); a
+  `version-supersede` verdict (`ok ∧ superseded`) is never collected.
+  Selection detail + output shape + FK cascade list: contract.md §`db gc`.
 
 ## Scan contract (read-only)
 
@@ -125,8 +119,8 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 
 | module | role |
 |---|---|
-| `db.py` | connect/migrate (v2), tag helpers (`ensure_tag`/`add_tag`/`remove_tag`/`tags_of`/alias+parent tree), `set_rating`, `gc_assets`, `asdataclass` |
-| `model.py` | dataclasses + `norm_tag` (NFC)/`split_tag`/`tag_display` + `SOURCE_RANK` |
+| `db.py` | connect/migrate (v2), tag helpers (`ensure_tag`/`add_tag`/`remove_tag`/`tags_of`/alias+parent tree), `set_rating`, `gc_assets`, `primary_path` |
+| `model.py` | `norm_tag` (NFC)/`split_tag`/`tag_display` + `SOURCE_RANK` |
 | `scan.py` | walk + scan_state + sha256 + hardlink merge + supersede + missing pass + `.aeignore` |
 | `formats.py` | the format registry (REVIEW appendix B): one `Format` per ext; every ext-set in the engine derives from it; `EXTRACTORS` + `MIME_OVERRIDES` + `load_dropins` (`formats.d/` / `$AE_FORMATS_D`, broken modules isolated) |
 | `extract.py` | table-driven off `formats.FORMATS`: Pillow dims, mp4 boxes, MP3 frames, WAV RIFF, FLAC STREAMINFO, OGG pages, SMF (duration + text events), SVG dims, ipynb cells, text bodies → `texts.body`, `write_body` (SLM backfill) |
@@ -144,7 +138,7 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 ## Tests
 
 ```sh
-uv run pytest tests/ -q        # 100 tests, seconds
+uv run pytest tests/ -q        # 101 tests, seconds
 ```
 
 Fixture corpus (`tests/conftest.py`): a generic book tree (source ebook,
@@ -155,16 +149,16 @@ registry tests (A-1…A-8 coverage + B.4 guards + drop-in loader), a
 write→read-back matrix (every mutating command read back through
 search/get/export), a seeded 150-step invariant sequence, a mixed-ops
 gauntlet (optimize verdict / import / quarantine / root churn), CLI↔MCP
-parity, query/ref fuzz, feature tests.
+parity, query/ref fuzz, feature tests, and the AST dead-name guard
+(`test_dead_names.py`, REVIEW C.1).
 
 ## MCP server (`ae mcp`)
 
-Newline-delimited JSON-RPC 2.0 over stdio, protocolVersion `2024-11-05`, no
-SDK. `tools/call` → `{content:[{type:"text", text:<json>}]}`; tool errors →
-`isError:true`; **unknown argument keys → `isError`** (no silent drops —
-R4-3); unknown method → `-32601`; bad JSON line → `-32700`. 14 tools (list
-in `skill/asset-engine/references/contract.md`); CLI↔MCP parity is guarded
-by `tests/test_regressions.py::test_cli_mcp_parity`.
+Newline-delimited JSON-RPC 2.0 over stdio, no SDK; 14 tools. Wire semantics
+(error codes, unknown-argument rejection, tool list, client registration):
+contract.md §MCP server. CLI↔MCP parity is guarded by
+`tests/test_regressions.py::test_cli_mcp_parity`; the dead-name guard in
+`tests/test_dead_names.py` keeps both surfaces honest (C.1).
 
 ## Design provenance
 

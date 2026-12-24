@@ -26,24 +26,10 @@ import shutil
 import sqlite3
 
 from . import db as dbmod
+from . import formats
 from .db import now_iso
 
-RENDER_EXTS = (".mp4", ".mov", ".gif", ".webm")
-
-# Rules whose physical demotion is quarantine-able (P1-10).
-QUARANTINABLE = {"render-generated", "render-orphan", "ocr-noise"}
-
-
-def _primary_loc(conn, asset_id: int):
-    r = conn.execute(
-        "SELECT path FROM locations WHERE asset_id=? AND is_primary=1", (asset_id,)
-    ).fetchone()
-    if r is None:
-        r = conn.execute(
-            "SELECT path FROM locations WHERE asset_id=? ORDER BY location_id LIMIT 1",
-            (asset_id,),
-        ).fetchone()
-    return r["path"] if r else None
+RENDER_EXTS = formats.RENDER_EXTS  # C.2: single source (formats registry)
 
 
 def _insert_proposal(conn, run_id, asset_id, rule, action, payload) -> None:
@@ -73,7 +59,7 @@ def _rule_render_generated(conn, run_id):
         _insert_proposal(conn, run_id, r["asset_id"], "render-generated", "lifecycle",
                          {"lifecycle": "generated"})
         _insert_proposal(conn, run_id, r["asset_id"], "render-generated", "quarantine",
-                         {"location_path": _primary_loc(conn, r["asset_id"])})
+                         {"location_path": dbmod.primary_path(conn, r["asset_id"])})
     return cands, {}
 
 
@@ -95,7 +81,7 @@ def _rule_render_orphan(conn, run_id):
         _insert_proposal(conn, run_id, r["asset_id"], "render-orphan", "lifecycle",
                          {"lifecycle": "generated", "note": "review"})
         _insert_proposal(conn, run_id, r["asset_id"], "render-orphan", "quarantine",
-                         {"location_path": _primary_loc(conn, r["asset_id"])})
+                         {"location_path": dbmod.primary_path(conn, r["asset_id"])})
     return cands, {}
 
 
@@ -132,7 +118,7 @@ def _rule_ocr_noise(conn, run_id):
         _insert_proposal(conn, run_id, r["asset_id"], "ocr-noise", "tag",
                          {"tag": "value:ocr-noise-candidate"})
         _insert_proposal(conn, run_id, r["asset_id"], "ocr-noise", "quarantine",
-                        {"location_path": _primary_loc(conn, r["asset_id"])})
+                        {"location_path": dbmod.primary_path(conn, r["asset_id"])})
     return cands, {}
 
 

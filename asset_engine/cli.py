@@ -289,7 +289,7 @@ def _cmd_tags(conn, args) -> int:
         conds.append("t.namespace=?")
         params.append(args.namespace)
     if args.query:
-        q = search_mod._like_escape(args.query)  # N11: escape %/_/\
+        q = search_mod.like_escape(args.query)  # N11: escape %/_/\
         conds.append("(t.name LIKE ? ESCAPE '\\' OR t.norm LIKE ? ESCAPE '\\')")
         params += [f"%{q}%", f"%{q}%"]
     if conds:
@@ -668,7 +668,7 @@ def _cmd_path(conn, args) -> int:
     aid = search_mod.resolve_ref(conn, args.ref)
     if aid is None:
         raise SystemExit(f"unresolved ref: {args.ref}")
-    path = search_mod._rel_endpoint_path(conn, aid)
+    path = dbmod.primary_path(conn, aid)  # C.2: single source
     if getattr(args, "json", False):
         print(json.dumps({"asset_id": aid, "path": path}, ensure_ascii=False))
     else:

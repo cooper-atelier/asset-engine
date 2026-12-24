@@ -16,10 +16,11 @@ import re
 import sqlite3
 
 from . import db as dbmod
+from . import formats
 from . import rules
 from .model import SOURCE_RANK
 
-RENDER_EXTS = (".mp4", ".mov", ".gif", ".webm")
+RENDER_EXTS = formats.RENDER_EXTS  # C.2: single source (formats registry)
 MEDIA_MARKERS = ("media/videos/", "partial_movie_files/")
 
 # N5: the relation vocabulary. Rules and consumers only know these; a typo'd
@@ -96,12 +97,9 @@ def _rule_generated_by(conn):
         f"SELECT asset_id, ext FROM assets WHERE ext IN ({qmarks})", RENDER_EXTS
     ):
         asset_id = r["asset_id"]
-        loc = conn.execute(
-            "SELECT path FROM locations WHERE asset_id=? AND is_primary=1", (asset_id,)
-        ).fetchone()
-        if not loc:
+        path = dbmod.primary_path(conn, asset_id)  # C.2: single source
+        if not path:
             continue
-        path = loc["path"]
         render_path = any(m in path for m in MEDIA_MARKERS)
         # Stem candidates: filename first, then parent dir — manim
         # partial_movie_files/<Scene>/<hash>.mp4 carry the scene in the

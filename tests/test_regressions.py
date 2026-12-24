@@ -365,7 +365,7 @@ def test_path_command(env):
     dbpath = _db(env)
     assert cli_mod.main(["path", "book/ch01.md", "--json", "--db", dbpath]) == 0
     aid = env.asset_at("book/ch01.md")
-    p = search_mod._rel_endpoint_path(env.conn, aid)
+    p = dbmod.primary_path(env.conn, aid)
     assert p.endswith("book/ch01.md")
 
 # ------------------------------------------------------------------ N1 --to escape

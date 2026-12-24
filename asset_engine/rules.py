@@ -1,13 +1,15 @@
-"""Default classification rules: topics, styles, licenses, doc kinds,
-book-dir conventions.
+"""Default classification rules: topics, doc kinds, book-dir conventions.
 
-The rule sets (``TOPIC_RULES``, ``TOPIC_STYLES``, license normalization,
-doc-kind + md-tag heuristics, subtype rules) are a **starter kit ported from
-the author's curation pipeline** — keyword lists tuned to a large
-Chinese/English math-art corpus. Edit them to fit your corpus; nothing here
-is path- or root-name-specific except the generic book-dir conventions
-(``fig/``, ``media/videos/``, ``partial_movie_files/``, ``zh/``) used for
-category/role inference.
+The rule sets (``TOPIC_RULES``, doc-kind heuristics, subtype rules,
+book-dir regexes) are a **starter kit ported from the author's curation
+pipeline** — keyword lists tuned to a large Chinese/English math-art corpus.
+Edit them to fit your corpus; nothing here is path- or root-name-specific
+except the generic book-dir conventions (``fig/``, ``media/videos/``,
+``partial_movie_files/``, ``zh/``) used for category/role inference.
+(C.1: the never-called starter residues — ``parse_rel``,
+``normalize_license``, ``md_tags``, ``tokenize``/``STOP_TOKENS``,
+``TOPIC_STYLES`` — are gone; the AST guard in ``tests/test_dead_names.py``
+keeps the file honest.)
 
 ``category_for`` decides from the path alone; the caller (classify.py)
 NULL-fills, so adopted facets always win.
@@ -37,31 +39,6 @@ TOPIC_RULES = [
 ]
 TOPIC_RULES = [(t, re.compile(p, re.I)) for t, p in TOPIC_RULES]
 
-TOPIC_STYLES = {
-    "math": ["clean-math", "editorial-print", "modern-tech"],
-    "geometry": ["clean-math", "editorial-print", "modern-tech"],
-    "analysis_dynamics": ["clean-math", "editorial-print", "modern-tech"],
-    "probability_stats": ["clean-math", "editorial-print", "modern-tech"],
-    "astronomy": ["clean-math", "editorial-print", "modern-tech", "nocturne"],
-    "physics": ["clean-math", "editorial-print", "modern-tech"],
-    "computing": ["modern-tech", "clean-math", "editorial-print"],
-    "sacred_geometry": ["gothic", "manuscript", "nocturne", "editorial-print"],
-    "theology_mysticism": ["gothic", "manuscript", "nocturne", "editorial-print"],
-    "history_culture": ["gothic", "manuscript", "editorial-print"],
-    "art_architecture": ["gothic", "manuscript", "editorial-print", "nocturne"],
-    "other": ["editorial-print"],
-}
-
-STOP_TOKENS = {
-    "fig", "figs", "figure", "figures", "image", "images", "img", "plate", "plates",
-    "final", "preview", "cover", "contents", "page", "pages", "scan", "untitled",
-    "chapter", "chapters", "book", "art", "the", "and", "for", "with", "from",
-    "markdown", "md", "zh", "en", "chinese", "中文", "翻译", "版", "图", "插图",
-    "source", "sources", "copy", "new", "old", "test", "tmp", "temp", "src",
-    "p", "pp", "no", "part", "vol", "volume", "epub", "png", "jpg", "jpeg", "gif",
-    "svg", "py", "json", "tex", "html", "re", "ocr", "comparison", "output", "out",
-}
-
 BOOK_RE = re.compile(
     r"(?ix)(fig|figure|plate|^img[_-]?\d|^image[_-]?\d|^i_\d|_epub_|^p\d+|[-_/]p\d+"
     r"|^pg\d+|^art_p|^[ef]\d{3,}|^iv\d+|^chap|_p\d+_fig|^\d{2}_p\d+|^\d{3,}"
@@ -71,11 +48,6 @@ BOOK_RE = re.compile(
 PREVIEW_RE = re.compile(
     r"(?i)(preview|contact|screenshot|pasted|untitled|placeholder|overview|final[-_]?act)"
 )
-
-
-def tokenize(text: str) -> list[str]:
-    toks = re.findall(r"[a-zA-Z][a-zA-Z0-9]{2,}|[\u4e00-\u9fff]{2,}", text.lower())
-    return [t for t in toks if t not in STOP_TOKENS and not t.isdigit()]
 
 
 def classify_topic(rel: str) -> str:
@@ -93,44 +65,7 @@ def project_slug(key: str) -> str:
     return s or "root"
 
 
-def parse_rel(rel: str):
-    """return (project_key, proj_slug, subpath_after_fig, topic) for a
-    root-relative path."""
-    parts = rel.split("/")
-    idx = None
-    for i, p in enumerate(parts[:-1]):
-        pl = p.lower()
-        if pl in ("fig", "figs", "anime", "anime2") or pl.startswith(("fig-", "fig_", "anime-", "anime_")):
-            idx = i
-            break
-    if idx is None:
-        idx = max(0, len(parts) - 2)
-    project_key = "/".join(parts[:idx]) if idx > 0 else "root"
-    subpath = "/".join(parts[idx + 1:]) if idx + 1 < len(parts) else parts[-1]
-    return project_key, project_slug(project_key), subpath, classify_topic(rel)
-
-
-# ------------------------------------------------------------------ licenses / docs (ported)
-
-def normalize_license(raw: str) -> str:
-    s = raw.strip()
-    up = s.upper()
-    if not s:
-        return "unknown"
-    if "CC0" in up:
-        return "CC0"
-    if "CC BY" in up or "CC-BY" in up:
-        m = re.search(r"CC\s*BY\s*([0-9.]+)", s, re.I)
-        ver = m.group(1) if m else ""
-        return "CC-BY" + ("-" + ver if ver else "")
-    if "PUBLIC DOMAIN" in up or "NO RESTRICTIONS" in up or up == "PD":
-        return "PD"
-    if "OFL" in up:
-        return "OFL-1.1"
-    if "MIT" in up:
-        return "MIT"
-    return s
-
+# ------------------------------------------------------------------ docs (ported)
 
 def doc_kind(rel: str) -> str:
     n = os.path.basename(rel).lower()
@@ -148,12 +83,6 @@ def doc_kind(rel: str) -> str:
     if any(k in n for k in ["解说", "说明", "notes", "描述", "therapy"]):
         return "explainers"
     return "notes"
-
-
-def md_tags(rel: str, kind: str, topic: str) -> list[str]:
-    tags = {"doc", "markdown", kind, topic}
-    tags.update(tokenize(os.path.basename(rel))[:8])
-    return sorted(tags)
 
 
 # ------------------------------------------------------------------ engine extension maps

@@ -23,8 +23,9 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
   constrains bare tags to NS. Namespaced tags (`style:gothic`) match on
   namespace+norm; a bare tag matches any namespace. `tag_aliases` resolve.
 - Free text (`--query`): per whitespace term, len≥2 → FTS5 probe
-  (`"term"*` prefix; CJK runs tokenize whole); probe hits AND-combine into
-  one `MATCH`. Probe misses or <2-char terms become LIKE conditions
+  (`"term"*` prefix; CJK runs tokenize whole; tokenizer
+  `unicode61 remove_diacritics 2` — this sqlite build registers unicode61,
+  not unicode64, same family); probe hits AND-combine into one `MATCH`. Probe misses or <2-char terms become LIKE conditions
   (`%term%`, escaped) against `locations.path` and `texts.body` — **ANDed**,
   never unioned: a term that exists nowhere filters everything out. bm25
   ranking; snippets from `texts.body` for the final page only.
@@ -65,9 +66,21 @@ interns the **target** (no tag fork; `tag remove` already did), and
 
 Collects assets that went `missing` via in-place supersede
 (`lifecycle='superseded'`, status untouched by verdicts) older than `--days`.
-Live-location guard (`NOT EXISTS` a non-gone location). Dry-run first; output
-shape `{collected, dry_run, days, rows, asset_ids?}`. A `version-supersede`
-verdict (`ok ∧ superseded`) is never collected.
+Details (single source; AGENTS.md carries only the invariants):
+
+- Live-location guard: `NOT EXISTS` a non-gone location — flags alone are
+  not trusted; a skewed flag cannot delete a live asset.
+- Cutoff compares `last_seen` in `now_iso()` format (`%Y-%m-%dT%H:%M:%SZ`,
+  UTC) with `<=` — same-second eligible; a strict `<` would drop assets
+  superseded within the same second (`--days 0` = everything eligible).
+- Negative `--days` errors (exit 2).
+- Dry-run first; identical output shape both modes:
+  `{collected, dry_run, days, rows (per-table pre-check counts),
+  asset_ids (dry-run only)}`.
+- A `version-supersede` verdict (`ok ∧ superseded`) is never collected.
+- Delete cascades: FK covers locations/asset_tags/work_parts/relations/
+  rights/provenance/texts/collection_assets/optimize_proposals;
+  `scan_state` and the contentless FTS row are deleted explicitly.
 
 ## Sidecars
 

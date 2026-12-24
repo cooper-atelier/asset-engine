@@ -32,6 +32,7 @@ class Format:
     text: bool = False             # body -> texts.body + FTS
     markup: bool = False           # strip tags before indexing
     dhash: bool = False            # report duplicates --near candidate
+    render: bool = False           # generator/render container (optimize + relations rules)
     ebook: bool = False            # root-level source-book convention
     extractor: str | None = None   # key into extract.EXTRACTORS
     mime: str | None = None        # explicit mime override (mimetypes guesses wrong for .ts etc.)
@@ -70,14 +71,16 @@ def ext_set(pred) -> frozenset[str]:
 
 _RASTER = Format(kind="image", subtype="raster", dhash=True, extractor="pillow_image")
 register([".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"], _RASTER)
-register([".gif"], Format(kind="animation", subtype="animation", dhash=True,
+register([".gif"], Format(kind="animation", subtype="animation", dhash=True, render=True,
                           extractor="pillow_image"))
 register([".svg"], Format(kind="vector", subtype="svg", text=True, markup=True,
                           extractor="svg_dims"))
 
 # video: mp4-family boxes parse; matroska/avi have no stdlib duration walk
-register([".mp4", ".mov"], Format(kind="video", subtype="video", extractor="mp4_boxes"))
-register([".webm", ".mkv", ".avi", ".m4v"], Format(kind="video", subtype="video"))
+register([".mp4", ".mov"], Format(kind="video", subtype="video", extractor="mp4_boxes",
+                                  render=True))
+register([".webm", ".mkv", ".avi", ".m4v"], Format(kind="video", subtype="video",
+                                                   render=True))
 
 # audio
 register([".mp3"], Format(kind="audio", subtype="mp3", extractor="mp3_frames"))
@@ -155,6 +158,12 @@ register([".obj"], Format(kind="3d", subtype="obj", text=True, mime="text/plain"
 register([".fbx"], Format(kind="3d", subtype="fbx"))
 register([".stl"], Format(kind="3d", subtype="stl"))
 register([".usdz"], Format(kind="3d", subtype="usdz"))
+
+# Containers the optimize/relations generator rules treat as renders
+# (C.2: single source — was a duplicated tuple in optimize.py + relations.py;
+# adding a render format now touches this file only). Sorted tuple because
+# SQL parameter binding needs a sequence (same shape as near.IMAGE_EXTS).
+RENDER_EXTS = tuple(sorted(ext_set(lambda f: f.render)))
 
 # mime overrides mimetypes guesses wrong (A-8): .ts -> video/mp2t etc.
 MIME_OVERRIDES = {".ts": "text/plain", ".tsx": "text/plain"}

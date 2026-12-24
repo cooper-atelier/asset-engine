@@ -23,17 +23,7 @@ import json
 import os
 import sqlite3
 
-
-def _primary_path(conn, asset_id: int) -> str:
-    r = conn.execute(
-        "SELECT path FROM locations WHERE asset_id=? AND is_primary=1", (asset_id,)
-    ).fetchone()
-    if r is None:
-        r = conn.execute(
-            "SELECT path FROM locations WHERE asset_id=? ORDER BY location_id LIMIT 1",
-            (asset_id,),
-        ).fetchone()
-    return r["path"] if r else ""
+from . import db as dbmod
 
 
 def _sidecar_for(conn, asset_id: int, path: str, note: str | None) -> dict:
@@ -65,14 +55,14 @@ def _sidecar_for(conn, asset_id: int, path: str, note: str | None) -> dict:
         "SELECT type, dst_id AS other_id FROM relations WHERE src_id=?", (asset_id,)
     ):
         data["relations"].append(
-            {"type": r["type"], "target_path": _primary_path(conn, r["other_id"]),
+            {"type": r["type"], "target_path": dbmod.primary_path(conn, r["other_id"]),
              "direction": "out"}
         )
     for r in conn.execute(
         "SELECT type, src_id AS other_id FROM relations WHERE dst_id=?", (asset_id,)
     ):
         data["relations"].append(
-            {"type": r["type"], "target_path": _primary_path(conn, r["other_id"]),
+            {"type": r["type"], "target_path": dbmod.primary_path(conn, r["other_id"]),
              "direction": "in"}
         )
     w = conn.execute(

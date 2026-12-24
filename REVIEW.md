@@ -1,9 +1,9 @@
 # asset-engine 评审报告
 
-- 评审日期：2026-12-24（第一轮 15:0x → 第二轮 16:5x → 第三轮 17:3x → 第四轮 18:1x → **第五轮 19:1x**）
-- 被测版本：`asset-engine 0.1.0`；34 → 58 → 69 → 75 → **89 tests**；`asset_engine/` **5,822 行** + `tests/` 1,865 行；schema v2；新增 `exporting.py`、`near.py`、`skill/`、`LICENSE`、`.github/workflows/ci.yml`
-- 结果：第一轮 20 → 二轮 +11（N1–N11）→ 三轮 +4（R3-1…R3-4，含 1 P0）→ 四轮 +3（R4-1…R4-3）→ **第五轮：R4-1…R4-3 全修 + COMPARISON roadmap ①–⑥ 全部交付**，新发现 **5 项（R5-1…R5-5，1 个 P1）**
-- 总评：**8.0 / 10**（详见文末《评分》；文末另有《附录 A：素材格式覆盖（SVG / three.js / WebGL / MIDI / Strudel）》）
+- 评审日期：2026-12-24（15:0x → 16:5x → 17:3x → 18:1x → 19:1x → **第六轮 20:56 / 21:1x**）
+- 被测版本：`asset-engine 0.1.0`；34 → 58 → 69 → 75 → 89 → **100 tests**；`asset_engine/` **6,299 行**；schema v2；新增 `formats.py`（193 行注册表）、`formats.d/`、`tests/test_formats.py`、`tests/test_matrix.py`
+- 结果：R5-1…R5-5 全修 + 附录 A/B 全部交付（注册表 + 6 个新 extractor + drop-in）；新发现 **R6-1…R6-7（2 个 P2，其余 P3）**
+- 总评：**8.5 / 10**（详见文末《评分》；附录 A 素材格式覆盖 / 附录 B 可扩充性 / **附录 C 精简空间**）
 - 测试语料：[`pdoom-video-main`](/Users/dino/Documents/Tools/pdoom-video-main)（23 MB / 157 个文件：58 `.ts`、42 `.ttf`、14 `.jpg`、11 `.py`、8 `.svg`、8 `.json`、6 `.md`、2 `.mp3` 等）
 - 测试方式：独立临时库（`/tmp/aetest/`），**未触碰**项目自带的 `data/assets.db`（423 MB，32,476 assets / 62,973 locations）
 - 复现命令均假设 `export AE_DB=/tmp/aetest/test.db`（原因见 P1-7）
@@ -562,6 +562,7 @@ uv run ae tags --query "_" --json   → 2
 
 ---
 
+
 *附：本轮测试产生的临时文件在 `/tmp/aetest/`（`test.db`、`edge.db`、`corpus/` 语料副本、`real-ro.db` 生产库只读副本），可随时删除；`pdoom-video-main` 已恢复原状（测试中删除的 `lyrics/lyrics.src.js` 已按原 sha1 / mtime / 权限还原，仅目录 mtime 变化）。*
 
 ---
@@ -881,68 +882,144 @@ uv run ae export --format csv --out /tmp/exp.csv        # 不带 --json → 才�
 
 ---
 
-# 评分
+# 第六轮复审（提交 953bd2b，20:56）
 
-## 总评：**8.0 / 10**（第五轮）
+`git show --stat`：`formats.py` 193 行 + `formats.d/` + `extract.py` +375 行（6 个新 extractor）+ `near.py` 重构 + `tests/test_formats.py` 241 行 + `tests/test_matrix.py` 138 行；**100 tests 全绿**。
 
-| 维度 | 权重 | 得分 | 依据 |
+## 1. R5-1…R5-5 + 附录 A/B 复测
+
+| 项 | 状态 | 复测证据 |
+|---|---|---|
+| R5-1 alias 搜索 OR 优先级 | ✅ | `tag alias add goth style:gothic` 后：`--tag goth`→1（f.md）、`--tag style:goth`→1、`--tag-not goth`→1（g.md）、`--tag style:gothic`→1、`--tag-not style:gothic`→1 |
+| R5-2 `tag add <alias>` | ✅ | `tag add g.md goth` → `asset_tags` 落 `style:gothic`（tag_id 1），`tags` 表无新 `goth`、`tags --json` 只有 1 条 |
+| R5-3 export 双 namespace | ✅ | CSV tags 列 `style:gothic`（不再 `style:style:gothic`），BibTeX keywords 同修 |
+| R5-4 `--out` + `--json` | ✅ | `export --format jsonl --out /tmp/… --json` → 打 `{"format","out","rows"}` 且文件写入（838 B）；无 `--out` 时 `--json` 仍出 rows 数组 |
+| R5-5 `--near` 内存 | ✅ | 真实库 13,693 图：**1.03 GB → 42.9 MB RSS**（3.81 s 不变）；输出 `exact_groups`（621 张同 hash 折成一组 `members_total:621`，`exact_group_assets:789`）、`total_pairs:4205`、`candidate_pairs`、`oversized_buckets:1`、`truncated:true` |
+| 附录 A ①–⑧ | ✅ | 见下表 |
+| 附录 B 注册表 | ✅ | `formats.py` 193 行，`rules` / `extract` / `near` 的集合全部 `formats.ext_set(...)` 派生；`MIME_OVERRIDES`；`.yml`/`.yaml` 同表 |
+| 附录 B drop-in | ✅ | `AE_FORMATS_D=/tmp/…/dropin uv run ae scan` → `xyz_fmt.py` 加载并注册 `.xyz`（`3d/3d/xyz`，width 11 height 22，正文可搜）；同目录 `broken.py`（import 时 raise）被隔离；extractor 内 raise 也被吞掉 |
+| Matrix 测试 | ✅ | `tests/test_matrix.py` 对 tag/alias/parent/rate/relate/annotate/…/gc 走「写→读回」；我另跑 40 步混合 fuzz → **0 违规** |
+
+**附录 A 逐项（实测）**
+
+| 素材 | 现在 |
+|---|---|
+| `.glsl/.vert/.frag/.wgsl` | `code / code_examples / shader`，正文进 FTS：`fbm`→plasma.frag、`textureSample`→lens.wgsl、`"precision highp float"`→3 个文件 |
+| `.gltf` / `.glb` / `.obj` | `3d / 3d / gltf|glb|obj`；`model/gltf+json`、`model/gltf-binary`、`text/plain`；`EllipticTorus`→gltf、`TorusKnot`→obj 可搜 |
+| `.ipynb` | `code / code_examples / notebook`，cells 正文入库；`elliptic_curve`、`椭圆曲线 notes` 命中 |
+| `.mid/.midi` | `audio / music / midi`，**`duration_ms=250`**（waltz 240 ticks@480, 500000µs → 250 ✓）；`Grand Piano`、`elliptic curve waltz` 可搜 |
+| `.strudel` / `.tidal` | `code / music / strudel|tidal`，`sometimes`→strudel、`bd*4`→strudel+tidal+mjs |
+| `.svg` | `width=240,height=120` 出现，`--has-dims` 现在包含 SVG |
+| `music/` 目录 | `cover.jpg` → `image / images / figure`（不再 music/midi）；`--category music` 只剩 strudel/tidal/mid（3 个） |
+| `.mjs` / `.ts` | `code / code_examples / javascript`；`.ts` mime 变 `text/plain`（原 `video/mp2t`） |
+| `.flac` / `.ogg` / `.m4a` | 注册了 extractor（`.m4a`→2000 ms ✓、合成 ogg→2000 ms ✓、**`.flac` 有 bug 见 R6-2**）；`.opus` 明确标 L0 |
+
+pdoom 语料回归：155 文件入库（`.gitignore`/`.aeignore` 不入库），`code_examples` 从 11 涨到 **71**（58 `.ts` 现在有 kind），`--query makeTimeline` → ts、`yieldChannel` → engine.ts；`timeline zzqqxy`/`ab"cd`/`zzz100%` 仍 0。
+
+## 2. 第六轮新发现（R6-1…R6-7）
+
+### R6-1【P2】`svg_dims` 的宽度正则回溯：`width="100%"` → **10×10**、`width="240px"` → 24×12、单引号属性 → 无尺寸
+
+```text
+width="100%" height="100%" viewBox="0 0 300 150"  → {'width': 10, 'height': 10}   ← 错，且 viewBox 不再回退
+width="240px" height="120px" viewBox="0 0 480 240" → {'width': 24, 'height': 12}   ← 错
+width='240' height='120'                          → {}                            ← 单引号不认
+width="240.5" height="120.25"                     → {'width': 240, 'height': 120} ← 正常
+viewBox="0,0,320,200"                             → {'width': 320, 'height': 200} ← 正常
+```
+
+**原因** `extract.py:_SVG_ATTR_RE = r'''\s*=\s*"\s*([\d.]+)\s*(?![%a-z])'''`：
+1. `[\d.]+` 遇到 `%`/`p` 会**回溯少取一位**（`100%` 取 `10`、`240px` 取 `24`），而不是失败；
+2. 只有双引号；
+3. 一旦 `w`/`h` 被“找到”，`if w is None or h is None` 就不走 `viewBox` 了 → 错误的 10×10 覆盖掉正确的 300×150。
+
+**影响** 响应式 SVG（`width="100%"`）和 px 单位 SVG 是大多数导出工具的默认写法 → 尺寸错、`--has-dims` 给错值，且真实尺寸（viewBox）被遮蔽。
+
+**建议** `rf'''{attr}\s*=\s*["']\s*([\d.]+)\s*(?:px)?\s*["']'''`（不匹配 `%` 直接失败 → 回落 viewBox），并补 4 条变体测试（`%`、`px`、单引号、`%`+viewBox）。
+
+### R6-2【P2】`flac_duration_ms` 采样率位宽取错（`si[10:14] >> 4` = 28 位而非 20 位）→ 真实 FLAC 2 秒算成 **7 ms**
+
+```sh
+afconvert -f flac -d flac tone.wav tone.flac     # 真实 2.0 s FLAC
+python -c "from asset_engine.extract import flac_duration_ms; print(flac_duration_ms('/tmp/aetest/tone.flac'))"
+→ 7        （预期 2000）
+# int.from_bytes(si[10:14],"big") >> 4  → 11289647（44100 应为 0b1010110001000100 的 20 位）
+```
+
+STREAMINFO 里 sample rate 是 **20 位**（bits 80–99），必须 `si[10:13]` 再 `>> 4`；代码在 `total_samples` 分支和 `max_block` 回退分支都用了 `si[10:14]`，两处都错。**而且 `tests/` 没有任何 flac/ogg 测试**（`grep flac tests/` → 仅注释），所以没被挡住。
+
+**建议** `sr = int.from_bytes(si[10:13], "big") >> 4`（两处）；用真 FLAC fixture（或合成 STREAMINFO）断言 2000 ms；顺带把 `max_block` 回退公式（`(max_block-1)*min_block` 量纲不对）删掉或改对。
+
+### R6-3【P3】drop-in extractor 异常被静默吞掉，`unreadable` 不计数（与 `formats.d/README.md` 说法不符）
+README 写「a broken module (import or call error) is skipped / counted `unreadable`」；实测：`boom()` 抛异常 → `scan` 返回 `unreadable: 0`，asset 正常入库（无 dims/正文），无任何计数或提示。建议 `extract_asset` 返回状态位（或包里 `meta.extract.error="ExtractorError: boom"`），scan 计入 `unreadable` 或 `meta`。
+
+### R6-4【P3】`.ipynb` 只认 v4（`cells[]`），v3（`worksheets[].cells[]`）返回 `{}`
+`nbformat 3` 的 notebook 是 `{"worksheets":[{"cells":[…]}]}`；实测 v3 → `{}`（v4 正常）。`for cell in (nb.get("cells") or [])` 改成 `cells = nb.get("cells") or [c for ws in nb.get("worksheets") or [] for c in ws.get("cells") or []]` 即可（1 行）。
+
+### R6-5【P3】`.yml` 的 subtype 是 `json`
+`register([".json", ".yml"], Format(kind="data", subtype="json"))` → `.yml` 归类 `data/json`，`.yaml` 是 `data/yaml`；不一致（cosmetic，facet 过滤 `--subtype json` 会带上 yml）。
+
+### R6-6【P3】`ogg_duration_ms` 把整个文件读进内存（`f.read()`）
+大 `.ogg`（几百 MB 音频/视频）会一次性读入；flac 只读头 34 字节。可改成 seek 头页 + 尾部最后若干 KB 找最后 granule。另 `.opus` 仍是 L0（`Registry` 无 extractor），其实 Opus 时长 = `last_granule/48000 - pre_skip`，在 `ogg_pages` 里多 ~10 行就能算。
+
+### R6-7【P3】MIDI 时长用「最后出现的 tempo」乘全部 tick（已注明是 estimate）
+带 tempo 变化的曲子会偏差：我构造的「前半 500000、后半 250000、共 960 ticks」真值 750 ms，输出 500 ms。文档写了"last-tempo estimate"，可接受；若要准确，按 tick 顺序累积 `Δticks * tempo` 即可（多 ~10 行）。
+
+## 3. 第六轮结论
+
+- 第五轮 R5-1（P1）+ R5-2…R5-5 + 附录 A 的 8 条 + 附录 B 的注册表 + drop-in，**15/15 全部交付并可用**；`formats.py` 让「加格式 = 一行 + 一个函数」成立，`AE_FORMATS_D` 隔离也实测通过；100 tests、矩阵测试、我的 40 步 fuzz 0 违规。
+- 新问题集中在**新写的两个 extractor 的边界写法**（svg 正则回溯、flac 移位）——共同点还是「测试只测了 happy path」：`test_svg_dims` 只写 `width="240"`，`tests/` 里没有 flac/ogg 用例。
+
+## 4. 第六轮待办（很小）
+
+| # | 事项 | 来源 | 估量 |
 |---|---|---|---|
-| 架构与设计 | 20% | 9.0 | 五轮不变：单一真相源 + sha256 身份 + N locations + source priority + proposal 治理 + 零基础设施；新增 `exporting.py`/`near.py`/`skill/` 都是小而清晰的模块，依赖仍只有 Pillow；`AGENTS.md`（贡献者）与 `skill/`（操作者）拆分后结构更干净。 |
-| 数据正确性 | 25% | 7.5 | R4 的三项全修、R3-1 不变量在 50 步混合 fuzz 下 0 违规。扣分：**R5-1**（alias 搜索返回全量/`--tag-not` 返回 0，静默错误结果，P1）+ **R5-3**（导出标签双 namespace）+ **R5-2**（tag add 不解析 alias）——都属「新入口打开老代码路径」的同类问题。 |
-| 性能与规模 | 15% | 8.5 | 核心仍优（32k 搜索 0.17 s、reindex 7.7 s、gc dry-run 0.065 s）；扣分：`report duplicates --near` 在 13.7k 图上 **1.0 GB RSS / 3.9 s**，596 万候选全部入内存（同 hash 组未折叠）。 |
-| 文档与契约 | 15% | 8.5 | 拆分后的 skill（SKILL.md 86 行 + 3 份 references 275 行）准确、可路由、带安装行；`commands.md` 的 flag 抽查全部存在；扣分：`commands.md` 写的 `--out` 行为与 `--json --out` 实测相反（R5-4）；alias 查询语义没有写明（因为本来就是 bug）。 |
-| 测试 | 15% | 8.5 | 89 tests（+14）：R4 回归、CLI↔MCP parity map、mixed-ops 不变量、feature suite 都有了；扣分：新功能只测了「写入路径」，alias 的查询语义、export 的标签格式、`--json --out` 三处都没断言，正好漏掉 R5-1/R5-3/R5-4。 |
-| 工程与演进 | 10% | 9.5 | 四轮 38 项里 33 项已修 + 本轮 roadmap 六条全部按建议落地（tag tree / dHash / export / text-file / LICENSE+CI / skill 拆分），且都带测试；响应速度和命中率依旧很高。 |
-
-加权：`0.20×9.0 + 0.25×7.5 + 0.15×8.5 + 0.15×8.5 + 0.15×8.5 + 0.10×9.5 = 8.45`，再因 R5-1 的「静默全量错误结果」扣 0.45 → **8.0**。
-
-## 为什么不是更高（8.5+）
-
-1. **R5-1 是 P1 级的静默错误**：搜索返回全量资产是最坏的一类错误（agent 会以为全库都带这个标签）；且它是 v1 就在的 OR 优先级 bug，只因 roadmap ① 给了 alias 写入入口才暴露——说明「加写入入口前先审查读路径」这个习惯还没建立。
-2. **新功能测试只覆盖写路径**：`tag alias add` 测了、`search --tag <alias>` 没测；`export --out` 测了、`--json --out` 没测；`near` 测了小图对，没测「同 hash 大组」。这是可复用的教训：**每个新写入口 → 立刻补一条「通过读路径读回来」的断言**。
-3. **`--near` 的资源上限没有兜底**：1 GB RSS / 13.7k 图，且缓存不减少配对阶段；在 100k 图上会直接 OOM。
-
-## 为什么不是更低
-
-- 无 P0；R4 三项全部修到根因，roadmap 六条全部交付且可用（tag tree、dHash、export/import-sidecars、annotate --text-file、LICENSE/CI、skill 拆分）。
-- 核心性能、文档契约、演进响应持续高分；`tests/` 里已经出现 parity map 与 mixed-ops 不变量这类「结构性测试」，方向对。
-- 剩余问题都是局部缺陷（一个括号、一个 CASE、一个 `if` 顺序、一个分组折叠），不是架构问题。
-
-## 拿到 9+ 需要做什么
-
-1. 修 **R5-1**（给 `frag` 加括号）+ **R5-2**（`ensure_tag` 查 alias）+ **R5-3**（用 `t.name`）+ **R5-4**（`--out` 提前）；每条配一条「通过读路径读回来」的断言。
-2. 修 **R5-5**：`dhash` 值完全相同先折叠成组；候选枚举用有界堆/提前停止；输出 `total_pairs`。
-3. 加一条**「写入入口 → 读回」矩阵测试**：每个 mutating 命令（tag add/remove、alias、parent、rate、relate、annotate、import、import-sidecars、optimize apply、gc）后，用 `search`/`get`/`export`/`report` 各读一遍断言结果一致——R5-1/3/4 都会被这类测试挡住。
-4. 继续维持「不变量/属性测试」投入（本轮 50 步混合 fuzz 我独立跑 0 违规，说明前一轮的投入有效）。
-5. 按《附录 A》补素材格式覆盖（着色器 / MIDI / Strudel / glTF / ipynb / SVG 尺寸 + 两张 `CODE_EXTS` 表统一 + `music/` 目录规则顺序）——全部加起来 ~40 行、零新依赖。
-6. 按《附录 B》把 19 处扩展名清单收成一张 `formats.py` 注册表 + 纯函数 extractor（~120 行重构）——这是 5 的**根治**版本：一次做完 A-1…A-8 就不会再漂；再给个 ~25 行的 `formats.d/` drop-in 目录即可，不做插件 API。
-
-### 全部待办汇总（R5 + 附录 A + 附录 B）
-
-| # | 事项 | 来源 | 性质 | 估量 | 优先级 |
-|---|---|---|---|---|---|
-| 1 | tag alias 搜索 OR 优先级（`search.py:304` 加括号） | R5-1 | 查询正确性（静默全量结果） | 1 行 + 2 断言 | **P1 先修** |
-| 2 | `ensure_tag` 查 alias（`tag add <alias>` 不再新建 tag） | R5-2 | 写入一致性 | ~5 行 | P2 |
-| 3 | `export` 标签用 `t.name`（去掉双 namespace） | R5-3 | 导出正确性 | 2 行 | P2 |
-| 4 | `export --out` 提前到 `--json` 分支之前 | R5-4 | 契约（文档 vs 行为） | 3 行 | P2 |
-| 5 | `--near` 同 dHash 折叠成组 + 有界堆 + `total_pairs` | R5-5 | 规模（1 GB RSS / 13.7k 图） | ~40 行 | P2 |
-| 6 | 「写入入口 → 读回」矩阵测试（每个 mutating 命令后读一遍） | 评分 §3 | 测试结构 | ~80 行测试 | **建议立刻** |
-| 7 | 着色器/Strudel/Tidal/conlang 进 `CODE_EXTS`；`.gltf` 进 `TEXT_EXTS`/`DATA_EXTS` | A-4/A-5/A-7 | 覆盖 | 2 行 | P2 |
-| 8 | `.ipynb` 抽 `cells[].source` 进 `texts.body` | A-2 | 覆盖（`kind=code` 却无正文） | ~10 行 | P2 |
-| 9 | `music/` 目录规则只对音频/未知扩展生效 | A-3 | 分类正确性 | ~3 行 | P2 |
-| 10 | `.svg` 读 `width/height/viewBox` → `width,height` | A-1 表 | 覆盖（`--has-dims` 漏） | ~15 行 | P3 |
-| 11 | `.mid` 抽 `FF 01/03/05` 文本 + `duration_ms` | A-6 | 覆盖 | ~35 行 | P3 |
-| 12 | shader/3d/notebook 的 `subtype`；`.ts`/`.obj` 显式 mime；`.flac/.ogg/.opus` 时长 | A-8 / A-7 | facet 可筛 / 小瑕疵 | ~20 行 | P3 |
-| 13 | **`formats.py` 注册表 + 派生集合 + 4 条一致性守卫**（把 7–12 合并成一次重构） | 附录 B | 可扩充性（根治） | ~120 行重构 | **做完 7–12 的方式** |
-| 14 | `formats.d/` drop-in 目录（`pkgutil` 自动 import，纯函数 extractor，不碰 DB） | 附录 B.3 L2 | 第三方格式 | ~25 行 | 可选 |
-| 15 | `skill/references/contract.md` 加「新增格式操作清单」 | 附录 B.4 | 文档 | ~15 行 md | 可选 |
-
-> 建议顺序：**1 → 6 → 2/3/4 → 13（把 7–12 一并做掉）→ 5 → 14/15**。
-> 1 是先止血（静默错误结果）；6 是防下一次同类（R5-1/3/4 都会被它挡住）；13 是把 7–12 这堆「加格式」的事一次做完并从此不再漂。
+| 1 | `_SVG_ATTR_RE` 支持单引号、`px`、拒绝 `%`（失败回落 viewBox）+ 4 条变体测试 | R6-1 | ~4 行 + 测试 |
+| 2 | `flac_duration_ms` 两处 `si[10:13] >> 4`；删/改 `max_block` 回退；补 flac（+ogg）用例 | R6-2 | ~4 行 + 测试 |
+| 3 | 真 FLAC/OGG 小 fixture 进 `tests/`（各 30–40 KB，或 0.2 s 的极短文件） | R6-2 | — |
+| 4 | drop-in extractor 异常计数 / 写 `meta.extract.error` | R6-3 | ~6 行 |
+| 5 | `.ipynb` v3 `worksheets[].cells`；`.yml` subtype→`yaml`；`ogg` 尾读；`opus` 时长 | R6-4/5/6 | ~15 行 |
 
 ---
 
-*附：本轮测试产生的临时文件在 `/tmp/aetest/`（`r5*.db`、`c5*/` 副本等），可随时删除；`pdoom-video-main` 未改动。*
+*附：本轮测试产生的临时文件在 `/tmp/aetest/`（`r8*.db`、`c8*/` 副本等），可随时删除；`pdoom-video-main` 未改动。*
+
+---
+
+# 评分
+
+## 总评：**8.5 / 10**（第六轮）
+
+| 维度 | 权重 | 第六轮 | 依据 |
+|---|---|---|---|
+| 架构与设计 | 20% | 9.5 | `formats.py` 注册表把 19 处扩展名清单收成单一来源，`rules`/`extract`/`near` 全部 `ext_set(...)` 派生；`AE_FORMATS_D` drop-in 目录（纯函数 extractor、坏模块隔离）；`MIME_OVERRIDES`。依赖仍只有 Pillow。这是五轮里结构收益最大的一次。 |
+| 数据正确性 | 25% | 8.0 | R5-1（alias 搜索全量错误）已修；R5-2/3/4 已修；无 P0/P1；我的 40 步混合 fuzz 0 违规；`makeTimeline`/`yieldChannel` 等 camelCase 可搜。扣分：**R6-1**（`svg_dims` 遇到 `width="100%"` 给 10×10、`px` 给 24×12、单引号不认）与 **R6-2**（真实 FLAC 2 s → 7 ms，采样率移位取错 8 位）——都在新写的 extractor 里。 |
+| 性能与规模 | 15% | 8.5 | `--near` 真实库 13,693 图：**1.03 GB → 42.9 MB RSS**（3.81 s，输出 `exact_groups`/`total_pairs`）；核心不变（搜索 0.17 s、reindex 7.7 s）。 |
+| 文档与契约 | 15% | 8.5 | `formats.d/README.md` 契约清楚（纯函数、不碰 DB）；`contract.md` 加「新增格式清单」；skill 同步。小出入：R6-3（README 说坏 extractor 计 `unreadable`，实测 `unreadable: 0`）。 |
+| 测试 | 15% | 8.5 | 89 → **100**；`test_matrix.py` 写→读回矩阵、`test_formats.py` 逐条对 A-1…A-8、一致性守卫在位。扣分：测试只测 happy path——`test_svg_dims` 只有 `width="240"` + viewBox，**`tests/` 里没有 flac/ogg 用例**，所以 R6-1/R6-2 直接漏过。 |
+| 工程与演进 | 10% | 9.5 | 第五轮《全部待办汇总》15 项（R5-1…5 + 3 个附录 B item + 7 个附录 A item）**一次提交全部交付**，并带 100 tests + 新 extractor；响应仍是最快的一档。 |
+
+加权：`0.20×9.5 + 0.25×8.0 + 0.15×8.5 + 0.15×8.5 + 0.15×8.5 + 0.10×9.5 = 8.68` → **8.5**（保守取整：两个新 P2 都落在刚写的 extractor 里，且直接原因是只测 happy path）。
+
+## 为什么不是 9+
+
+1. **新 extractor 的边界没测**：`svg_dims` 的三种真实写法（`%`、`px`、单引号）和 FLAC 位流移位都没断言——`width="100%"` 是最常见的 SVG 写法之一，FLAC 是注册表里的正式格式。
+2. **"silently swallowed" 又出现一次**：drop-in extractor 抛异常后既不计数也不记 `meta`（R6-3），与 README 承诺不一致——`extract_asset` 的 `except Exception: res = {}` 把诊断信息全丢了。
+3. `--near` 的 CPU 时间没降（3.8 s，596 万候选仍在枚举），只降了内存；100k 图会线性涨。
+
+## 为什么不是更低
+
+- R5-1 这个 P1 + R5-2…R5-5 + 附录 A/B 全部按建议修好，并做到「加格式 = 一行 `register` + 一个函数」；drop-in 的隔离边界与纯函数契约实测通过（坏模块、坏 extractor 都不影响库）。
+- 架构（单一格式注册表）、文档（formats.d 契约 + skill 清单）、演进（15 项一次交付）三项都在高位；100 tests 里有矩阵测试与逐条 A-1…A-8 覆盖。
+- 剩下问题局部且修复量极小（SVG 正则 4 行、FLAC 移位 4 字节改动 + 测试）。
+
+## 拿到 9+ 需要做什么
+
+1. 修 **R6-1**：`_SVG_ATTR_RE` 用 `["']` + 可选 `px`、明确拒绝 `%`（失败回落 viewBox）；加 4 条变体测试（`100%`、`px`、单引号、`%`+viewBox）。
+2. 修 **R6-2**：`flac_duration_ms` 两处 `int.from_bytes(si[10:13], "big") >> 4`；删/改 `max_block` 回退；**放一个真实最小 FLAC/OGG fixture 进 `tests/`**（`afconvert`/`ffmpeg` 造 0.2 s 即可，各 ~5 KB）。
+3. 修 **R6-3**：extractor 异常写入 `meta.extract.error` 并计 `unreadable`（或 scan 计数），与 README 对齐。
+4. 顺手：`.ipynb` v3 `worksheets[].cells`、`.yml` subtype=`yaml`、`ogg` 尾读（不整文件读入）、`opus` 时长（last granule/48000 − pre_skip）。
+5. 把「变体表」纳入测试习惯：每加一个 extractor，至少 3 个变体 + 1 个真实 fixture（本轮 SVG/FLAC 就是反例）。
 
 ---
 
@@ -1130,4 +1207,57 @@ def midi_frames(path):            # 纯函数：只读文件，返回 dict
 ## B.5 一句话
 
 **要「可扩充」，先做的不是插件系统，而是把 19 处扩展名清单收成一张 `formats.py` 注册表 + 纯函数 extractor——它能同时消掉附录 A 的 4 条结构性 bug，并把「支持一个新格式」的成本从「改 5 个文件」降到「加一行 + 一个函数」。** 再往上最多给一个 25 行的 `formats.d/` drop-in 目录；插件 API / entry_points / 子进程沙箱都不必做，重格式一律走已有的 L0 外部回填（`annotate --text-file / --meta`、`import`、`relate`）。
+
+---
+
+# 附录 C：精简空间（不改变功能）
+
+> 结论：还能减，但空间在**死代码**和**文档**，不在架构。可立刻砍 ~190 行代码（3%）+ 少量重复，17 个模块的结构建议不动。
+> 扫描口径：`git ls-files` 45 个文件；`asset_engine/` **6,299 行**、`tests/` 1,865 行、Markdown 共 **142 KB**（`REVIEW.md` 82 KB 最大）。未用名字用 AST 扫「模块级定义的引用计数 == 1」。
+
+## C.1 零风险：死代码 ~190 行（删了功能不变）
+
+| 位置 | 行数 | 证据（全仓库引用计数） |
+|---|---|---|
+| `model.py:41-177` 12 个 dataclass（`Asset/Location/Tag/Work/WorkPart/Relation/Rights/Provenance/TextRow/Collection/OptimizeRun/OptimizeProposal`） | **~137** | 只在 `model.py` 被定义，`asset_engine/` + `tests/` 里从未实例化/引用；真正在用的只有 `SOURCE_RANK`、`norm_tag`、`split_tag`、`tag_display`（`db.py` 与 `relations.py`/`search.py` 各 import 了后者）。删后 `model.py` 177 → ~40 行，`from dataclasses import dataclass` 也可删 |
+| `db.py:250-262` `asdataclass` + `row_dict` | 13 | 从未被调用（`AGENTS.md:128` 模块表还写着 `asdataclass`，要顺手改） |
+| `rules.py` `parse_rel`(96-110) / `normalize_license`(115-132) / `md_tags`(153-156) | 37 | 从 curation 管线 port 的「starter kit」残留，无人调用 |
+| `optimize.py:34` `QUARANTINABLE = {"render-generated","render-orphan","ocr-noise"}` | 1 | 只定义没人读——quarantine proposal 现在由三个 `_rule_*` 各自直接产出 |
+| `AGENTS.md` 模块表 | 2 | `model.py` 那行去 "dataclasses"，`db.py` 那行去 `asdataclass` |
+
+**防再堆积**：在 `.github/workflows/ci.yml` 加一条 AST 守卫——扫 `asset_engine/*.py` 模块级名字，引用计数 == 1（只有定义）且不在白名单（`DROPINS_LOADED`、`_RASTER`、`PROTOCOL_VERSION` 等）即失败。
+
+## C.2 小重复：~30 行（可选，单一出处）
+
+| 重复 | 位置 | 做法 |
+|---|---|---|
+| `RENDER_EXTS = (".mp4",".mov",".gif",".webm")` 两份 | `optimize.py:31`、`relations.py:22` | 给 `formats.Format` 加 `render=True` 标志（和 `dhash=True` 同型）或移到 `formats.py`；否则加新渲染格式（registry 里 `.m4v`/`.mkv` 已是 video）要改两处 |
+| 「primary path」查询散在 Python 侧 6 处（`search.py:70/452`、`sidecars.py:29`、`exporting.py:93` …）+ 内联 SQL `is_primary=1` ~8 处 | 多模块 | 抽 `db.primary_path(conn, asset_id)`（或 `primary_location`）；子查询里的内联保留。约 −15 行 |
+| `cli.py:292` 跨模块用私有名 `search_mod._like_escape` | `search.py:37` / `cli.py:292` | 改名公开 `like_escape`（1 行） |
+| `extract.py:426-434` 9 行 `register_extractor("name", fn)` 与上方 `def` 名一一对应 | `extract.py` | 可循环注册；已够短，可不做 |
+
+## C.3 文档 / 仓库层面（不改代码）
+
+- **`REVIEW.md` 82 KB** 是 45 个 tracked 文件里最大的（超过任何模块代码；markdown 共 142 KB vs Python 8.5k 行）。内容 = 6 轮复审 + 评分 + 附录 A/B/C。可选：把第 1–5 轮移进 `docs/REVIEW-archive.md`，根 `REVIEW.md` 只留摘要 + 最近一轮 + 评分 + 待办（~15 KB）。或保留（它是账本）。
+- **`AGENTS.md` ↔ `skill/references/contract.md` 重叠 ~15–20 行**（`db gc` 选择条件、FTS 细节、schema 表各写一遍）：建议 `db gc`/FTS 细目只留 `contract.md`，`AGENTS.md` 留 1 行指针 + 不变量。
+- `docs/references/` 已删 ✓；`COMPARISON.md` 21 KB 可留；`data/`、`dist/`、`.venv/`、`.pytest_cache/`、`.DS_Store` 都在 `.gitignore` ✓（根目录 14 KB `.DS_Store` 只是本地残留、未跟踪）。
+
+## C.4 不建议「精简」的地方（会得不偿失）
+
+- **17 个模块不合并**：`classify.py` 27 行、`__init__.py` 2 行；`classify→rules`、`exporting→cli`、`near→search` 合过去只少 3–4 个文件、省 ~50 行 import，换来的是职责边界模糊（`test_cli_mcp_parity`、`formats.py` 这类边界正是靠分模块守住的）。
+- **CLI 20 个 `_cmd_*` ↔ MCP 14 个 `_tool_*` 的「看着重复」** 是两份契约，有 parity 测试守着；唯一能瘦的是从 argparse 生成 MCP JSON schema（−~100 行），但那不是纯删减（改代码生成路径），风险中等，单独评估。
+- **`tests/` 12 文件 / 1,865 行**（`test_regressions.py` 43 KB 最大）是资产不是脂肪。
+- `formats.py`（192 行注册表）、`skill/`、`LICENSE`、CI 都是刚需。
+
+## C.5 量化
+
+| 项 | 收益 | 风险 |
+|---|---|---|
+| 删 C.1 死代码 + 改 2 行模块表 + 加 AST 守卫 | **−~190 行**（引擎 6,299 的 3%） | 零（只删未被引用的定义） |
+| 做 C.2 小重复（`RENDER_EXTS` / `primary_path` / 公开命名） | −~30 行 + 单一出处 | 极低 |
+| 文档重组（REVIEW 82→15 KB 或归档 + AGENTS/contract 去重） | −~75 KB markdown | 零（只动文档） |
+| 生成式 MCP schema（选项） | −~100 行 | 中（改生成路径，需 parity/fuzz 兜底） |
+| 合并模块 | −~50 行 import | 不建议 |
+
+**最终结果**：按 C.1 做（零风险）→ 引擎 ~6,110 行；再加 C.2 与文档整理 → 代码 ~6,080 行、根 `REVIEW.md` ~15 KB。
 

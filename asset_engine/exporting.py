@@ -15,6 +15,8 @@ import json
 import re
 import sqlite3
 
+from . import db as dbmod
+
 COLS = ("asset_id", "sha256", "ext", "kind", "category", "subtype", "topic",
         "project", "status", "lifecycle", "rating", "bytes", "width",
         "height", "duration_ms", "path", "tags", "work", "license", "credit")
@@ -88,17 +90,14 @@ def format_bibtex(conn: sqlite3.Connection) -> str:
         if not parts:
             continue
         src_id = parts[0]["asset_id"]
-        path = conn.execute(
-            """SELECT path FROM locations WHERE asset_id=?
-                ORDER BY is_primary DESC, location_id LIMIT 1""", (src_id,),
-        ).fetchone()
+        path = dbmod.primary_path(conn, src_id)  # C.2: single source
         tags = conn.execute(
             """SELECT group_concat(t.name, ', ')
                  FROM asset_tags at JOIN tags t ON t.tag_id=at.tag_id
                 WHERE at.asset_id=?""", (src_id,),
         ).fetchone()[0] or ""
         key = re.sub(r"[^a-z0-9]", "", w["title"].lower())[:40] or f"book{w['work_id']}"
-        note = _bibtex_escape(path["path"]) if path else ""
+        note = _bibtex_escape(path) if path else ""
         out.append(
             f"@book{{{key},\n"
             f"  title = {{{_bibtex_escape(w['title'])}}},\n"
