@@ -1,9 +1,9 @@
 # asset-engine 评审报告
 
-- 评审日期：2026-12-24（第一轮 15:0x，第二轮 16:5x，第三轮 17:3x，**第四轮 18:1x**）
-- 被测版本：`asset-engine 0.1.0`；第一轮 4,679 行 / schema v1 / 34 tests → 第二轮 4,990 / v2 / 58 → 第三轮 5,168 / 69 → **第四轮 6,564 行 / 75 tests**
-- 结果：第一轮 20 项 → 第二轮 18 修复 + 11 新（N1–N11）→ 第三轮 N1–N11 全修 + 4 新（R3-1…R3-4，含 1 个 P0）→ 第四轮 **R3-1…R3-4 全修**（含不变量测试与 fuzz）+ 3 新（R4-1…R4-3，均为 P2）
-- 总评：**8.5 / 10**（详见文末《评分》）
+- 评审日期：2026-12-24（第一轮 15:0x → 第二轮 16:5x → 第三轮 17:3x → 第四轮 18:1x → **第五轮 19:1x**）
+- 被测版本：`asset-engine 0.1.0`；34 → 58 → 69 → 75 → **89 tests**；`asset_engine/` **5,822 行** + `tests/` 1,865 行；schema v2；新增 `exporting.py`、`near.py`、`skill/`、`LICENSE`、`.github/workflows/ci.yml`
+- 结果：第一轮 20 → 二轮 +11（N1–N11）→ 三轮 +4（R3-1…R3-4，含 1 P0）→ 四轮 +3（R4-1…R4-3）→ **第五轮：R4-1…R4-3 全修 + COMPARISON roadmap ①–⑥ 全部交付**，新发现 **5 项（R5-1…R5-5，1 个 P1）**
+- 总评：**8.0 / 10**（详见文末《评分》；文末另有《附录 A：素材格式覆盖（SVG / three.js / WebGL / MIDI / Strudel）》）
 - 测试语料：[`pdoom-video-main`](/Users/dino/Documents/Tools/pdoom-video-main)（23 MB / 157 个文件：58 `.ts`、42 `.ttf`、14 `.jpg`、11 `.py`、8 `.svg`、8 `.json`、6 `.md`、2 `.mp3` 等）
 - 测试方式：独立临时库（`/tmp/aetest/`），**未触碰**项目自带的 `data/assets.db`（423 MB，32,476 assets / 62,973 locations）
 - 复现命令均假设 `export AE_DB=/tmp/aetest/test.db`（原因见 P1-7）
@@ -757,40 +757,377 @@ find <root>/.ae -type f | wc -l   → 1
 
 ---
 
-# 评分
+# 第五轮复审（提交 be0151d，19:03）
 
-## 总评：**8.5 / 10**（第四轮）
+`git show --stat`：+`exporting.py`、`near.py`、`skill/asset-engine/{SKILL.md,references/*}`、`LICENSE`、`.github/workflows/ci.yml`、`dist/`；`AGENTS.md` 313 → **173 行**（贡献者指南，指向 skill）；89 tests 全绿。
 
-| 维度 | 权重 | 得分 | 依据 |
-|---|---|---|---|
-| 架构与设计 | 20% | 9.0 | 单一真相源（SQLite）+ sidecar 镜像、sha256 身份 + N locations、source priority、case-keyed staging、core/CLI/MCP 三层分离、无重型依赖。设计上是“照着 Hydrus/TagSpaces/Omeka 的教训长出来的”。 |
-| 数据正确性 | 25% | 8.0 | 四轮从 6 个 P0 降到 0 个 P0；不变量“活 location ⇒ status ok”在快/慢两条路径都维护，我的独立 40 步随机序列 0 违规。扣分项：R4-1（`touch`/`--rehash` 会把 `version-supersede` 的 lifecycle 裁定抹回 active，状态自相矛盾 + 提案循环）。 |
-| 性能与规模 | 15% | 9.0 | 32,476 assets / 402 MB；`--query the --limit 5` 11.9 s → **0.17 s**；scan 157 文件 0.29 s；`reindex-fts` 32k 行 7.7 s；`db gc --dry-run` 在真实库 0.065 s。 |
-| 文档与契约 | 15% | 8.5 | AGENTS.md 仍是可执行契约（含不变量、gc 选择条件、dry-run 同形输出）；扣分：不变量表述与 `version-supersede` 规则相矛盾（R4-1），MCP 侧文档/实现没跟上新 CLI 选项（R4-2/R4-3）。 |
-| 测试 | 15% | 8.5 | 34 → 58 → 69 → 75；新增随机不变量序列 + 查询/ref fuzz（正是上一轮建议）；扣分：没有 CLI↔MCP parity 测试，所以 R4-2/R4-3 两个“新参数没透传”直接漏网。 |
-| 工程与演进 | 10% | 9.5 | 四轮共报告 38 项（20 + 11 + 4 + 3）：其中 33 项在下一版修复并附回归测试（18 + 11 + 4）、1 项部分改进、1 项未复测（BrokenPipe）、3 项为本轮新报；不护短，按建议补了不变量测试与 fuzz。 |
+## 1. 上一轮问题 + COMPARISON roadmap 复测
 
-加权：`0.20×9.0 + 0.25×8.0 + 0.15×9.0 + 0.15×8.5 + 0.15×8.5 + 0.10×9.5 = 8.65` → **8.5**。
+| 项 | 状态 | 复测证据 |
+|---|---|---|
+| R4-1 `version-supersede` 裁定被抹 | ✅ | `optimize apply --rule version-supersede` 后 `touch` + `scan` + `scan --rehash` → `1|ok|superseded` 保持；R3-1 不变量仍成立（我另跑 50 步混合序列 write/delete/restore/touch/gc/import/optimize/rehash → **0 违规**） |
+| R4-2 MCP `db` 缺 `gc` | ✅ | `{"name":"db","arguments":{"action":"gc","days":0,"dry_run":true}}` → `{"collected":1,"dry_run":true,…}`；`days:-1` → `ValueError: days must be >= 0` |
+| R4-3 MCP `export_sidecars` 忽略 `dry_run` | ✅ | `dry_run:true` → `written:1, dry_run:true` 且 **未创建** `.ae/`；未知参数 `dry_rn` → `unknown argument(s) for export_sidecars: dry_rn`（`tools/call` 现在拒未知键） |
+| ① `ae tag alias/parent` + MCP | ✅ 功能 | `tag alias add goth style:gothic` / `parent add art style:gothic` / `alias list` 都工作；MCP `tag` action `alias_add/alias_remove/alias_list/parent_add/parent_remove/parent_list` 可用（参数名 `name`+`target`，documented）；parents 明写「declarative, no query-time inheritance」——诚实。**但 alias 的查询语义有 bug，见 R5-1/R5-2** |
+| ② `report duplicates --near` (dHash) | ✅ 功能 | 造 `a_orig.jpg`（256×144）+ `a_small.jpg`（128×72, q70）→ 距离 1 成对；`b/c` 不误配；二次运行 `cached:4, hashed:0`；`--threshold 3` 生效。**规模问题见 R5-5** |
+| ③ `ae export` + `import-sidecars` | ✅ 功能 | `--format csv/jsonl/bibtex --out` 无 `--json` 时写文件 + 摘要；`@book` 按 active book work 输出；`import-sidecars` 回灌 tags/rating（加性，不删 DB 里的现有 tag）、`--dry-run` 有效、坏 JSON + 未知 path 记 `skipped`。**输出格式 bug 见 R5-3，`--out` 行为 bug 见 R5-4** |
+| ④ `ae annotate --text-file` | ✅ | 写 `texts.body`（63 字符）→ 立刻 `search --query uniquetokenxyz` 命中 → `get` 的 `text.head` 显示；`texts.kind` 记成 ext（`jpg`），小瑕疵 |
+| ⑤ LICENSE + CI + build | ✅ | `LICENSE` MIT；`pyproject.toml:6 license = "MIT"`；`.github/workflows/ci.yml` = `uv sync` + `pytest` + `uv build`；`dist/` 有产物 |
+| ⑥ AGENTS.md → skill 拆分 | ✅ | `AGENTS.md` 173 行贡献者指南 + 指针 + `ln -s … ~/.agents/skills/asset-engine` 安装行；`skill/asset-engine/SKILL.md` 86 行（name/description + 10 条硬规则 + 4 配方）+ references 275 行；`commands.md` 的每个 flag 抽查（`--publishable`/`--near --threshold`/`--text-file`/`--force`/`--recursive`/`--only-tagged`…）均存在；`ae path <ref>` 新增 |
 
-## 为什么不是更高（9+）
+其余：`db gc` 已改 `<=`（同秒可收）、负数 days 报错、输出统一 `{collected, dry_run, days, rows, asset_ids}`；`connect` 加 `busy_timeout=5000`；`tests/test_cli_mcp_parity.py` 级 parity 测试 + `test_r4_mixed_ops_invariants`；smoke 扫 14 个命令全 ok；真实库 `report duplicates --near` 可跑。
 
-1. **修一个、过一点**：R3-1 的修复把不变量写得比事实强，抹掉了 `version-supersede` 的裁定（R4-1）——同一个词 `superseded` 承载了两种语义，说明状态模型还差一层（“为什么被取代”）。
-2. **CLI 与 MCP 的 parity 没有机制保障**：两轮新增的 CLI 能力（`db gc`、`export-sidecars --dry-run/--only-tagged`）在 MCP 侧要么缺失要么静默忽略，而 MCP 是文档里的主 agent 面；R4-3 甚至“要干跑却写入”。
-3. **参数校验仍靠手写**：JSON-RPC 层不校验 schema，未知参数静默丢弃（R4-3 的根因），这类问题会随工具增长反复出现。
+## 2. 第五轮新发现
 
-## 为什么不是更低
+### R5-1【P1】按 tag alias 搜索会返回**全部带任意标签的资产**（`--tag-not <alias>` 返回 0）
 
-- 无 P0/P1；两个 P0（P0-4 与 R3-1）都修到了根因，且现在有随机不变量序列 + fuzz 兜底（我的独立 40 步验证 0 违规）。
-- 性能、文档、演进三项持续高分：32k assets 的搜索 0.17 s、文档先行、四轮 38 项报告 33 项在下一版修复。
-- 剩下的三个问题都是局部且低风险的（一个 CASE 条件、两个 MCP 工具的参数透传）。
+```sh
+uv run ae tag alias add goth style:gothic
+uv run ae search --tag goth            → 4 条（库里总共 4 个资产）
+uv run ae search --tag style:goth      → 4 条
+uv run ae search --tag-not goth        → 0 条（本应 3 条）
+uv run ae search --tag style:gothic    → 1 条（对照，正确）
+```
 
-## 拿到 9.5 分需要做什么
+**原因** `search.py:294-306` 的 `tag_frag` 生成的片段没有把 OR 包起来：
 
-1. 修 R4-1：把回滚条件改为 `status='missing'` 前置判断（或把“自动降级/规则裁定”拆成两个 lifecycle/meta 原因），并把 AGENTS.md 的不变量改成带条件的表述。
-2. 修 R4-2/R4-3：MCP `db` 加 `gc`，`export_sidecars` 透传三个新参数；抽共享函数避免两套实现漂移。
-3. 加 **CLI↔MCP parity 测试**（对每个工具比对 argparse 选项与 JSON schema 属性，缺一即失败）+ `tools/call` 未知参数告警。
-4. 把 `gc --days` 负数校验；把“不变量序列”扩到包含 `import` / `quarantine` / `optimize apply` / `root remove --force` 的操作集（现在主要是 scan 面）。
+```python
+frag = "(t2.norm=?)"                      # 或 "(t2.namespace=? AND t2.norm=?)"
+frag += " OR t2.tag_id IN (SELECT tag_id FROM tag_aliases WHERE alias_norm IN (?,?))"
+```
+
+拼进 `EXISTS (… WHERE at2.asset_id=a.asset_id AND {frag})` 后 SQL 解析成
+`(at2.asset_id=a.asset_id AND t2.norm='goth') OR (t2.tag_id IN (SELECT …))`
+—— OR 分支没有 `asset_id` 相关性，只要 alias 目标 tag 被**任何**资产使用，EXISTS 对所有资产为真（我的 8 资产库里返回 8 条；`--tag-not` 则 NOT EXISTS 恒假 → 0 条）。用 sqlite 手跑加括号版本 → 精确 3 条。
+
+**影响** 一旦库里存在 alias（现在有管理入口了就容易建），按 alias 检索会静默给出全量错误结果，是 P0-1（多词 OR 泄漏）同族的「查询语义静默退化」。**这是 v1 起就潜伏的代码**——之前没有 alias 写入入口所以不可达，roadmap ① 把它变成可达。
+
+**建议** `frag = f"({frag} OR t2.tag_id IN (…))"`；给 `--tag <alias>` / `--tag-not <alias>` 各加一条断言（`tests/` 里目前只有 parity 列表提到 `alias`，没有语义测试）。
 
 ---
 
-*附：本轮测试产生的临时文件在 `/tmp/aetest/`（`r4*.db`、`c4/`、`c4b/`、`cv/`、`cf4/` 语料副本等），可随时删除；`pdoom-video-main` 未改动（第二轮曾误删并已按原 sha1 / mtime / 权限还原 `lyrics/lyrics.src.js`，仅目录 mtime 变化）。*
+### R5-2【P2】`ae tag add <ref> <alias>` 不解析 alias，会新建同名 tag（与 `tag remove` 不对称）
+
+```sh
+uv run ae tag add f.md goth      → {"added": ["goth"]}   # 新建 tag_id=4 name='goth'
+uv run ae tag remove f.md goth   → removed 1             # 这一步会解析 alias 删掉 style:gothic
+sqlite> select name,norm from tags;  → style:gothic | art | goth | value:superseded-candidate
+```
+
+`remove_tag`（`db.py:357`）查 `tag_aliases`，`ensure_tag`（`db.py:273-293`）不查 → 加标签走别名会造成标签空间分叉（同一个概念两个 tag），且 `tags --json` 里多出一条无资产引用的 `goth`。
+
+**建议** `ensure_tag` 开头先按 `norm_tag(name)` 查 `tag_aliases` 命中则返回目标 tag_id（`tag add` 与 `tag remove` 对齐）。
+
+---
+
+### R5-3【P2】`ae export` 的标签列重复 namespace：`style:style:gothic`
+
+```csv
+.../a_orig.jpg,"style:style:gothic,plate",,,,
+```
+
+**原因** `exporting.py:39`（CSV/JSONL）与 `:99`（BibTeX keywords）写的是
+`CASE WHEN t.namespace='tag' THEN t.name ELSE t.namespace || ':' || t.name END`，
+但 `tags.name` 在 `ensure_tag` 里已经过 `tag_display(ns, local)` = `ns:local`（`model.py:35-37`）→ 拼了两次。所以**任何命名空间标签导出都会双前缀**（`value:value:superseded-candidate`、`style:style:gothic`）；BibTeX 的 `keywords` 同样。
+
+**建议** 直接用 `t.name`（它已经是显示名），或 `CASE WHEN t.namespace='tag' THEN t.name ELSE t.namespace||':'||replace(t.name, t.namespace||':', '') END`；加一条「导出 CSV 的 tags 列等于 `ae get` 的 tag 名」断言。
+
+---
+
+### R5-4【P2】`ae export --format csv|jsonl --out FILE --json` 静默不写文件
+
+```sh
+uv run ae export --format csv --out /tmp/exp.csv --json
+# → 打印全量 rows 数组到 stdout，/tmp/exp.csv 不存在
+uv run ae export --format csv --out /tmp/exp.csv        # 不带 --json → 才写文件 + 摘要
+```
+
+**原因** `cli.py:388-391`：`rows = export_rows(...)` → `if args.json: _out(args, rows); return 0` → 后面的 `if args.out: open(...)` 永远到不了。bibtex 分支（`cli.py:377-387`）先处理 `--out` 所以没这个问题。而 `skill/references/commands.md:58` 写的是「`--out` writes the file and prints a summary」——文档与行为相反。
+
+**建议** 把 `--out` 写入提前到 `if args.json` 之前（与 bibtex 分支同构），`--json` 只是「输出机器可读的摘要」而非「输出全部行」。
+
+---
+
+### R5-5【P2】`report duplicates --near` 在 13.7k 图上内存 1.0 GB / 3.9 s，缓存只省 hash 不省配对
+
+```sh
+/usr/bin/time -l uv run ae report duplicates --near   # 真实库（32k assets，13,693 张图）
+"candidate_pairs": 5957994, "truncated": true
+        3.86 real   1030799360 maximum resident set size   ← 1.03 GB
+第二次运行结果一样（cached 13,693 但配对阶段重跑）
+```
+
+**原因** `near.py:87-107` 把 8 个 8-bit 分桶内所有 `combinations()` 塞进一个 Python `set`；真实库里 621 张图 dHash 全为 0（纯色/空白页），仅这一桶就 19 万对，总候选 596 万对全部进内存后才做 Hamming 过滤，且 `pairs` 只保留前 50 条 → 99.99% 的候选白算。
+
+**建议**（都不加依赖）
+1. 先按 `dhash` 值分组：完全相同的 hash 折叠成一个「组」，只输出组信息（`count` + 成员），不再展开 `C(n,2)`；
+2. 分桶枚举时用有界堆 / 边算边过滤，或命中 `limit` 且 `distance` 已排序时提前停止；
+3. 输出里补一个 `total_pairs`（截断前计数），现在只知道 `truncated:true`。
+
+附带设计注记：`report duplicates --near` 是「读命令」但会写 `assets.meta.dhash`（缓存），严格说不是只读；文档已说明 cached，可接受。
+
+---
+
+### 小项
+
+- `annotate --text-file` 后 `texts.kind` 记的是资产 ext（`jpg`），不是来源标记（`slm`/`body`）；`get` 的 `text.kind` 跟着显示 `jpg` 容易误读。
+- 只读数据库 + 未缓存 dhash 的组合没验证（缓存命中路径正常）；`--near` 首次运行会对 DB 写入缓存。
+
+## 3. 第五轮结论
+
+- 上一轮 3 项 + roadmap 六条**全部交付并可用**：这是四轮里单次交付量最大的一次（+`exporting.py`/`near.py`/`skill/`/CI/LICENSE，+14 tests）。
+- 但两个「老代码 + 新入口」的坑同时被打开：alias 有写入入口后立刻暴露 **R5-1**（query 里 OR 优先级，静默全量错误）与 **R5-2**（add 不解析 alias）；新导出功能也带出 **R5-3**（重复 namespace）与 **R5-4**（`--json --out` 不写文件）。共同点：**新功能的写路径做了，读/导出路径缺测试**。
+- 性能面：核心（scan/search/reindex/gc）依旧很好；`--near` 是新增里唯一有量级风险的（1 GB RSS / 13.7k 图）。
+
+---
+
+# 评分
+
+## 总评：**8.0 / 10**（第五轮）
+
+| 维度 | 权重 | 得分 | 依据 |
+|---|---|---|---|
+| 架构与设计 | 20% | 9.0 | 五轮不变：单一真相源 + sha256 身份 + N locations + source priority + proposal 治理 + 零基础设施；新增 `exporting.py`/`near.py`/`skill/` 都是小而清晰的模块，依赖仍只有 Pillow；`AGENTS.md`（贡献者）与 `skill/`（操作者）拆分后结构更干净。 |
+| 数据正确性 | 25% | 7.5 | R4 的三项全修、R3-1 不变量在 50 步混合 fuzz 下 0 违规。扣分：**R5-1**（alias 搜索返回全量/`--tag-not` 返回 0，静默错误结果，P1）+ **R5-3**（导出标签双 namespace）+ **R5-2**（tag add 不解析 alias）——都属「新入口打开老代码路径」的同类问题。 |
+| 性能与规模 | 15% | 8.5 | 核心仍优（32k 搜索 0.17 s、reindex 7.7 s、gc dry-run 0.065 s）；扣分：`report duplicates --near` 在 13.7k 图上 **1.0 GB RSS / 3.9 s**，596 万候选全部入内存（同 hash 组未折叠）。 |
+| 文档与契约 | 15% | 8.5 | 拆分后的 skill（SKILL.md 86 行 + 3 份 references 275 行）准确、可路由、带安装行；`commands.md` 的 flag 抽查全部存在；扣分：`commands.md` 写的 `--out` 行为与 `--json --out` 实测相反（R5-4）；alias 查询语义没有写明（因为本来就是 bug）。 |
+| 测试 | 15% | 8.5 | 89 tests（+14）：R4 回归、CLI↔MCP parity map、mixed-ops 不变量、feature suite 都有了；扣分：新功能只测了「写入路径」，alias 的查询语义、export 的标签格式、`--json --out` 三处都没断言，正好漏掉 R5-1/R5-3/R5-4。 |
+| 工程与演进 | 10% | 9.5 | 四轮 38 项里 33 项已修 + 本轮 roadmap 六条全部按建议落地（tag tree / dHash / export / text-file / LICENSE+CI / skill 拆分），且都带测试；响应速度和命中率依旧很高。 |
+
+加权：`0.20×9.0 + 0.25×7.5 + 0.15×8.5 + 0.15×8.5 + 0.15×8.5 + 0.10×9.5 = 8.45`，再因 R5-1 的「静默全量错误结果」扣 0.45 → **8.0**。
+
+## 为什么不是更高（8.5+）
+
+1. **R5-1 是 P1 级的静默错误**：搜索返回全量资产是最坏的一类错误（agent 会以为全库都带这个标签）；且它是 v1 就在的 OR 优先级 bug，只因 roadmap ① 给了 alias 写入入口才暴露——说明「加写入入口前先审查读路径」这个习惯还没建立。
+2. **新功能测试只覆盖写路径**：`tag alias add` 测了、`search --tag <alias>` 没测；`export --out` 测了、`--json --out` 没测；`near` 测了小图对，没测「同 hash 大组」。这是可复用的教训：**每个新写入口 → 立刻补一条「通过读路径读回来」的断言**。
+3. **`--near` 的资源上限没有兜底**：1 GB RSS / 13.7k 图，且缓存不减少配对阶段；在 100k 图上会直接 OOM。
+
+## 为什么不是更低
+
+- 无 P0；R4 三项全部修到根因，roadmap 六条全部交付且可用（tag tree、dHash、export/import-sidecars、annotate --text-file、LICENSE/CI、skill 拆分）。
+- 核心性能、文档契约、演进响应持续高分；`tests/` 里已经出现 parity map 与 mixed-ops 不变量这类「结构性测试」，方向对。
+- 剩余问题都是局部缺陷（一个括号、一个 CASE、一个 `if` 顺序、一个分组折叠），不是架构问题。
+
+## 拿到 9+ 需要做什么
+
+1. 修 **R5-1**（给 `frag` 加括号）+ **R5-2**（`ensure_tag` 查 alias）+ **R5-3**（用 `t.name`）+ **R5-4**（`--out` 提前）；每条配一条「通过读路径读回来」的断言。
+2. 修 **R5-5**：`dhash` 值完全相同先折叠成组；候选枚举用有界堆/提前停止；输出 `total_pairs`。
+3. 加一条**「写入入口 → 读回」矩阵测试**：每个 mutating 命令（tag add/remove、alias、parent、rate、relate、annotate、import、import-sidecars、optimize apply、gc）后，用 `search`/`get`/`export`/`report` 各读一遍断言结果一致——R5-1/3/4 都会被这类测试挡住。
+4. 继续维持「不变量/属性测试」投入（本轮 50 步混合 fuzz 我独立跑 0 违规，说明前一轮的投入有效）。
+5. 按《附录 A》补素材格式覆盖（着色器 / MIDI / Strudel / glTF / ipynb / SVG 尺寸 + 两张 `CODE_EXTS` 表统一 + `music/` 目录规则顺序）——全部加起来 ~40 行、零新依赖。
+6. 按《附录 B》把 19 处扩展名清单收成一张 `formats.py` 注册表 + 纯函数 extractor（~120 行重构）——这是 5 的**根治**版本：一次做完 A-1…A-8 就不会再漂；再给个 ~25 行的 `formats.d/` drop-in 目录即可，不做插件 API。
+
+### 全部待办汇总（R5 + 附录 A + 附录 B）
+
+| # | 事项 | 来源 | 性质 | 估量 | 优先级 |
+|---|---|---|---|---|---|
+| 1 | tag alias 搜索 OR 优先级（`search.py:304` 加括号） | R5-1 | 查询正确性（静默全量结果） | 1 行 + 2 断言 | **P1 先修** |
+| 2 | `ensure_tag` 查 alias（`tag add <alias>` 不再新建 tag） | R5-2 | 写入一致性 | ~5 行 | P2 |
+| 3 | `export` 标签用 `t.name`（去掉双 namespace） | R5-3 | 导出正确性 | 2 行 | P2 |
+| 4 | `export --out` 提前到 `--json` 分支之前 | R5-4 | 契约（文档 vs 行为） | 3 行 | P2 |
+| 5 | `--near` 同 dHash 折叠成组 + 有界堆 + `total_pairs` | R5-5 | 规模（1 GB RSS / 13.7k 图） | ~40 行 | P2 |
+| 6 | 「写入入口 → 读回」矩阵测试（每个 mutating 命令后读一遍） | 评分 §3 | 测试结构 | ~80 行测试 | **建议立刻** |
+| 7 | 着色器/Strudel/Tidal/conlang 进 `CODE_EXTS`；`.gltf` 进 `TEXT_EXTS`/`DATA_EXTS` | A-4/A-5/A-7 | 覆盖 | 2 行 | P2 |
+| 8 | `.ipynb` 抽 `cells[].source` 进 `texts.body` | A-2 | 覆盖（`kind=code` 却无正文） | ~10 行 | P2 |
+| 9 | `music/` 目录规则只对音频/未知扩展生效 | A-3 | 分类正确性 | ~3 行 | P2 |
+| 10 | `.svg` 读 `width/height/viewBox` → `width,height` | A-1 表 | 覆盖（`--has-dims` 漏） | ~15 行 | P3 |
+| 11 | `.mid` 抽 `FF 01/03/05` 文本 + `duration_ms` | A-6 | 覆盖 | ~35 行 | P3 |
+| 12 | shader/3d/notebook 的 `subtype`；`.ts`/`.obj` 显式 mime；`.flac/.ogg/.opus` 时长 | A-8 / A-7 | facet 可筛 / 小瑕疵 | ~20 行 | P3 |
+| 13 | **`formats.py` 注册表 + 派生集合 + 4 条一致性守卫**（把 7–12 合并成一次重构） | 附录 B | 可扩充性（根治） | ~120 行重构 | **做完 7–12 的方式** |
+| 14 | `formats.d/` drop-in 目录（`pkgutil` 自动 import，纯函数 extractor，不碰 DB） | 附录 B.3 L2 | 第三方格式 | ~25 行 | 可选 |
+| 15 | `skill/references/contract.md` 加「新增格式操作清单」 | 附录 B.4 | 文档 | ~15 行 md | 可选 |
+
+> 建议顺序：**1 → 6 → 2/3/4 → 13（把 7–12 一并做掉）→ 5 → 14/15**。
+> 1 是先止血（静默错误结果）；6 是防下一次同类（R5-1/3/4 都会被它挡住）；13 是把 7–12 这堆「加格式」的事一次做完并从此不再漂。
+
+---
+
+*附：本轮测试产生的临时文件在 `/tmp/aetest/`（`r5*.db`、`c5*/` 副本等），可随时删除；`pdoom-video-main` 未改动。*
+
+---
+
+# 附录 A：素材格式覆盖（SVG / three.js / WebGL / MIDI / Strudel）
+
+测试方式：合成语料 —
+`webgl/{logo.svg, shader.vert, plasma.frag, lens.wgsl, scene.ts(three.js), index.html, model.gltf, model.glb, model.obj, shader.spv}`、
+`music/{waltz.mid(手写 SMF：track name + text + tempo + 音符), groove.strudel, pattern.mjs, song.tidal, cover.jpg, notebook.ipynb}`。
+scan → 看 `kind/category/subtype/width/height/duration_ms/mime` + `texts` + 搜索命中。
+
+## A.1 现状表
+
+| 素材 | 入库 | 内容可搜 | 分类（kind / category / subtype） | 备注 |
+|---|---|---|---|---|
+| **SVG** | ✅ | ✅ `椭圆曲线导论` 命中（去标签正文 37 字符） | `vector / svg / svg-diagram` | **width/height 为 NULL**（不读 `viewBox`/`width/height`）→ `--has-dims` 过滤漏掉全部 SVG；`<path d>`/渐变/动画不提取；不进 `--near`（dHash 只覆盖栅格图，`near.py:23`） |
+| **three.js 代码（.ts/.js）** | ✅ | ✅ `getShaderTimeline` 与 `"shader timeline"` 都命中（camelCase 拆分） | `code` | `--project` 取顶层目录（如 `webgl`） |
+| **内嵌在 .ts 模板字符串里的 GLSL** | ✅ | ✅ `uTime`、`gl_Position` → `scene.ts` | — | three.js 的常见写法走这条路，所以**代码形态的 WebGL 是可用的** |
+| **独立着色器 `.vert/.frag/.glsl/.wgsl`** | 入库 | ❌ `fbm` / `textureSample` / `gl_Position` 在 `.frag/.vert` 上 0 命中 | `other / other / frag`（裸扩展名） | `extract.CODE_EXTS` 无着色器扩展 → 不进 `texts`、不进 FTS；`--kind code` 也筛不到 |
+| **`.gltf`（JSON）/ `.obj`（文本）** | 入库 | ❌ `EllipticTorus`、`TorusKnot` 0 命中 | `other / other / gltf|obj` | `.gltf` 既不在 `TEXT_EXTS` 也不在 `DATA_EXTS` |
+| `.glb` / `.spv` 二进制 | 入库 | — | `other` | 合理（二进制不解析） |
+| 贴图 `.jpg/.png` | ✅ | — | `image` | 有尺寸、有 dHash、进 `--near` |
+| **MIDI `.mid/.midi`** | ✅ | ❌ `Grand Piano`（track name）、`lyrics: elliptic curve waltz`（text 事件）搜不到 | `audio / music / midi`，`mime=audio/midi` ✅ | **`duration_ms` 为 NULL**（`extract.py` 只有 `mp4_duration_ms`/`mp3_duration_ms`/`wav_duration_ms`，无 SMF） |
+| **Strudel `.strudel`** | 入库 | ❌ `sometimes` 等 0 命中（`groove` 只是路径 LIKE 命中） | `other / music / midi` | 扩展名没进任何表 → 无正文、无 kind |
+| Strudel 写成 `.mjs` | 入库 | ✅ `bd*4` 命中 `pattern.mjs` | `other`（本应 `code`） | `.mjs` 在 `extract.CODE_EXTS` 里**但不在** `rules.CODE_EXTS` |
+| **Tidal `.tidal`** | 入库 | ❌ | `other / music / midi` | 同 `.strudel` |
+| **`.ipynb`** | 入库 | ❌ `elliptic_curve`、`椭圆曲线 notes` 0 命中 | `code / music / midi` | `rules.CODE_EXTS` 有 `.ipynb` ⇒ `kind=code`，但 `extract.CODE_EXTS` 没有 ⇒ **有 kind 无正文** |
+
+## A.2 发现（按影响排序）
+
+### A-1 `extract.CODE_EXTS` 与 `rules.CODE_EXTS` 两张表漂移，29 个扩展「有正文、无 kind」
+`extract.CODE_EXTS` 有 29 个扩展不在 `rules.CODE_EXTS` 里：
+`.tsx .jsx .mjs .cjs .css .scss .sass .html .htm .xml .toml .ini .cfg .conf .sql .swift .kt .lua .r .vue .svelte .php .dart .pl .jl .c .cc .bash .zsh`
+→ 它们能搜（text 进了 FTS），但 `kind=other`，`--kind code` 过滤全部漏掉；反向只有 `.ipynb` 一处：`rules` 认它是 code，`extract` 不抽它（**A-2**）。
+（`rules.KIND_BY_EXT` 由 `rules.CODE_EXTS` 生成，`extract` 只是索引侧，两表没人校验一致性。）
+
+### A-2 `.ipynb` 是 `kind=code` 但正文完全不索引（A.1 表里实测）
+Notebook 是 JSON，直接抽取 `cells[].source` 拼接即可（~10 行）；对数学/ML 语料这是高价值类型。
+
+### A-3 `music/` 目录规则（`rules.py:245`）吞掉目录下**所有**扩展
+```python
+if ext in (".mid", ".midi") or parts[0] == "music":
+    return "music", "midi"
+```
+→ 顶层 `music/` 下的 `cover.jpg` 成了 `kind=image, category=music, subtype=midi`；`notebook.ipynb` 成了 `code/music/midi`；`.strudel`/`.tidal` 也标成 `midi`。这条目录惯例在扩展规则**之前**生效，且不检查 ext。实测 `--category music` 返回 6 个文件全部 `subtype=midi`。
+
+### A-4 独立着色器不索引（WebGL 的「资源形态」）
+`.glsl .vert .frag .geom .comp .tesc .tese .wgsl .hlsl .metal` 不在 `extract.CODE_EXTS` → 无 `texts`、无 FTS、`kind=other`、`subtype` 回落成裸扩展名。实测 `fbm` / `textureSample` / `gl_Position` 在 `plasma.frag` / `shader.vert` 上 0 命中；只有写在 `.ts` 模板字符串里的才能搜到。
+
+### A-5 `.gltf` / `.obj` 不索引
+`.gltf` 是 JSON 文本（`.obj` 是文本网格）→ 节点名/网格名搜不到（`EllipticTorus` / `TorusKnot` 0 命中）。
+
+### A-6 MIDI 只识别不索引：无 `duration_ms`、无 track name / text 事件
+- 分类正确（`audio/music/midi`，`mime=audio/midi`）
+- 但 `extract_asset` 对 `.mid/.midi` 什么都不做：`duration_ms` NULL；`FF 03`（track name）/`FF 01`（text）/`FF 05`（lyrics）里的可打印字符串没抽 → 搜 `Grand Piano` 0 命中
+- `rules.AUDIO_EXTS` 有 `.sf2`（SoundFont）同样无处理
+
+### A-7 Strudel / Tidal 文本不索引
+`.strudel` / `.tidal` 不在任何扩展表 → 不入 FTS；写成 `.mjs` 才可搜（且 kind 又落回 `other`，见 A-1）。另外 `extract.AUDIO_EXTS` 含 `.flac/.ogg/.opus` 但没有对应 duration 实现（只有 mp3/wav），`duration_ms` 为 NULL。
+
+### A-8 小瑕疵
+- `.ts` 的 `mime` 被 Python `mimetypes` 猜成 `video/mp2t`（语法是 MPEG-TS 视频），`.obj` 猜成 `application/x-tgif` —— 出现在 `get`/`export` 里容易误读
+- 未知扩展的 `subtype` 回落成裸扩展名（`frag`/`gltf`/`vert`），facet 面看不出「这是着色器 / 3D 模型 / 笔记本」
+
+## A.3 最小改动建议（全部 ~40 行、零新依赖）
+
+| 改哪里 | 加什么 | 修掉 |
+|---|---|---|
+| `extract.CODE_EXTS` | `.glsl .vert .frag .geom .comp .tesc .tese .wgsl .hlsl .metal .strudel .tidal .scd .ck .csd` | A-4 / A-7（文本进 FTS + 标识符拆分，`gl_Position` → `gl`+`position`） |
+| `extract.CODE_EXTS` ↔ `rules.CODE_EXTS` | **让 `rules.CODE_EXTS = extract.CODE_EXTS`（单一来源）**，或加一条一致性测试 | A-1（29 个扩展 + `.mjs/.tsx/...` 的 kind） |
+| `extract.TEXT_EXTS` / `rules.DATA_EXTS` | `.gltf` | A-5 |
+| `extract.extract_asset` | `.ipynb`：`json.load` → `cells[].source` 拼接写入 `texts.body`（~10 行） | A-2 |
+| `rules.category_for` | `parts[0] == "music"` 规则只对**音频/未知扩展**生效（或移到 by-extension 规则之后、加 `ext in AUDIO_EXTS` 守卫） | A-3 |
+| `extract.extract_asset` | `.svg`：一条 regex 读根元素 `width/height/viewBox` → 填 `width,height`（~15 行） | SVG `--has-dims` 漏 |
+| `extract` | `.mid/.midi`：扫 `MThd/MTrk`，抽 `FF 01/03/05` 的可打印串拼成 body（~15 行，进 FTS）；可选：`division` + `FF 51` tempo + 末事件 tick 算 `duration_ms`（~20 行） | A-6 |
+| `rules.category_for` | 给 `.glsl/.vert/.frag/.wgsl` → `subtype="shader"`；`.gltf/.glb/.obj/.fbx/.stl/.usdz` → `kind="3d"`/`subtype`；`.ipynb` → `subtype="notebook"` | A-8 facet 可筛 |
+| `extract` / `rules` | `.ts`/`.obj` 的 mime 用显式映射覆盖 `mimetypes` 猜测 | A-8 |
+
+明确不做（保持边界）：SVG 栅格化/缩略图、SVG 进 dHash、`.glb`/`.spv` 二进制解析、`.sf2` 音色解析 —— 需要时把外部工具产物 `ae import` 成资产并用 `ae relate` 挂回去。
+
+## A.4 一句话
+
+**three.js / WebGL 的「代码形态」完全可用（.ts 全文 + camelCase 拆分 + 内嵌 GLSL 可搜）；「资源形态」（独立 `.glsl/.vert/.frag/.wgsl`、`.gltf/.obj`）入库但不索引、不可搜；SVG 可搜可 `--category svg` 但没有尺寸、只看正文；MIDI 认得出（`audio/music/midi`）但没有时长、内部文本不索引；Strudel/Tidal 文本不索引。** 另有两条结构性问题：`extract.CODE_EXTS` 与 `rules.CODE_EXTS` 漂移（29 个扩展 kind=other）和 `music/` 目录规则吞掉所有扩展（连 jpg/ipynb 都标成 `midi`）。以上都能用 ~40 行、零新依赖补掉。
+
+---
+
+# 附录 B：可扩充性——把「支持的格式」变成一张注册表
+
+> 问题：以后出现新的数字资产格式（如 glTF/GLSL/MIDI/Strudel/ipynb…），能不能便宜地 cover？
+> 回答：**应该做，但做「格式注册表 + 纯函数 extractor + drop-in 目录」，不做「插件系统」。**
+
+## B.1 现状：加一个格式要改多少处
+
+扩展名集合现在**分散在 6 个模块、19 处定义**（`grep -n "_EXTS = "` 可数）：
+
+| 模块 | 集合 |
+|---|---|
+| `extract.py` | `IMAGE_EXTS` `VIDEO_EXTS` `AUDIO_EXTS` `CODE_EXTS` `TEXT_EXTS` `MARKUP_EXTS` |
+| `rules.py` | `IMAGE_EXTS` `ANIMATION_EXTS` `VECTOR_EXTS` `VIDEO_EXTS` `CODE_EXTS` `DOC_EXTS` `EBOOK_EXTS` `FONT_EXTS` `AUDIO_EXTS` `DATA_EXTS` `ARCHIVE_EXTS` → 生成 `KIND_BY_EXT`，再被 `category_for()` 的一串 `if` 消费 |
+| `near.py` | `IMAGE_EXTS`（dHash 候选） |
+| `optimize.py` / `relations.py` | `RENDER_EXTS` |
+| `extract.extract_asset()` | `if/elif` 分派链（`extract.py:253-283`：IMAGE→Pillow / VIDEO→mp4 box / `.mp3` / `.wav`） |
+| `rules.category_for()` | 目录惯例（`music/` 等）先于扩展规则生效 |
+
+**后果就是附录 A 的那几条**：两张 `CODE_EXTS` 漂移（29 个扩展 kind=other）、`.ipynb` 只在 rules 里、`.glsl/.strudel/.tidal` 没人管、`music/` 目录规则吞扩展。**不是忘了，是同一件事要在 N 个地方各写一遍，必然漂。**
+
+## B.2 建议：一个声明式注册表（~120 行重构，零新依赖）
+
+新建 `asset_engine/formats.py`，一行一个格式：
+
+```python
+@dataclass(frozen=True)
+class Format:
+    kind: str                      # image | vector | code | audio | video | data | doc | font | 3d | other
+    category: str | None = None    # by-ext 默认 category（目录惯例在它之后覆盖）
+    subtype: str | None = None
+    text: bool = False             # body → texts.body + FTS（跳过标记？markup=True 走 strip-tags）
+    markup: bool = False
+    dhash: bool = False            # 参与 report duplicates --near 候选
+    ext: str | None = None
+    extractor: str | None = None   # extract.py 里的函数名（或 None）
+
+FORMATS: dict[str, Format] = {}
+def register(exts, fmt): ...
+```
+
+`extract_asset()` 的 `if/elif` 链换成一次查表：
+
+```python
+def extract_asset(conn, asset_id, abspath, ext=None):
+    ext = ext or os.path.splitext(abspath)[1].lower()
+    fmt = FORMATS.get(ext)
+    res = EXTRACTORS[fmt.extractor](abspath) if fmt and fmt.extractor else ExtractResult()
+    if fmt and fmt.text: res.text = read_body(abspath, fmt.markup)
+    ...  # 写 updates / texts / meta 仍然只在这里
+```
+
+其余所有集合**从注册表派生**（单点真相）：
+
+```python
+# extract.py
+EXT_SET  = lambda pred: {e for e, f in FORMATS.items() if pred(f)}
+CODE_EXTS   = EXT_SET(lambda f: f.kind == "code")
+TEXT_EXTS   = EXT_SET(lambda f: f.text)
+IMAGE_EXTS  = EXT_SET(lambda f: f.extractor == "pillow_image")
+# rules.py
+KIND_BY_EXT = {e: f.kind for e, f in FORMATS.items()}
+# near.py
+IMAGE_EXTS  = tuple(sorted(EXT_SET(lambda f: f.dhash)))
+# sidecars / optimize / relations 同样从 EXT_SET 取
+```
+
+**加 MIDI 的 diff 就从「改 5 个文件 + 1 条 if 分支」变成「加一行 + 一个函数」**：
+
+```python
+# formats.py
+register(".mid", Format(kind="audio", category="music", subtype="midi",
+                        extractor="midi_frames"))
+# extract.py
+def midi_frames(path):            # 纯函数：只读文件，返回 dict
+    return {"duration_ms": smf_duration_ms(path), "text_body": smf_text_events(path)}
+```
+
+## B.3 三级扩展阶梯（按「重不重」分，别一上来就上插件框架）
+
+| 级别 | 做什么 | 谁来做 | 现在有没有 | 例子 |
+|---|---|---|---|---|
+| **L0 外部回填**（首选，0 行代码） | 重活留在体外：SLM/OCR/exiftool/ffprobe 产出文本或 JSON，再喂给引擎 | 外部脚本 / agent | **已有**：`ae annotate <ref> --text-file <md>`、`ae annotate <ref> --meta '<json>'`、`ae import`、`ae import-sidecars`、`ae relate` | PDF→MD（SLM）、OCR、`.glb` 元数据、SVG 栅格化后的 png、GLSL 里提取的 uniform 列表 |
+| **L1 注册表一行**（原生轻提取） | 纯 stdlib 能算的：dimensions / duration / text events / JSON 抽字段 | 改 `formats.py` 一行 + 一个纯函数 | 待做（B.2） | `.mid` 时长 + track name、`.svg` 宽高、`.ipynb` cells、`.gltf` 节点名、`.glsl` 正文 |
+| **L2 drop-in 模块**（第三方格式，不碰核心） | `asset_engine/formats.d/*.py`（或 `~/.config/asset-engine/formats.d/`）里放一个 `register(...)` + `extract(path)->dict` 的模块，启动时用 stdlib `pkgutil.iter_modules` 自动 import | 使用方 | 建议加（~25 行 loader，try/except 隔离坏模块） | `.blend`、`.usdz`、`.psd`、`.heic`、`.fbx`、`.avif`、`.3mf`、`.abc` |
+| ❌ 不做 | entry_points 插件 API、独立进程 extractor、沙箱、格式 DSL | — | — | 与「小体积 / 零基础设施」冲突；6 千行引擎不需要 |
+
+**L2 的安全边界要写死**：drop-in 的 extractor 是**纯函数** `(abspath) -> {width,height,duration_ms,text_body,meta}`，只读文件、**不碰 DB、不写文件**；所有 DB 写入仍只在 `extract_asset()` 里。这样坏插件最多解析出错（`unreadable` 计数），不会损坏库。
+
+## B.4 一致性守卫（防下一个 A-1）
+
+`tests/` 加 4 条（都是几行）：
+
+1. 每个 `FORMATS` 条目 `kind` 非空、`ext` 以 `.` 开头、大小写唯一；
+2. 所有派生集合的来源都是 `formats.FORMATS`（`rules.CODE_EXTS == extract.CODE_EXTS` 断言）；
+3. `text=True` 的扩展必须能在 `extract` 后拿到 `texts` 行（遍历注册表跑一遍）；
+4. `subtype` 不许等于「裸扩展名」集合里未声明 subtype 的项（强制新格式写 subtype，facet 才可筛）。
+
+另在 `skill/asset-engine/references/contract.md` 加一小节「新增格式的操作清单」（1. formats.py 加行 → 2. 选/写 extractor → 3. 补 4 条测试 → 4. 文档），让下一个加格式的人不用读 6 个模块。
+
+## B.5 一句话
+
+**要「可扩充」，先做的不是插件系统，而是把 19 处扩展名清单收成一张 `formats.py` 注册表 + 纯函数 extractor——它能同时消掉附录 A 的 4 条结构性 bug，并把「支持一个新格式」的成本从「改 5 个文件」降到「加一行 + 一个函数」。** 再往上最多给一个 25 行的 `formats.d/` drop-in 目录；插件 API / entry_points / 子进程沙箱都不必做，重格式一律走已有的 L0 外部回填（`annotate --text-file / --meta`、`import`、`relate`）。
+
