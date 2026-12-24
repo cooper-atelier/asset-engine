@@ -1,11 +1,11 @@
 # asset-engine 评审报告
 
-- 评审日期：2026-12-24（15:0x → 16:5x → 17:3x → 18:1x → 19:1x → 20:56 / 21:1x → **第七轮 21:39 / 21:5x**）
-- 被测版本：`asset-engine 0.1.0`；34 → 58 → 69 → 75 → 89 → 100 → **101 tests**；`asset_engine/` **6,049 行**（−250）；schema v2；`formats.py` 注册表 + `formats.d/` + `tests/test_dead_names.py`（AST 死名守卫）
-- 结果：R5-1…R5-5 全修 + 附录 A/B 全部交付 → R6-1…R6-7（2 P2 未修）→ **第七轮：附录 C 的 C.1/C.2/C.3 全部交付（引擎 6,299 → 6,049 行，+AST 死名守卫，101 tests）**，新发现 **R7-1（1 个 P2）**
-- 总评：**8.5 / 10**（详见文末《评分》；附录 A 素材格式覆盖 / 附录 B 可扩充性 / 附录 C 精简空间）
+- 评审日期：2026-12-24（15:0x → 16:5x → 17:3x → 18:1x → 19:1x → 20:56 / 21:1x → 21:39 / 21:5x → **第八轮 22:24 / 22:3x**）
+- 被测版本：`asset-engine 0.1.0`；34 → 58 → 69 → 75 → 89 → 100 → 101 → **111 tests**；`asset_engine/` **6,139 行**；schema v2；`formats.py` 注册表 + `formats.d/` + `tests/test_dead_names.py` + 真 FLAC/OGG fixture（`tests/fixtures/`）+ `scan --reextract`
+- 结果：R5-1…R5-5 全修 + 附录 A/B → 附录 C 的 C.1/C.2/C.3（−250 行 + AST 守卫）→ **第八轮：R6-1…R6-7 全修 + R7-1 修（render 集合钉回 4 个）+ 新增 `scan --reextract`（真库回填 1,116 个 SVG 尺寸 / 12 个 MIDI 时长）**，新发现 **R8-1/R8-2（均 P3）**
+- 总评：**9.0 / 10**（详见文末《评分》；附录 A 素材格式覆盖 / 附录 B 可扩充性 / 附录 C 精简空间）
 - 测试语料：[`pdoom-video-main`](/Users/dino/Documents/Tools/pdoom-video-main)（23 MB / 157 个文件：58 `.ts`、42 `.ttf`、14 `.jpg`、11 `.py`、8 `.svg`、8 `.json`、6 `.md`、2 `.mp3` 等）
-- 测试方式：独立临时库（`/tmp/aetest/`），**未触碰**项目自带的 `data/assets.db`（423 MB，32,476 assets / 62,973 locations）
+- 测试方式：独立临时库（`/tmp/aetest/`）或真实库副本，**未改动**项目自带的 `data/assets.db`（现 513 MB，32,476 assets / 62,973 locations）
 - 复现命令均假设 `export AE_DB=/tmp/aetest/test.db`（原因见 P1-7）
 
 ---
@@ -1069,39 +1069,93 @@ README 写「a broken module (import or call error) is skipped / counted `unread
 
 ---
 
+---
+
+# 第八轮复审（提交 17d7861，22:24 · R6/R7 修复 + --reextract）
+
+`git show --stat`：`extract.py` +155、`formats.py`/`importer.py`/`mcp.py`/`cli.py` 小改、`REVIEW.md`+132、`tests/fixtures/{tone.flac(36 KB),tone.ogg(10.6 KB)}` 新增；**111 tests 全绿**；`asset_engine/` 6,049 → **6,139 行**。
+
+## 1. 上一轮遗留（R6-1…R6-7、R7-1）复测
+
+| 项 | 状态 | 复测证据 |
+|---|---|---|
+| R6-1 `svg_dims` 变体 | ✅ | `width="100%"`+viewBox → **300×150**；`240px` → **240×120**；单引号 `width='240'` → **240×120**；单引号 `viewBox='0 0 300 150'` → **300×150**（第二处正则也修了）；`240pt` → 回落 viewBox **480×240**；测试 `test_svg_dims_variants` 5 条变体 |
+| R6-2 FLAC 采样率 | ✅ | 真 fixture（36 KB，2 s）→ **2000 ms**；合成 STREAMINFO 用例有；`max_block` 回退已删（`total_samples==0 → None`，注释写明原因） |
+| R6-3 extractor 异常 | ✅ | drop-in extractor 抛 `RuntimeError` → `meta.extract.error = "RuntimeError: extractor exploded"`（`unreadable:0`）；把 drop-in 改好后 `scan --reextract` → `meta` 只剩 `text_chars:20`（旧 error 清除）、正文可搜；`formats.d/README.md` 已改成 `meta.extract.error`（不再说计 `unreadable`） |
+| R6-4 ipynb v3 | ✅ | `worksheets[].cells[].source` → `texts` 入库，`notebookv3_token` 可搜 |
+| R6-5 `.yml` subtype | ✅ | `.yml → yaml`、`.yaml → yaml` |
+| R6-6 Ogg/Opus | ✅（函数）/ ⚠️（注册，见 R8-1） | 真 vorbis fixture → **2001 ms**；真 opus 文件直接调 `ogg_duration_ms` → **2000 ms**；opus-in-ogg（`.ogg` 里装 Opus）→ 2000 ms；241 KB 大 ogg → 3000 ms（头/尾窗口，不再整文件读入）；payload 里含 `OggS` 字节 → 仍取到尾页 granule 2000（尾页 end-match 生效）；截断文件 → None；`> 30` 那条 vorbis id 头判断改成 `>= 30`（注释：旧条件把真 ffmpeg 文件挡了） |
+| R6-7 MIDI tempo map | ✅ | 480 tick@500000 + 480@250000 → **750 ms**（原 500，现按 tick 累积） |
+| R7-1 `RENDER_EXTS` | ✅ | `formats.RENDER_EXTS == ('.gif','.mov','.mp4','.webm')`（回到 4 个）；`render=True` 只打在 4 个容器上；新增 `test_render_exts_set` 钉死集合（promote 某容器 = 改一行 flag + 同 commit 改测试） |
+
+**新能力 `scan --reextract` 验证**
+
+- c10 语料（12 文件）：`--reextract` → `unchanged:12, reextracted:12`；连跑两次结果一致（幂等）；`--reextract --limit 2` 只处理 2 个。
+- 真库副本（32,476 assets / 62,973 文件）：`--reextract` → **62,973 reextracted / 57.8 s**；`meta.dhash` 保留 13,693；1,116 个 SVG 都有尺寸；随后 `infer-relations --dry-run`（3918/431/444/12120/0）与 `optimize report`（3918/2189/444/43/77）与上一轮**完全一致** → 提案中性 ✓。`scan --all` 正常重扫 `unchanged 62973`。
+- 我的 40 步混合 fuzz（含 `--rehash` / `--reextract` / import / optimize / gc）→ **0 违规**；pdoom 语料搜索语义回归（多词 AND / 引号 / `%` / alias）保持。
+
+## 2. 第八轮新发现（均 P3）
+
+### R8-1【P3】`.opus` 注册表没接 extractor —— `ogg_duration_ms` 已能算 Opus，但扫描 `.opus` 仍然 `duration_ms = NULL`
+
+```text
+extract.ogg_duration_ms("/tmp/aetest/tone.opus")  → 2000 ms      （函数自己支持 OpusHead pre-skip）
+formats.get(".opus") → Format(kind='audio', subtype='opus', extractor=None)   ← formats.py:95 还是 "# duration: L0 (ffprobe)"
+c10 语料 scan:  media/tone.opus | .opus | duration_ms 空 | subtype opus
+               media/tone.ogg  | .ogg  | 2001 ms
+               media/tone.flac | .flac | 2000 ms
+               media/tone.m4a  | .m4a  | 2000 ms
+```
+`tests/test_formats.py:323 test_ogg_duration_opus_synthetic` 直接调函数（绕过了注册表），所以没测出这一格。**改 1 行**：`register([".opus"], Format(kind="audio", subtype="opus", extractor="ogg_pages"))`，顺手把注释里的 "L0 (ffprobe)" 改掉；加一条「按注册表遍历每个有 extractor 的 audio ext 跑一遍真 fixture」的断言即可防同类漏接。
+
+### R8-2【P3】`--rehash` 会静默吞掉 `--reextract`（`reextracted: 0`，无警告）
+
+```sh
+uv run ae scan --all --rehash --reextract --json
+# → {'scanned': 12, 'hashed': 12, 'unchanged': 0, 'updated': 12, 'reextracted': 0}
+```
+原因：`reextract` 只在 `hit` 快路径里处理（`scan.py:214`），而 `hit` 定义含 `not rehash` → 带 `--rehash` 时恒 false → 走慢路径；慢路径只在 `is_new` 时抽取（`scan.py:304-305`）。两个 flag 单独用都对，组合时后者静默失效。建议慢路径改 `if is_new or reextract:`（1 行），或在 `args.rehash and args.reextract` 时打印提示。
+（另：62,973 文件 `--reextract` 57.8 s 属合理；文档未给量级，可在 `commands.md` 的 scan 行标一句「全量回填是分钟级」。）
+
+## 3. 第八轮结论
+
+- 第七轮报告的 R6-1…R6-7 + R7-1 **7/7 全修**，且修得比我建议的更全：SVG 第二处正则、vorbis 30 字节判断（真 ffmpeg fixture 才暴露的第二个 bug）、opus pre-skip、尾页 end-match 防 `OggS` 误判、`max_block` 坏回退直接删掉并写明理由。新增 `scan --reextract` 并做了**真库回填验证**（1,116 SVG 尺寸 / 12 MIDI 时长），提案中性也验了。
+- 两个 P3 都是「接线」类小口子：`.opus` 没有在注册表里挂 extractor（函数是好的）、`--rehash` + `--reextract` 组合静默失效。无 P0/P1/P2。
+
+---
+
 # 评分
 
-## 总评：**8.5 / 10**（第七轮）
+## 总评：**9.0 / 10**（第八轮）
 
-| 维度 | 权重 | 第七轮 | 依据 |
+| 维度 | 权重 | 第八轮 | 依据 |
 |---|---|---|---|
-| 架构与设计 | 20% | 9.5 | 附录 C 的单一来源化落地：`formats.RENDER_EXTS`（原两份）、`db.primary_path()`（原 6 处）、`like_escape`（原私有名跨模块调用）；引擎 6,299 → **6,049 行**（−250，超估 −190）；`model.py` 177 → 40。依赖仍只 Pillow。 |
-| 数据正确性 | 25% | 8.0 | 无 P0/P1；真实库 `infer-relations`/`optimize report`/`gc`/`scan`/`near` 与上轮逐项一致；pdoom facet 分布重构前后逐行一致；我跑 40 步混合 fuzz 0 违规。扣分：**R6-1/R6-2 仍未修**（`svg width="100%"`→10×10、真 FLAC 2 s→7 ms），**R7-1**（`render=True` 把 `.avi/.mkv/.m4v` 也纳入渲染容器 → optimize/relations 行为改变，不是「不改变功能」）。 |
-| 性能与规模 | 15% | 8.5 | 不变（真实库 `--near` 42.9 MB / 3.8 s、`total_pairs 4205`；搜索/reindex 同前）。 |
-| 文档与契约 | 15% | 8.5 | C.3 去重落地：AGENTS 179→172（`db gc` 选择条件/FTS tokenizer/MCP wire 指向 `contract.md`，后者 175→187）；REVIEW 保留为账本（option 2）。扣分仍是 R6-3（README 说坏 extractor 计 `unreadable`，实测 0）。 |
-| 测试 | 15% | 8.5 | 100 → **101**：新增 `tests/test_dead_names.py`（AST 死名守卫，CI 里跑）——结构性测试再加一分；我实测其行为：死函数/死常量会 FAIL，局部同名/字符串分派按说明遮蔽，句子里提及不算引用，f-string 调用算引用。扣分：SVG/FLAC 变体测试仍缺，R6-1/R6-2 依旧漏网；R7-1 这种「重构改集合」也还没有集合级断言。 |
-| 工程与演进 | 10% | 9.5 | C.1/C.2/C.3 全部交付，且**自查出**我上轮扫描没标出的连带死亡（`tokenize`/`STOP_TOKENS`/`TOPIC_STYLES`）；守卫写进 `tests/` 而不是一次性脚本，能长期防再堆积。 |
+| 架构与设计 | 20% | 9.5 | 单一来源化保持（`formats` 注册表 + `RENDER_EXTS` 钉死 + `db.primary_path`）；新增 `scan --reextract`（不改 schema、不改 `scan_state` 结构，只在 hit 路径补一次 `extract_asset` + FTS 刷新，~10 行）—— 小改动解决「加格式后旧资产回填」这个大问题。依赖仍只有 Pillow。 |
+| 数据正确性 | 25% | 9.0 | R6-1/R6-2/R6-4/R6-5/R6-6/R6-7 + R7-1 **7/7 全修**并全部实测通过（SVG 5 变体、真 FLAC 2000 ms、真 OGG 2001 ms、opus pre-skip 2000 ms、MIDI tempo map 750 ms、`.yml→yaml`、ipynb v3）；真库 `--reextract` 62,973 文件 57.8 s、dhash 保留、infer-relations/optimize 逐项不变；40 步混合 fuzz 0 违规。扣分只剩 R8-1（`.opus` 没在注册表挂 extractor → 扫 `.opus` 仍 NULL）与 R8-2（`--rehash` 吞 `--reextract`），均 P3。 |
+| 性能与规模 | 15% | 8.5 | 不变（`--near` 42.9 MB / 3.8 s、搜索 0.17 s、reindex 7.7 s）；`--reextract` 全量 57.8 s（分钟级，可接受但文档未标）。 |
+| 文档与契约 | 15% | 8.5 | `formats.d/README.md` 改成 `meta.extract.error`（与实现一致）；AGENTS/README/contract/commands 同步了 `--reextract`；扣分：`formats.py:95` 注释仍写 "L0 (ffprobe)"（函数已支持 opus）；`--rehash --reextract` 组合语义未写明。 |
+| 测试 | 15% | 9.0 | 101 → **111**：`test_svg_dims_variants`（5 变体）、`test_flac_duration_synthetic_and_real` + 真 FLAC/OGG fixture（36 KB / 10.6 KB 入库）、`test_ogg_duration_{vorbis,opus}_synthetic` + 真 fixture、`test_ipynb_v3_and_yml_subtype`、`test_midi_tempo_map`、`test_extractor_error_recorded_and_cleared`、`test_scan_reextract`、`test_render_exts_set`（集合钉死）。扣分：`test_ogg_duration_opus_synthetic` 直接调函数，没走注册表 → 漏了 R8-1 那一格。 |
+| 工程与演进 | 10% | 9.5 | 上一轮 7 项全部一次交付，还多修出真 fixture 才暴露的 vorbis 30 字节判断 bug；主动给 `--reextract` 做真库回填并验「提案中性」；`REVIEW.md` 也随 commit 更新。 |
 
-加权：`0.20×9.5 + 0.25×8.0 + 0.15×8.5×3 + 0.10×9.5 = 8.68` → **8.5**（与上轮持平：精简与守卫是净加分，但 R6-1/R6-2 未修 + 新增 R7-1 抵消了）。
+加权：`0.20×9.5 + 0.25×9.0 + 0.15×8.5 + 0.15×8.5 + 0.15×9.0 + 0.10×9.5 = 9.00` → **9.0**。
 
-## 为什么不是 9+
+## 为什么不是 9.5
 
-1. **R6-1 / R6-2 还在**（`svg_dims` 的 `%`/`px`/单引号、`flac` 采样率移位）——`tests/` 仍无 FLAC/OGG 用例、`test_svg_dims` 仍只有 `width="240"` 一种写法。
-2. **R7-1：重构悄悄改了行为**——`render=True` 打在整组 video 上，`RENDER_EXTS` 4 → 7；「real-DB identical」的验证方式天然看不到（真实库没有 `.avi/.mkv/.m4v`）。重构时应加一条「集合大小/内容不变」的断言。
-3. 守卫是「宁漏不假阳」策略（已说明且合理）：今天 247 个模块级名 0 个靠弱引用存活，但将来靠「局部同名」掩蔽时它不会报——如需收紧可用 `symtable` 作用域解析做 Load-only 计数。
+1. **R8-1 `.opus` 没接线**：`ogg_duration_ms` 明明支持 Opus（pre-skip/48 kHz），注册表却 `extractor=None` 且注释还写 "L0 (ffprobe)" —— 函数级测试绕过了注册表，所以扫 `.opus` 仍 NULL。
+2. **R8-2 `--rehash --reextract` 组合静默失效**（`reextracted:0`，无警告）：`reextract` 只在 hit 快路径处理，而 hit 含 `not rehash`。
+3. 文档没标 `--reextract` 的量级（真库 62,973 文件 57.8 s），运维上容易以为是即时操作。
 
 ## 为什么不是更低
 
-- 附录 C 三项全部交付且超预期（−250 行），含我上轮建议的 AST 守卫；行为不变性我在真实库 + pdoom 语料 + 40 步 fuzz 上三路验证通过（唯一偏差就是 R7-1）。
-- 架构（单一来源）、测试结构（守卫 + parity + 矩阵 + fuzz）、演进响应仍在高位。
-- 剩余问题都是局部小改：SVG 正则 4 行、FLAC 移位 4 字节 + fixture、`render` 集 6 行（或补测试）。
+- 上一轮 7 项全修且质量超预期：SVG 两处正则都处理、真 ffmpeg vorbis fixture 暴露并修掉了 `> 30` 的第二个 bug、opus pre-skip、尾页 end-match 防 `OggS` 误判、坏掉的 `max_block` 回退直接删掉并写理由；`render=True` 回到 4 个并把集合钉进测试。
+- 新增 `scan --reextract` 是这次最实用的增量（加格式后旧资产回填），且做了真库验证（1,116 SVG 尺寸 / 12 MIDI 时长、提案中性、dhash 保留）。
+- 无 P0/P1/P2；剩两个 P3 都是几行的「接线」问题。
 
-## 拿到 9+ 需要做什么
+## 拿到 9.5 需要做什么
 
-1. 修 **R6-1**（`_SVG_ATTR_RE` 支持单引号/`px`、拒绝 `%` → 回落 viewBox）+ 4 条变体测试；修 **R6-2**（两处 `si[10:13] >> 4`）+ 真 FLAC/OGG 小 fixture。
-2. 处理 **R7-1**：要么 `render=True` 只留 `.mp4/.mov/.gif/.webm`（回到 4 个），要么保留 7 个并补 `.mkv` 的 optimize/relations 用例；从此类重构加「集合断言」（`assert formats.RENDER_EXTS == (...)`）。
-3. 修 **R6-3**（extractor 异常记 `meta.extract.error` / 计 `unreadable`）与 R6-4/5/6 小项。
-4. 守卫可选收紧（`symtable` Load-only）；REVIEW 归档（82→~15 KB）仍待你决定。
+1. **R8-1**：`formats.py:95` 改成 `Format(kind="audio", subtype="opus", extractor="ogg_pages")`，删掉 "L0 (ffprobe)" 注释；加一条「遍历注册表里所有 `extractor != None` 的 audio ext，各跑一个真 fixture 断言 `duration_ms` 非空」的断言（别只测函数）。
+2. **R8-2**：`scan.py` 慢路径 `if is_new:` → `if is_new or reextract:`（1 行）或 `--rehash`+`--reextract` 组合时提示；`commands.md` scan 行补一句回填量级（分钟级）。
+3. 收尾小项（可选）：`--reextract` 是否顺带重算 facets（目前只重算 extract，文档写明即可）；REVIEW 归档（82→~15 KB）仍待你定。
 
 ---
 

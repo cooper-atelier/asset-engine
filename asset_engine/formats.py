@@ -92,7 +92,7 @@ register([".mp3"], Format(kind="audio", subtype="mp3", extractor="mp3_frames"))
 register([".wav"], Format(kind="audio", subtype="wav", extractor="wav_riff"))
 register([".flac"], Format(kind="audio", subtype="flac", extractor="flac_streaminfo"))
 register([".ogg"], Format(kind="audio", subtype="ogg", extractor="ogg_pages"))
-register([".opus"], Format(kind="audio", subtype="opus"))  # duration: L0 (ffprobe)
+register([".opus"], Format(kind="audio", subtype="opus", extractor="ogg_pages"))  # R8-1: ogg_duration_ms already handles OpusHead pre-skip
 register([".mid", ".midi"], Format(kind="audio", category="music", subtype="midi",
                                    extractor="midi_smf"))
 register([".sf2"], Format(kind="audio", subtype="soundfont"))

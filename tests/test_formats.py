@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 import random
 import struct
 
@@ -420,3 +421,31 @@ def test_scan_reextract(env):
     s2 = scan_mod.scan(env.conn, roots=["corpus"], reextract=True)
     assert s2["new"] == 0 and s2["unchanged"] == s1["unchanged"]
     assert s2["reextracted"] == s2["unchanged"]
+
+
+def test_reextract_with_rehash(env):
+    """R8-2: --rehash routes every file to the slow path (hit requires
+    `not rehash`); the combo must still extract, not silently no-op."""
+    scan_mod.scan(env.conn, roots=["corpus"])
+    s = scan_mod.scan(env.conn, roots=["corpus"], rehash=True, reextract=True)
+    assert s["reextracted"] == s["unchanged"] + s["updated"] + s["new"]
+
+
+def test_registry_audio_extractors():
+    """R8-1 guard: every registered audio ext with an extractor must have a
+    wired fn in EXTRACTORS, and the real fixtures must yield durations
+    through the registry (the round-5 opus test called the fn directly and
+    missed the missing registration)."""
+    fixtures = {
+        ".flac": "tone.flac", ".ogg": "tone.ogg", ".opus": "tone.opus",
+    }
+    here = pathlib.Path(__file__).parent / "fixtures"
+    for ext in (".flac", ".ogg", ".opus", ".mid", ".midi", ".mp3", ".wav", ".m4a", ".m4b"):
+        fmt = formats.get(ext)
+        assert fmt is not None and fmt.kind == "audio"
+        if fmt.extractor:
+            assert fmt.extractor in formats.EXTRACTORS, ext
+    for ext, fname in fixtures.items():
+        fn = formats.EXTRACTORS[formats.get(ext).extractor]
+        out = fn(str(here / fname))
+        assert out.get("duration_ms") and 1900 <= out["duration_ms"] <= 2100, (ext, out)

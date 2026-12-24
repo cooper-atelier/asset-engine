@@ -11,6 +11,8 @@ via JSON output. `--db` works **before or after** the subcommand
 ae init [--db …]
 ae root add <name> <path> | root list | root remove <name> [--force]
 ae scan [root…] [--all] [--rehash] [--reextract] [--limit N] [--json]
+#  --reextract re-runs extractors on unchanged files (backfill); a full
+#  corpus pass is minutes-scale (63k files ≈ 1 min)
 ae adopt-manifest <manifest.jsonl> [--json]
 ae adopt-listscan <list-scan.json> [--root NAME] [--json]
 ae infer-relations [--rule NAME] [--dry-run] [--json]

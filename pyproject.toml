@@ -3,7 +3,7 @@ name = "asset-engine"
 version = "0.1.0"
 description = "Headless data-asset management engine for agents"
 readme = "README.md"
-license = "MIT"
+license = "LicenseRef-MITNC-1.1"
 requires-python = ">=3.12"
 dependencies = ["pillow"]
 

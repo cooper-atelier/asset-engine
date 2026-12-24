@@ -105,11 +105,11 @@ uv run pytest tests/ -q
 Fixture corpus: a generic book tree (source ebook, chapter md + translation,
 fig PNGs, manim render mp4, scripts, hardlink pair, version pair) —
 scan/classify/adopt/relations/search/optimize/MCP/import covered, plus
-committed real audio fixtures (vorbis-in-Ogg + FLAC) and regression
-suites keyed to seven review rounds (P0-1…P2-20, N1–N11, R3-1…R3-4,
-R4-1…R4-3, R5-1…R5-5, R6-1…R6-7, R7-1), format-registry guards, a
-write→read-back matrix, a seeded 150-step invariant sequence (edit/
-delete/restore/rollback/import/root-relink), a mixed-ops invariant
+committed real audio fixtures (vorbis-in-Ogg + FLAC + Opus) and regression
+suites keyed to eight review rounds (P0-1…P2-20, N1–N11, R3-1…R3-4,
+R4-1…R4-3, R5-1…R5-5, R6-1…R6-7, R7-1, R8-1…R8-2), format-registry
+guards, a write→read-back matrix, a seeded 150-step invariant sequence
+(edit/delete/restore/rollback/import/root-relink), a mixed-ops invariant
 gauntlet, a CLI↔MCP parity test, and query/ref fuzz.
 
 ## MCP
@@ -117,6 +117,13 @@ gauntlet, a CLI↔MCP parity test, and query/ref fuzz.
 `uv run ae mcp` — newline-delimited JSON-RPC 2.0 stdio, 14 tools
 (scan/search/get/tag/rate/relate/annotate/works/import/optimize_report/
 optimize_apply/stats/export_sidecars/db). Client registration in AGENTS.md.
+
+## License
+
+[MITNC-1.1](LICENSE) — MIT + No Capture. Source-available (not OSI): use,
+modify, and redistribute freely, with text-and-data-mining rights reserved
+against Excluded Parties (Section 2 of the license text). SPDX:
+`LicenseRef-MITNC-1.1`.
 
 ## Design provenance
 

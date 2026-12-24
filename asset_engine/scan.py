@@ -301,8 +301,13 @@ def _process_file(conn: sqlite3.Connection, root: dict, root_name: str, rel: str
     if not is_new:
         summary.updated += 1  # P2-18: new files count once (new), not twice
 
-    if is_new:
+    if is_new or reextract:
+        # R8-2: `--rehash` sends every file to the slow path (hit requires
+        # `not rehash`), which used to extract only is_new files — the flag
+        # combo silently no-op'd reextract. Extract whenever asked.
         extract_mod.extract_asset(conn, asset_id, path, ext)  # writes texts.body
+        if reextract:
+            summary.reextracted += 1
     classify_mod.classify_asset(conn, asset_id, root_name, rel, path)
     search_mod.upsert_fts_row(conn, asset_id)
 
