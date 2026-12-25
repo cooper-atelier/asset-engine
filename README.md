@@ -29,8 +29,10 @@ placement, metadata and a reviewable deposit report).
   groups: **CJK terms match FTS-prefix OR path/body LIKE** (mid-sentence
   recall — unicode61 tokens CJK runs whole), `--expand` bridges languages
   via tag aliases + an editable synonym table, `--media` presets
-  visual/audio kinds, weighted bm25 keeps photos from drowning in doc
-  bodies, and a zero-media hint nudges toward `--media`.
+  visual/audio kinds with a hero ×2 prior (book figures stop burying
+  real material), weighted bm25 + a description-layer bigram index keep
+  photos from drowning in doc bodies, and hints cover every zero-media
+  shape (buried / none / stale index / missing coverage).
 - **Optimize** — rule-proposed keep/demote decisions (renders demoted,
   generators protected, version chains superseded, OCR noise flagged, missing
   sources reported) staged as proposals an agent applies; optional quarantine
@@ -117,7 +119,7 @@ uv run ae import out/fig_*.png out/render.mp4 --root corpus \
 ## Tests
 
 ```sh
-uv run pytest tests/ -q        # 144 tests, seconds
+uv run pytest tests/ -q        # 157 tests, seconds
 ```
 
 Fixture corpus: a generic book tree (source ebook, chapter md + translation,

@@ -121,9 +121,39 @@ def _require_ref(conn, ref) -> int:
 
 # ------------------------------------------------------------------ dispatch
 
+def _save_db_config(dbp: str) -> str | None:
+    """R17-3: persist the DB path so any directory resolves it (the
+    no-database error names this file). Replaces/adds the `db = …` line,
+    keeps the rest of the config."""
+    cfg = os.path.expanduser("~/.config/asset-engine/config")
+    try:
+        os.makedirs(os.path.dirname(cfg), exist_ok=True)
+        lines: list[str] = []
+        seen = False
+        if os.path.exists(cfg):
+            with open(cfg, encoding="utf-8") as f:
+                for line in f:
+                    if line.strip().startswith("db") and "=" in line:
+                        lines.append(f"db = {dbp}\n")
+                        seen = True
+                    else:
+                        lines.append(line)
+        if not seen:
+            lines.append(f"db = {dbp}\n")
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+        return cfg
+    except OSError:
+        return None
+
+
 def _cmd_init(conn, args) -> int:
-    _out(args, {"db": _db_path(args), "db_version": dbmod.db_version(conn),
-                "schema_version": dbmod.SCHEMA_VERSION})
+    dbp = _db_path(args)
+    saved = None
+    if not getattr(args, "no_save_config", False):
+        saved = _save_db_config(dbp)
+    _out(args, {"db": dbp, "db_version": dbmod.db_version(conn),
+                "schema_version": dbmod.SCHEMA_VERSION, "config_saved": saved})
     return 0
 
 
@@ -245,6 +275,7 @@ def _cmd_search(conn, args) -> int:
         publishable=args.publishable,
         exclude_kind=args.exclude_kind,
         media=args.media,
+        hero=args.hero,
         substring=args.substring,
         expand=args.expand,
         limit=args.limit,
@@ -782,9 +813,12 @@ def _cmd_facets(conn, args) -> int:
 
 def _cmd_sheet(conn, args) -> int:
     """D4: Pillow contact sheet — refs, or a filtered selection."""
-    if args.refs:
+    # R17-2: --refs is an alias for the positional refs (agents kept
+    # trying the flag first); positional wins when both are given.
+    refs = args.refs or getattr(args, "refs_opt", None) or []
+    if refs:
         items, errors = [], []
-        for ref in args.refs:
+        for ref in refs:
             aid = search_mod.resolve_ref(conn, ref)
             if aid is None:
                 errors.append({"ref": ref, "error": "unresolved ref"})
@@ -992,7 +1026,11 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--db", default=argparse.SUPPRESS,
                         help=f"DB path (env AE_DB, default {DEFAULT_DB})")
 
-    sub.add_parser("init", parents=[common], help="create/migrate the database")
+    ip = sub.add_parser("init", parents=[common],
+                        help="create/migrate the database; saves the DB path "
+                            "to ~/.config/asset-engine/config (R17-3)")
+    ip.add_argument("--no-save-config", action="store_true",
+                    help="do not persist the DB path to the user config")
 
     rp = sub.add_parser("root", parents=[common], help="manage roots")
     rsub = rp.add_subparsers(dest="root_command", required=True)
@@ -1042,14 +1080,15 @@ def build_parser() -> argparse.ArgumentParser:
   ae search --tag seal --kind photo,plate --rating-min 4
 
 --json (and the MCP search tool) return one shape:
-  {"rows": [{"asset_id": 1, "path": "...", "kind": "photo",
-             "category": "photos", "tags": ["seal"], "score": -3.2,
-             "snippet": "...", "sha256": "...", "bytes": 123, ...}],
+  {"rows": [{"asset_id": 1, "name": "seal-01.jpg", "path": "...",
+             "kind": "photo", "category": "photos", "tags": ["seal"],
+             "score": -3.2, "snippet": "...", "sha256": "...", ...}],
    "hints": ["20 media hits in the full result set -- try --media ..."],
-   "media_hits": 20}
-Row fields: asset_id, path, sha256, bytes, ext, category, kind, subtype,
-topic, project, status, lifecycle, rating, width, height, duration_ms,
-tags, score, snippet.""")
+   "media_hits": 20, "hero_hits": 3}
+media_hits/hero_hits are full-set counts (null when the hint gate is
+off; hero_hits needs --media/--hero). Row fields: asset_id, name, path,
+sha256, bytes, ext, category, kind, subtype, topic, project, status,
+lifecycle, rating, width, height, duration_ms, tags, score, snippet.""")
     sp.add_argument("--query")
     sp.add_argument("--tag", action="append", dest="tags")
     sp.add_argument("--tag-ns")
@@ -1073,7 +1112,13 @@ tags, score, snippet.""")
                          "category acts as --category (R13-3)")
     sp.add_argument("--exclude-kind", action="append")
     sp.add_argument("--media", action="store_true",
-                    help="preset: visual/audio kinds only (D1)")
+                    help="preset: visual/audio kinds only (D1) — photo, "
+                         "plate, image, vector, animation, video, font, "
+                         "music; hero kinds (photo/plate/vector) get the "
+                         "x2 prior (R17-1)")
+    sp.add_argument("--hero", action="store_true",
+                    help="preset: hero kinds only — photo/plate/vector "
+                         "(R17-1; the media preset with the prior)")
     sp.add_argument("--substring", action="store_true",
                     help="LIKE fallback for every term, not just CJK (R12-1)")
     sp.add_argument("--expand", action="store_true",
@@ -1338,7 +1383,11 @@ tags, score, snippet.""")
 
     shp = sub.add_parser("sheet", parents=[common],
                          help="Pillow contact sheet (D4): refs or a filtered selection")
-    shp.add_argument("refs", nargs="*")
+    shp.add_argument("refs", nargs="*",
+                     help="asset refs (positional; --refs is an alias — "
+                          "positional wins when both are given)")
+    shp.add_argument("--refs", nargs="*", dest="refs_opt",
+                     help="alias for the positional refs")
     shp.add_argument("--category")
     shp.add_argument("--kind")
     shp.add_argument("--query")

@@ -114,6 +114,17 @@ SYNONYMS: dict[str, list[str]] = {
     "拱顶": ["vault", "arch"],
     "羊皮纸": ["parchment", "vellum"],
     "泥金装饰": ["illuminated", "illumination"],
+    # agent feedback round 2 (③): the terms that came back empty on the
+    # 大学起源 episodes — the starter is a floor, extend via
+    # ~/.config/asset-engine/synonyms.json or `ae tag alias add`
+    "七艺": ["seven arts", "liberal arts", "trivium", "quadrivium"],
+    "universitas": ["university", "studium", "college"],
+    "lecture": ["classroom", "lecturer", "teaching", "school"],
+    "课堂": ["classroom", "lecture", "teaching"],
+    "map": ["plan", "mappa", "carte"],
+    "地图": ["map", "plan", "mappa"],
+    "Abelard": ["阿贝拉尔", "eloise", "sic et non"],
+    "bull": ["bulla", "seal", "papal"],
 }
 
 

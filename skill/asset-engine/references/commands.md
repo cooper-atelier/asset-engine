@@ -19,7 +19,11 @@ ae infer-relations [--rule NAME] [--dry-run] [--json]
 ae search [--query T] [--tag T]… [--tag-ns NS] [--tag-not T]… [--category C] [--kind K]
           [--subtype S] [--topic T] [--project P] [--root R] [--license L] [--status S]
           [--lifecycle L] [--rating-min R] [--min-bytes N] [--max-bytes N] [--has-dims]
-          [--publishable] [--limit N] [--offset N] [--json]
+          [--publishable] [--exclude-kind K] [--media] [--hero] [--substring] [--expand]
+          [--limit N] [--offset N] [--json]
+          # --media: photo/plate/image/vector/animation/video/font/music with the
+          # hero x2 prior (R17-1); --hero: photo/plate/vector only; --json ->
+          # {rows, hints, media_hits, hero_hits}
 ae get <ref> [--json]
 ae path <ref> [--json]
 ae tags [--namespace NS] [--query T] [--asset <ref>] [--json]
@@ -50,7 +54,11 @@ ae similar <ref> [--threshold N] [--limit N] [--all] [--json]
 ae export-sidecars [--root R] [--out DIR] [--dry-run] [--only-tagged] [--skip-kinds a,b] [--json]
 ae import-sidecars [--root R] [--out DIR] [--dry-run] [--json]
 ae db info | db reindex-fts [--json] | db check-fts [--json]
-           | db gc [--days N] [--dry-run] [--json]
+          | db gc [--days N] [--dry-run] [--json]
+ae sheet <refs…> | sheet --refs <refs…> [--category C] [--kind K] [--query Q]
+          [--limit N] [--cols N] [--thumb PX] --out FILE [--json]
+ae init [--db PATH] [--no-save-config] [--json]   # saves db = <path> to
+          # ~/.config/asset-engine/config (R17-3) so any dir resolves it
 ae import <paths…> [--root R] [--to RELDIR] [--work ID] [--role R] [--tag T]…
            [--topic T] [--project P] [--license L] [--credit S]
            [--link hardlink|copy|move] [--report OUT] [--dropped FILE]

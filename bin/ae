@@ -1,0 +1,5 @@
+#!/bin/sh
+# Global shim (R17-3): run `ae` from any directory against this checkout.
+# The DB resolves via the walk-up rule (or ~/.config/asset-engine/config
+# after `ae init`). For a truly global `ae`: uv tool install -e <repo>.
+exec uv run --directory "$(cd "$(dirname "$0")/.." && pwd)" ae "$@"

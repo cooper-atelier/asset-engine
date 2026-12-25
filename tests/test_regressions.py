@@ -1087,13 +1087,20 @@ def test_d1_media_hint_and_flags(env):
     resp = search_mod.search_response(env.conn, query="拱顶", limit=100)
     assert resp["media_hits"] == 0
     assert resp["hints"] and "0 media hits" in resp["hints"][0]
-    # the hint gate closes when a media/category/kind filter is present
+    # R13/R17: the media preset now COMPUTES the counts (the gate used to
+    # exclude it) — 0 media under the preset is the R17-4a shape: the
+    # corpus lacks the subject, fetch externally
     resp2 = search_mod.search_response(env.conn, query="拱顶", media=True, limit=100)
-    assert resp2["media_hits"] is None and resp2["hints"] == []
+    assert resp2["media_hits"] == 0 and resp2["hero_hits"] == 0
+    assert resp2["hints"] and "fetch externally" in resp2["hints"][0]
+    # the gate still closes for category/kind filters
+    resp3 = search_mod.search_response(env.conn, query="拱顶", kind=["image"],
+                                       limit=100)
+    assert resp3["media_hits"] is None and resp3["hints"] == []
     mrows = search_mod.search(env.conn, media=True, limit=200)
     assert mrows and all(r["kind"] in search_mod.MEDIA_KINDS for r in mrows)
-    assert search_mod.media_hint("拱顶", mrows, 0, category=None, kind=None,
-                                 exclude_kind=None, media=False) is None
+    assert search_mod.media_hint("拱顶", mrows, 0, None, category=None,
+                                 kind=None, exclude_kind=None) is None
     krows = search_mod.search(env.conn, kind="image,doc", limit=200)
     assert krows and {r["kind"] for r in krows} <= {"image", "doc"}
     krows2 = search_mod.search(env.conn, kind=["image", "doc"], limit=200)
@@ -1550,3 +1557,172 @@ def test_r15_search_help_examples(capsys):
     assert ei.value.code == 0
     out = capsys.readouterr().out
     assert "examples:" in out and "media_hits" in out and "--expand" in out
+
+# ------------------------------------------------------------------ R16/R17 (rounds 13-14)
+
+def test_r16_1_zero_row_hints(env):
+    """R16-1 [P3]: a zero-row query still gets guidance — the --tag shape
+    names tag/coverage/index causes; the plain shape names coverage or
+    external fetch. (The hint gate used to require rows.)"""
+    fig = env.asset_at("book/fig/fig01.png")
+    dbmod.add_tag(env.conn, fig, "cathedral")
+    env.conn.commit()
+    resp = search_mod.search_response(env.conn, query="zzz-nonexistent",
+                                      tags=["cathedral"], limit=20)
+    assert resp["rows"] == []
+    h = resp["hints"][0]
+    assert "0 rows" in h and "cathedral" in h and "check-fts" in h
+    resp2 = search_mod.search_response(env.conn, query="zzz-nonexistent",
+                                       limit=20)
+    assert resp2["rows"] == []
+    h2 = resp2["hints"][0]
+    assert "synonyms.json" in h2 and "ae import" in h2
+
+
+def test_r17_1_hero_prior(env):
+    """R17-1 [P2]: the media/hero preset multiplies hero kinds' scores by
+    2 — a photo with a weaker bm25 outranks an image with a stronger one
+    (the real-corpus case: Paris photo 54 #33 -> #1 of 340). hero_hits
+    reports the full-set hero count; --hero narrows to hero kinds."""
+    (env.root / "hero-img.md").write_text("拱顶与拱顶的记述\n", encoding="utf-8")
+    (env.root / "hero-photo.md").write_text("拱顶记述\n", encoding="utf-8")
+    scan_mod.scan(env.conn, roots=["corpus"])
+    a = env.asset_at("hero-img.md")     # tf-2, stronger raw bm25
+    b = env.asset_at("hero-photo.md")   # tf-1, hero (photo)
+    env.conn.execute("UPDATE assets SET kind='image', category='figures' "
+                     "WHERE asset_id=?", (a,))
+    env.conn.execute("UPDATE assets SET kind='photo', category='photos' "
+                     "WHERE asset_id=?", (b,))
+    env.conn.commit()
+    search_mod.refresh_fts(env.conn, [a, b])
+    env.conn.commit()
+    plain = search_mod.search(env.conn, query="拱顶", limit=10)
+    order = {r["asset_id"]: i for i, r in enumerate(plain)}
+    assert order[a] < order[b]               # tf-2 wins on raw bm25
+    boosted = search_mod.search(env.conn, query="拱顶", media=True, limit=10)
+    assert boosted[0]["asset_id"] == b       # x2 prior flips it
+    resp = search_mod.search_response(env.conn, query="拱顶", media=True,
+                                      limit=10)
+    assert resp["hero_hits"] == 1            # only the photo is hero
+    hero = search_mod.search(env.conn, query="拱顶", hero=True, limit=10)
+    assert [r["asset_id"] for r in hero] == [b]
+
+
+def test_r17_1_name_field(env):
+    """Agent feedback (round 2, item 6): rows carry `name` = basename."""
+    rows = search_mod.search(env.conn, limit=10)
+    assert rows
+    for r in rows:
+        assert r["name"] == os.path.basename(r["path"])
+
+
+def test_r17_2_sheet_refs_alias(env, capsys):
+    """R17-2 [P3]: sheet --refs aliases the positional refs."""
+    fig = env.asset_at("book/fig/fig01.png")
+    scan = env.asset_at("book/fig/scan01.png")
+    out = str(env.tmp_path / "sheet17.jpg")
+    assert cli_mod.main(["sheet", "--refs", str(fig), "--out", out,
+                         "--db", _db(env)]) == 0
+    assert os.path.exists(out)
+    out2 = str(env.tmp_path / "sheet17b.jpg")
+    assert cli_mod.main(["sheet", str(fig), str(scan), "--out", out2,
+                         "--db", _db(env)]) == 0
+    assert os.path.exists(out2)
+
+
+def test_r17_3_init_saves_config(tmp_path, monkeypatch, capsys):
+    """R17-3 [P3]: ae init persists the DB path to ~/.config/asset-engine/
+    config (any directory resolves it); --no-save-config opts out."""
+    fakehome = tmp_path / "home17"
+    fakehome.mkdir()
+    monkeypatch.setenv("HOME", str(fakehome))
+    monkeypatch.delenv("AE_DB", raising=False)
+    db2 = str(tmp_path / "cfgdb" / "assets.db")
+    assert cli_mod.main(["init", "--db", db2]) == 0
+    cfg = fakehome / ".config" / "asset-engine" / "config"
+    assert cfg.exists() and f"db = {db2}" in cfg.read_text()
+    # a second init without --db resolves via the saved config
+    assert cli_mod.main(["init"]) == 0
+    assert f"db = {db2}" in cfg.read_text()   # line replaced, not doubled
+    # --no-save-config leaves the file untouched (the DB itself is still
+    # created)
+    db3 = str(tmp_path / "cfgdb2" / "assets.db")
+    assert cli_mod.main(["init", "--db", db3, "--no-save-config"]) == 0
+    assert f"db = {db2}" in cfg.read_text()
+    assert os.path.exists(db3)
+    capsys.readouterr()
+
+
+def test_r17_bigram_desc_index(env):
+    """R13 §2.3: the description-layer bigram index — an adopted
+    description whose CJK run sits mid-sentence (the whole-run token
+    probe misses it) scores via the bigram phrase instead of falling
+    into the unscored LIKE tier; reindex_fts rebuilds the table."""
+    fig = env.asset_at("book/fig/fig01.png")
+    man = env.tmp_path / "desc17.jsonl"
+    # description only (no title) — the body must not start with the term,
+    # or the sentence-initial probe would mask the desc probe
+    man.write_text(json.dumps({"source_path": "book/fig/fig01.png",
+                               "description": "这一章讲的是玫瑰窗的起源"}) + "\n",
+                   encoding="utf-8")
+    r = adopt.adopt_manifest(env.conn, str(man))
+    assert r["matched"] == 1
+    assert env.conn.execute(
+        "SELECT COUNT(*) FROM assets_desc_fts").fetchone()[0] == 1
+    rows = search_mod.search(env.conn, query="玫瑰窗", limit=10)
+    row = next(x for x in rows if x["asset_id"] == fig)
+    assert row["score"] is not None        # desc bm25 — was the NULL tier
+    # mid-run substring: single bigram phrase
+    rows2 = search_mod.search(env.conn, query="瑰窗", limit=10)
+    assert any(x["asset_id"] == fig for x in rows2)
+    search_mod.reindex_fts(env.conn)
+    assert env.conn.execute(
+        "SELECT COUNT(*) FROM assets_desc_fts").fetchone()[0] == 1
+
+
+def test_r17_v3_migration_populates(env):
+    """R13 §2.3: an existing v2 DB gets assets_desc_fts through the v3
+    migration, populated from the desc layer."""
+    fig = env.asset_at("book/fig/fig01.png")
+    man = env.tmp_path / "desc17v3.jsonl"
+    man.write_text(json.dumps({"source_path": "book/fig/fig01.png",
+                               "description": "拱顶的记述"}) + "\n",
+                   encoding="utf-8")
+    assert adopt.adopt_manifest(env.conn, str(man))["matched"] == 1
+    env.conn.execute("DROP TABLE assets_desc_fts")   # simulate a v2 DB
+    env.conn.execute("UPDATE schema_meta SET value='2' WHERE key='DB_VERSION'")
+    env.conn.commit()
+    conn2 = dbmod.init_db(_db(env))
+    assert dbmod.db_version(conn2) == 3
+    assert conn2.execute(
+        "SELECT COUNT(*) FROM assets_desc_fts").fetchone()[0] == 1
+    conn2.close()
+
+
+def test_r13_like_tier_ranked_by_evidence(env):
+    """R13 §2.3: two LIKE-only rows (probe AND desc both miss) rank by
+    field evidence — a path hit outranks a body-only hit for the same
+    term, instead of both sorting by asset_id. The term 成墙 hides inside
+    the path token 砌成墙 and a whole-sentence body run, so neither row
+    gets a bm25 score."""
+    (env.root / "dir17").mkdir()
+    (env.root / "dir17" / "砌成墙.png").write_bytes(_solid_png((10, 20, 30)))
+    (env.root / "wall17.md").write_text("讲的是砌成墙的过程\n", encoding="utf-8")
+    scan_mod.scan(env.conn, roots=["corpus"])
+    b = env.asset_at("dir17/砌成墙.png")    # path-only match (evidence 5)
+    a = env.asset_at("wall17.md")           # body-only match (evidence 1)
+    rows = search_mod.search(env.conn, query="成墙", limit=10)
+    ids = [r["asset_id"] for r in rows]
+    assert a in ids and b in ids             # LIKE recall both
+    assert ids.index(b) < ids.index(a)       # path evidence > body
+
+
+def test_r17_mcp_hero_and_shape(env):
+    """MCP search: hero param + the {rows, hints, media_hits, hero_hits}
+    shape; unknown-key guard still holds."""
+    resp = mcp_mod.TOOL_FUNCS["search"](env.conn, {"query": "椭圆",
+                                                   "media": True, "limit": 5})
+    assert set(resp) == {"rows", "hints", "media_hits", "hero_hits"}
+    hero = mcp_mod.TOOL_FUNCS["search"](env.conn, {"query": "椭圆",
+                                                   "hero": True, "limit": 5})
+    assert all(r["kind"] in search_mod.HERO_KINDS for r in hero["rows"])

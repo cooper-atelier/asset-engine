@@ -58,10 +58,12 @@ checkout, and `uv tool install -e <engine-path>` gives a global `ae`.
 1. `ae facets --json` — what category/kind/topic/project/tag values exist
    (don't guess filter strings).
 2. Look for material: `ae search --media --query <terms> --limit 20 --json`
-   (`--media` = visual/audio kinds; weighted bm25 keeps docs from drowning
-   photos; when the page shows no media, `media_hits` in the JSON counts
-   the media in the FULL hit set and the hint says how many are buried
-   below — R14-1). Chinese queries work (R12-1 recall fix); cross-language
+   (`--media` = visual/audio kinds; hero kinds photo/plate/vector get the
+   ×2 prior so book figures stop burying real material — R17-1; `--hero`
+   narrows to hero kinds; `media_hits`/`hero_hits` in the JSON count the
+   FULL hit set, and the hint says which way to go: buried media →
+   `--media`/`--hero`, zero media → the corpus lacks the subject, fetch
+   externally). Chinese queries work (R12-1 recall fix); cross-language
    gaps: `--expand` ORs `rules.SYNONYMS` + tag aliases — extend via
    `~/.config/asset-engine/synonyms.json` (term → [synonyms]) or
    `ae tag alias add <alias> <target>`. `--tag <term>` with 0 media hits
@@ -86,6 +88,12 @@ yourself and bring back URL + license declaration) —
 `ae import /tmp/x.jpg --root <R> --license "CC BY-SA 4.0" --credit "<author/URL>"
 --tag … [--work <id> --role source] --dry-run` → real. Rights/provenance
 record automatically; sha256 dedupe skips what's already in.
+Commons 429s are rate limits, not library gaps (agent feedback ③/④):
+exponential backoff 1/2/4/8 s + jitter, a `User-Agent` header, and a
+sha256-of-URL cache of downloaded files (skip the request when the cache
+has it). Wikipedia REST `page/media-list/<title>` + `Special:FilePath`
+is the workaround when `list=search` throttles; small categories
+(e.g. `Seals of the University of Paris`) are goldmines — all-PD sets.
 
 **Caption hero assets (L0)** — no embeddings in the engine; semantic search
 is external. A VLM/LLM pass over the visual heroes (photos/plates/svg):

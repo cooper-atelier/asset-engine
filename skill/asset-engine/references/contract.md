@@ -29,17 +29,30 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
   prefix probe only hits sentence-initial positions; the LIKE fallback
   (`%term%`, escaped, against `locations.path` + `texts.body`) restores
   mid-sentence recall (R12-1: without it, CJK recall was 10–30%).
-  `--expand` additionally ORs the term's `tag_aliases` targets +
-  `rules.SYNONYMS` (bidirectional, editable CN/EN starter table) merged
-  with `~/.config/asset-engine/synonyms.json` (same shape, extend-not-
-  replace; `ae tag alias add` is the per-tag alternative), LIKE against
-  path/body/**tags** (R12-2 cross-language bridge).
-- Ranking: weighted `bm25(assets_fts, 5, 8, 2, 1)` over path/tags/facets/
-  body (R12-3: long doc bodies no longer drown tag-only media); LIKE-only
-  rows sort last. Snippets from `texts.body`, final page only.
+   `--expand` additionally ORs the term's `tag_aliases` targets +
+   `rules.SYNONYMS` (bidirectional, editable CN/EN starter table) merged
+   with `~/.config/asset-engine/synonyms.json` (same shape, extend-not-
+   replace; `ae tag alias add` is the per-tag alternative), LIKE against
+   path/body/**tags** (R12-2 cross-language bridge).
+   **Description-layer bigram index** (R13 §2.3, schema v3): CJK terms
+   also probe `assets_desc_fts` — adopted descriptions (`meta.manifest_desc`
+   /`meta.okf`) + tags + path with CJK runs pre-split into overlapping
+   bigrams — so mid-run CJK matches score via bm25 instead of the LIKE
+   scan (book bodies stay on LIKE; the index is the few-MB description
+   layer). Kept in sync by `refresh_fts`/`reindex_fts`.
+- Ranking: score = `bm25(assets_fts, 5, 8, 2, 1)` + `bm25(assets_desc_fts,
+  8)`, NULL only when neither index matched (R12-3: long doc bodies no
+  longer drown tag-only media). The LIKE-only tier ranks by a synthetic
+  score — per-term idf × binary field evidence (tag name 8 > path 5 >
+  body 1) — instead of `asset_id` (R13 §2.3: 86–91% of CJK hits carry no
+  bm25 score). `--media`/`--hero` multiply hero kinds (photo/plate/
+  vector) by 2 (R17-1: Paris photo #33 → #1). Rows carry `name`
+  (basename) alongside `path`. Snippets from `texts.body`, final page
+  only.
 - `--media`: preset `kind IN (photo, plate, image, vector, animation,
-  video, font, music)`. `--kind` accepts repeated/comma values, and a
-  value naming a **category** acts as `--category` (R13-3);
+  video, font, music)`; `--hero`: the same narrowed to photo/plate/
+  vector. `--kind` accepts repeated/comma values, and a value naming a
+  **category** acts as `--category` (R13-3);
   `--exclude-kind` subtracts; commas split inside list elements too
   (`--kind photo,plate`, R14-6). When a free-text query with no media
   filter returns rows whose PAGE shows no media kind, the hint counts the
@@ -52,9 +65,14 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
   `texts.body`) or a term with no coverage (`ae tag alias add` /
   `synonyms.json`) — R15-2.
 - Response shape (CLI `--json` **and** MCP `search` — R14-5):
-  `{"rows": [...], "hints": [...], "media_hits": N|null}` — `media_hits`
-  is the full-set count, computed only when the hint gate applies
-  (unfiltered free-text query, rows present), else `null`.
+  `{"rows": [...], "hints": [...], "media_hits": N|null,
+  "hero_hits": N|null}` — both counts are full-set (a media/hero preset
+  computes them even at zero rows; `hero_hits` needs the preset), else
+  `null`. Hints cover every zero-media shape (R16-1/R17-4): zero rows
+  (--tag guidance / coverage / external fetch), `media_hits == 0`
+  (corpus lacks the subject → fetch externally), `hero_hits == 0`
+  (book figures dominate → `--hero`), hero buried (→ `--hero`),
+  `--tag` active (stale index / missing coverage).
 - Enum-ish filters validate up front: unknown `--root`/`--category`/… →
   `error: unknown …` (exit 2), not an empty list.
 - Default excludes `status='missing'` (ghosts — no path to open); opt in

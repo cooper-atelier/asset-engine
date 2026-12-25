@@ -19,7 +19,7 @@ import sqlite3
 
 from .model import SOURCE_RANK, norm_tag, split_tag, tag_display
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _FTS_DDL = """
 CREATE VIRTUAL TABLE assets_fts USING fts5(
@@ -32,6 +32,16 @@ CREATE VIRTUAL TABLE assets_fts USING fts5(
 -- sqlite build since FTS5 landed; sqlite 3.53.1 in the uv-managed 3.12
 -- registers ascii/porter/unicode61 but not unicode64. Same CJK/diacritic
 -- behavior (CJK runs tokenize whole; prefix match works).
+"""
+
+# v3 (R13 §2.3): the description-layer bigram index — adopted descriptions
+# (meta.manifest_desc / meta.okf) + tags + path, CJK runs pre-split into
+# overlapping bigrams by search.bigram_tokens, so mid-run CJK matches
+# score via bm25 instead of the 151 MB texts.body LIKE scan. Book bodies
+# stay on LIKE; this table is the few-MB description layer.
+_DESC_FTS_DDL = """
+CREATE VIRTUAL TABLE IF NOT EXISTS assets_desc_fts USING fts5(
+  desc_text, content='', contentless_delete=1, tokenize='unicode61');
 """
 
 _DDL_V1 = """
@@ -199,6 +209,20 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v3(conn: sqlite3.Connection) -> None:
+    """v2 -> v3: description-layer bigram index (R13 §2.3). Existing DBs
+    get the table + a full populate (reindex_desc); fresh DBs reach it
+    through the same migrate() chain."""
+    conn.executescript(_DESC_FTS_DDL)
+    from . import search
+
+    search.reindex_desc(conn)
+    conn.execute(
+        "INSERT INTO schema_meta(key, value) VALUES('DB_VERSION', '3') "
+        "ON CONFLICT(key) DO UPDATE SET value='3'"
+    )
+
+
 def connect(path: str | os.PathLike) -> sqlite3.Connection:
     path = str(path)
     if path != ":memory:":
@@ -235,6 +259,8 @@ def migrate(conn: sqlite3.Connection) -> int:
             )
     if current < 2:
         _migrate_v2(conn)
+    if current < 3:
+        _migrate_v3(conn)
     conn.commit()
     return max(current, SCHEMA_VERSION)
 
@@ -358,10 +384,14 @@ def gc_assets(conn: sqlite3.Connection, days: int = 30, dry_run: bool = False) -
             ids + ids,
         ).fetchone()[0]
         rows_will_delete["assets_fts"] = len(ids)
+        rows_will_delete["assets_desc_fts"] = conn.execute(
+            f"SELECT COUNT(*) FROM assets_desc_fts WHERE rowid IN "
+            f"({','.join('?' * len(ids))})", ids).fetchone()[0]
     if not dry_run and ids:
         q = ",".join("?" * len(ids))
         conn.execute(f"DELETE FROM scan_state WHERE asset_id IN ({q})", ids)
         conn.execute(f"DELETE FROM assets_fts WHERE rowid IN ({q})", ids)
+        conn.execute(f"DELETE FROM assets_desc_fts WHERE rowid IN ({q})", ids)
         conn.execute(f"DELETE FROM assets WHERE asset_id IN ({q})", ids)
         conn.commit()
     result = {"collected": len(ids), "dry_run": dry_run, "days": days,

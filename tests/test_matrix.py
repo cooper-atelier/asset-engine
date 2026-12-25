@@ -44,7 +44,7 @@ def test_write_readback_matrix(env, capsys):
     # ---- tag remove -> gone -------------------------------------------
     run("tag", "remove", fig, "matrix-tag")
     assert run("search", "--tag", "matrix-tag", "--json") == {
-        "rows": [], "hints": [], "media_hits": None}
+        "rows": [], "hints": [], "media_hits": None, "hero_hits": None}
 
     # ---- alias add -> search --tag <alias> + --tag-not (R5-1) ----------
     run("tag", "add", fig, "style:gothic")

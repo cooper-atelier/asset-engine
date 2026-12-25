@@ -20,18 +20,25 @@ Free text — per whitespace term, each its own AND-combined group:
   CN/EN starter table) — the cross-language bridge (R12-2/D2).
 - ``"`` inside a term is doubled for the FTS string; ``%``/``_``/``\\``
   escaped for LIKE (P0-2/P0-3).
-- Ranking: weighted ``bm25(assets_fts, 5, 8, 2, 1)`` over path/tags/facets/
-  body (R12-3: long doc bodies no longer drown tag-only media); LIKE-only
-  rows sort last. Snippets are built in Python from ``texts.body`` for the
-  final page only (P2-15).
-- ``--media``: preset ``kind IN`` the visual/audio set; when a query runs
-  unfiltered and returns zero media rows, ``media_hint()`` suggests it
-  (D1; the CLI prints the hint, JSON carries ``hints``).
+- Ranking (R13 §2.3): score = ``bm25(assets_fts, 5, 8, 2, 1)`` +
+  ``bm25(assets_desc_fts, 8)``, NULL only when neither index matched
+  (R12-3: long doc bodies no longer drown tag-only media); the LIKE-only
+  tier ranks by ``_rank_score`` (per-term idf × field evidence: tag >
+  path > body) instead of ``asset_id``. CJK terms also probe the
+  description-layer bigram index (``bigram_tokens``/``bigram_phrase``,
+  schema v3) so mid-run CJK matches score via bm25. Snippets are built
+  in Python from ``texts.body`` for the final page only (P2-15).
+- ``--media``/``--hero``: kind presets; hero kinds (photo/plate/vector)
+  get the ×2 prior under either (R17-1). ``media_hint()`` covers every
+  zero-media shape — buried media, zero media (fetch externally), stale
+  index, missing coverage, zero rows (D1/R14-1/R16-1/R17-4; the CLI
+  prints the hint, JSON carries ``hints``/``media_hits``/``hero_hits``).
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sqlite3
@@ -47,7 +54,16 @@ from .model import norm_tag, split_tag
 # longer drown tag-only media).
 MEDIA_KINDS = ("photo", "plate", "image", "vector", "animation", "video",
                "font", "music")
+# R17-1: the "real source material" tier inside --media — book figures
+# (kind=image) bury photo/plate/vector otherwise (Paris: photo 54 ranked
+# 33rd of 340 media hits). The media/hero preset multiplies hero rows'
+# scores by 2 (negative bm25 -> more negative -> ranked higher).
+HERO_KINDS = ("photo", "plate", "vector")
 BM25 = "bm25(assets_fts, 5.0, 8.0, 2.0, 1.0)"
+BM25_DESC = "bm25(assets_desc_fts, 8.0)"
+# Evidence weights for the LIKE-only rank score (R13 §2.3): mirror the
+# bm25 column weights — a term in a tag name beats a path beat a body.
+EV_TAG, EV_PATH, EV_BODY = 8.0, 5.0, 1.0
 
 
 def _as_list(v) -> list[str]:
@@ -71,6 +87,66 @@ _CJK_RANGES = ((0x4E00, 0x9FFF), (0x3400, 0x4DBF), (0xF900, 0xFAFF),
 
 def _has_cjk(term: str) -> bool:
     return any(lo <= ord(ch) <= hi for ch in term for lo, hi in _CJK_RANGES)
+
+
+def _is_cjk(ch: str) -> bool:
+    return any(lo <= ord(ch) <= hi for lo, hi in _CJK_RANGES)
+
+
+def bigram_tokens(text: str) -> str:
+    """Index side of the description-layer bigram index (R13 §2.2/§2.3):
+    each CJK run becomes its overlapping 2-char bigrams (space-joined, so
+    unicode61 keeps them as separate tokens); everything else passes
+    through. ``玫瑰窗`` -> ``玫瑰 瑰窗`` — a query bigram phrase then
+    matches mid-run, which the whole-run unicode61 token cannot."""
+    out: list[str] = []
+    run: list[str] = []
+    word: list[str] = []
+
+    def flush_run() -> None:
+        if len(run) == 1:
+            out.append(run[0])
+        elif run:
+            out.extend(run[i] + run[i + 1] for i in range(len(run) - 1))
+        run.clear()
+
+    def flush_word() -> None:
+        if word:
+            out.append("".join(word))
+            word.clear()
+
+    for ch in text:
+        if _is_cjk(ch):
+            flush_word()
+            run.append(ch)
+        else:
+            flush_run()
+            word.append(ch)
+    flush_run()
+    flush_word()
+    return " ".join(out)
+
+
+def bigram_phrase(term: str) -> str | None:
+    """Query side: CJK runs -> adjacency-joined bigram phrases
+    (``玫瑰窗`` -> ``"玫瑰" "瑰窗"``); multiple runs AND-joined; None when
+    no run has length >= 2 (single chars stay on the LIKE path)."""
+    parts: list[str] = []
+    run: list[str] = []
+
+    def flush() -> None:
+        if len(run) >= 2:
+            parts.append(" ".join(f'"{run[i] + run[i + 1]}"'
+                                  for i in range(len(run) - 1)))
+        run.clear()
+
+    for ch in term:
+        if _is_cjk(ch):
+            run.append(ch)
+        else:
+            flush()
+    flush()
+    return " AND ".join(parts) if parts else None
 
 
 def _like_frag(t: str, tags: bool = False) -> tuple[str, list[str]]:
@@ -122,18 +198,32 @@ def _hint_gate(filters: dict, rows: list) -> bool:
                 and not _as_list(filters.get("exclude_kind")))
 
 
-def media_hits(conn: sqlite3.Connection, *, query=None, substring=False,
-               expand=False, **filters) -> int:
-    """R14-1: count of MEDIA_KINDS hits over the FULL hit set (same filters
-    + query terms, no pagination) — the zero-media hint must not lie about
-    the page when the media hits are ranked below it."""
+def _preset_gate(filters: dict) -> bool:
+    """Free-text query without category/kind/exclude filters (R17-1) —
+    the shape media_hits/hero_hits describe. Rows may be EMPTY: a
+    zero-row --media query is exactly when the agent needs the count
+    (R16-1/R17-4)."""
+    return bool(filters.get("query")
+                and not filters.get("category")
+                and not _as_list(filters.get("kind"))
+                and not _as_list(filters.get("exclude_kind")))
+
+
+_HIT_FILTER_KEYS = ("category", "kind", "exclude_kind", "media", "hero",
+                    "subtype", "topic", "project", "status", "lifecycle",
+                    "rating_min", "min_bytes", "max_bytes", "has_dims",
+                    "root", "license", "publishable", "tags", "tag_not",
+                    "tag_ns")
+
+
+def _hit_count(conn: sqlite3.Connection, kinds, *, query=None,
+               substring=False, expand=False, **filters) -> int:
+    """Count of `kinds` over the FULL hit set (same filters + query terms,
+    no pagination) — media_hits (R14-1) and hero_hits (R17-1) share this."""
     conds, params = _filter_where(conn, **{
-        k: v for k, v in filters.items()
-        if k in ("category", "kind", "exclude_kind", "media", "subtype", "topic",
-                 "project", "status", "lifecycle", "rating_min", "min_bytes",
-                 "max_bytes", "has_dims", "root", "license", "publishable",
-                 "tags", "tag_not", "tag_ns")})
-    fts_conds, group_parts, like_parts, _ = _query_groups(conn, query, substring, expand)
+        k: v for k, v in filters.items() if k in _HIT_FILTER_KEYS})
+    fts_conds, group_parts, like_parts, _, _ = _query_groups(
+        conn, query, substring, expand)
     cond_sql, ps = [], []
     if group_parts:
         cond_sql += [s for s, _, _ in group_parts]
@@ -150,43 +240,90 @@ def media_hits(conn: sqlite3.Connection, *, query=None, substring=False,
         ps += [p for _, fp in like_parts for p in fp]
         cond_sql += conds
         ps += params
-    cond_sql.append(f"a.kind IN ({','.join('?' * len(MEDIA_KINDS))})")
-    ps += list(MEDIA_KINDS)
-    join = " JOIN assets_fts ON assets_fts.rowid=a.asset_id" if fts_conds and not group_parts else ""
+    cond_sql.append(f"a.kind IN ({','.join('?' * len(kinds))})")
+    ps += list(kinds)
+    join = (" JOIN assets_fts ON assets_fts.rowid=a.asset_id"
+            if fts_conds and not group_parts else "")
     return conn.execute(
         f"SELECT COUNT(*) FROM assets a{join} WHERE {' AND '.join(cond_sql)}", ps
     ).fetchone()[0]
 
 
+def media_hits(conn: sqlite3.Connection, *, query=None, substring=False,
+               expand=False, **filters) -> int:
+    """R14-1: count of MEDIA_KINDS hits over the FULL hit set — the
+    zero-media hint must not lie about the page when the media hits are
+    ranked below it."""
+    return _hit_count(conn, MEDIA_KINDS, query=query, substring=substring,
+                      expand=expand, **filters)
+
+
+def hero_hits(conn: sqlite3.Connection, *, query=None, substring=False,
+              expand=False, **filters) -> int:
+    """R17-1/R17-4: count of HERO_KINDS over the full set — 'of 340 media
+    hits only 1 is real material'."""
+    return _hit_count(conn, HERO_KINDS, query=query, substring=substring,
+                      expand=expand, **filters)
+
+
 def search_response(conn: sqlite3.Connection, **filters) -> dict:
     """R14-5: the one response shape for CLI --json and MCP search —
-    {rows, hints, media_hits}. media_hits is the full-set count (R14-1),
-    computed only when the hint gate applies (one COUNT). The hint goes
-    through media_hint, which also checks the PAGE for media (a page that
-    already shows media needs no nudge)."""
+    {rows, hints, media_hits, hero_hits}. media_hits = full-set media
+    count (R14-1); hero_hits = full-set hero count under a media/hero
+    preset (R17-1/R17-4). Hints go through media_hint, which covers the
+    page check, the zero-row guidance (R16-1) and the fetch-vs-buried
+    distinction (R17-4)."""
     rows = search(conn, **filters)
-    mh = media_hits(conn, **filters) if _hint_gate(filters, rows) else None
-    hint = (media_hint(filters.get("query"), rows, mh or 0,
-                       category=filters.get("category"), kind=filters.get("kind"),
+    preset = bool(filters.get("media") or filters.get("hero"))
+    gate = _hint_gate(filters, rows)
+    pgate = _preset_gate(filters)
+    mh = media_hits(conn, **filters) if (gate or (preset and pgate)) else None
+    hh = hero_hits(conn, **filters) if (preset and pgate) else None
+    # R16-1: the hint also fires on ZERO rows (media_hint's rows==[]
+    # branch) — the gate is query+shape, not "counts exist"
+    hint = (media_hint(filters.get("query"), rows, mh, hh,
+                       category=filters.get("category"),
+                       kind=filters.get("kind"),
                        exclude_kind=filters.get("exclude_kind"),
-                       media=bool(filters.get("media")),
                        tags=filters.get("tags"))
-            if mh is not None else None)
-    return {"rows": rows, "hints": [hint] if hint else [], "media_hits": mh}
+            if (filters.get("query") and (gate or pgate)) else None)
+    return {"rows": rows, "hints": [hint] if hint else [],
+            "media_hits": mh, "hero_hits": hh}
 
 
-def media_hint(query, rows, media_hits: int, *, category, kind, exclude_kind,
-               media, tags=None) -> str | None:
-    """D1/R14-1: an unfiltered free-text query whose PAGE has no media —
-    counts the full hit set (media_hits) so the hint says how many are
-    buried below the page (or honestly zero). R15-2: with a --tag filter
-    active and zero media in the full set, the message also names the two
-    ways that happens — a stale FTS index (English terms have no LIKE
-    fallback, so drift is invisible for them while CJK still matches via
-    texts.body) or a term with no coverage."""
-    if not query or media or category or _as_list(kind) or _as_list(exclude_kind):
+def media_hint(query, rows, media_hits: int | None,
+               hero_hits: int | None, *, category, kind, exclude_kind,
+               tags=None) -> str | None:
+    """D1/R14-1/R16-1/R17-4: one hint builder for every zero-media shape.
+    - zero rows: --tag guidance (R16-1) or coverage/external-fetch
+    - media/hero preset: media_hits==0 -> corpus lacks the subject, fetch
+      externally (R17-4a); hero_hits==0 -> book figures dominate, use
+      --hero (R17-4b); hero buried below the page -> --hero
+    - plain: page shows media -> silent; media_hits>0 -> try --media;
+      --tag active -> stale index or missing coverage (R15-2); else ->
+      R17-4a"""
+    if not query or category or _as_list(kind) or _as_list(exclude_kind):
         return None
     if not rows:
+        if tags:
+            tl = ",".join(_as_list(tags))
+            return (f"0 rows for --tag {tl!r} + query — no asset has both; "
+                    f"check the tag (ae tags --query {tl}), try --expand / "
+                    f"synonyms.json, or the index is stale (ae db check-fts)")
+        return ("0 rows — the term may lack coverage (ae tags --query / "
+                "--expand / synonyms.json) or the corpus lacks this subject "
+                "(fetch externally: curl + ae import --license --credit)")
+    if hero_hits is not None:
+        if not media_hits:
+            return ("0 media hits in the full result set — the corpus likely "
+                    "lacks this subject; broaden the query or fetch externally "
+                    "(curl + ae import --license --credit)")
+        if not hero_hits:
+            return (f"{media_hits} media hits, none hero (photo/plate/vector) "
+                    f"— book figures dominate; try --hero or "
+                    f"--kind photo,plate,vector")
+        if not any(r.get("kind") in HERO_KINDS for r in rows):
+            return f"{hero_hits} hero hits buried below the page — try --hero"
         return None
     if any(r.get("kind") in MEDIA_KINDS for r in rows):
         return None
@@ -199,7 +336,9 @@ def media_hint(query, rows, media_hits: int, *, category, kind, exclude_kind,
                 f"if you expected media here, the FTS index may be stale "
                 f"(ae db check-fts) or the term lacks coverage "
                 f"(ae tag alias add / synonyms.json)")
-    return "0 media hits in the full result set — try --media or --category photos|plates|svg"
+    return ("0 media hits in the full result set — the corpus likely lacks "
+            "this subject; broaden the query, --expand, or fetch externally "
+            "(curl + ae import --license --credit)")
 
 
 # ------------------------------------------------------------------ FTS text helpers
@@ -274,11 +413,68 @@ def upsert_fts_row(conn: sqlite3.Connection, asset_id: int) -> None:
     )
 
 
+def _desc_text(conn: sqlite3.Connection, asset_id: int) -> str | None:
+    """Description-layer membership (R13 §2.3): adopted descriptions
+    (``meta.manifest_desc`` / ``meta.okf``) + tags + path, CJK-bigrammed.
+    Book bodies stay on LIKE — the index is the few-MB description layer,
+    not the 151 MB corpus. None when the asset is not in the layer."""
+    row = conn.execute("SELECT meta FROM assets WHERE asset_id=?",
+                       (asset_id,)).fetchone()
+    if not row or not row["meta"]:
+        return None
+    try:
+        meta = json.loads(row["meta"])
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(meta, dict) or (meta.get("manifest_desc") is None
+                                      and meta.get("okf") is None):
+        return None
+    path, tags_text, _facets, body, _ext = _fts_fields(conn, asset_id)
+    return bigram_tokens(f"{body} {tags_text} {path}")
+
+
+def upsert_desc_row(conn: sqlite3.Connection, asset_id: int) -> None:
+    """Refresh one description-layer bigram row (delete-when-not-in-layer:
+    membership flips when a manifest/OKF adoption writes the meta)."""
+    text = _desc_text(conn, asset_id)
+    conn.execute("DELETE FROM assets_desc_fts WHERE rowid=?", (asset_id,))
+    if text:
+        conn.execute("INSERT INTO assets_desc_fts(rowid, desc_text) VALUES(?,?)",
+                     (asset_id, text))
+
+
+def reindex_desc(conn: sqlite3.Connection) -> int:
+    """Rebuild the description-layer bigram index (v3 migration + 
+    ``ae db reindex-fts``). A fresh DB reaches it mid-migration: v2's
+    reindex runs before v3 creates the table — skip, v3 populates."""
+    has = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='assets_desc_fts'"
+    ).fetchone()
+    if not has:
+        return 0
+    conn.execute("DELETE FROM assets_desc_fts")
+    n = 0
+    ids = [r["asset_id"] for r in conn.execute(
+        """SELECT asset_id FROM assets WHERE
+              json_extract(meta,'$.manifest_desc') IS NOT NULL
+              OR json_extract(meta,'$.okf') IS NOT NULL""")]
+    for aid in ids:
+        text = _desc_text(conn, aid)
+        if text:
+            conn.execute("INSERT INTO assets_desc_fts(rowid, desc_text) "
+                         "VALUES(?,?)", (aid, text))
+            n += 1
+    return n
+
+
 def refresh_fts(conn: sqlite3.Connection, asset_ids) -> int:
-    """Batch FTS refresh (deduped, order-preserving). Call after tag writes."""
+    """Batch FTS refresh (deduped, order-preserving). Call after tag
+    writes — keeps assets_fts AND the description-layer index in sync
+    (R15-1: both must be committed by the caller)."""
     n = 0
     for aid in dict.fromkeys(asset_ids):
         upsert_fts_row(conn, aid)
+        upsert_desc_row(conn, aid)
         n += 1
     return n
 
@@ -309,6 +505,7 @@ def reindex_fts(conn: sqlite3.Connection) -> int:
         conn.execute("INSERT INTO assets_fts(assets_fts) VALUES('optimize')")
     except sqlite3.Error:
         pass
+    reindex_desc(conn)  # R13 §2.3: description-layer bigram index too
     conn.commit()
     return conn.execute("SELECT COUNT(*) FROM assets_fts").fetchone()[0]
 
@@ -399,7 +596,7 @@ def _validate_filters(conn: sqlite3.Connection, *, root, category, kind, subtype
 
 
 def _filter_where(conn: sqlite3.Connection, *, category=None, kind=None,
-                  exclude_kind=None, media=False, subtype=None, topic=None,
+                  exclude_kind=None, media=False, hero=False, subtype=None, topic=None,
                   project=None, status=None, lifecycle=None, rating_min=None,
                   min_bytes=None, max_bytes=None, has_dims=False, root=None,
                   license=None, publishable=False, tags=None, tag_not=None,
@@ -429,6 +626,10 @@ def _filter_where(conn: sqlite3.Connection, *, category=None, kind=None,
     if media:
         where.append(f"a.kind IN ({','.join('?' * len(MEDIA_KINDS))})")
         params += list(MEDIA_KINDS)
+    if hero:
+        # R17-1: explicit entry = the media preset narrowed to hero kinds
+        where.append(f"a.kind IN ({','.join('?' * len(HERO_KINDS))})")
+        params += list(HERO_KINDS)
     if subtype:
         where.append("a.subtype=?")
         params.append(subtype)
@@ -513,15 +714,19 @@ def _filter_where(conn: sqlite3.Connection, *, category=None, kind=None,
 
 
 def _query_groups(conn: sqlite3.Connection, query, substring: bool,
-                  expand: bool) -> tuple[list, list, list, list]:
+                  expand: bool) -> tuple[list, list, list, list, list]:
     """The query-term conditions (R10 refactor; R12-1): one AND-combined
     group per term. Latin len>=2: probe -> MATCH, miss -> LIKE (P0-1
     semantics). CJK (or --substring): (MATCH OR LIKE) per term. --expand
-    adds synonym LIKEs (path/body/tags) inside the term's group."""
+    adds synonym LIKEs (path/body/tags) inside the term's group.
+    Returns (fts_conds, group_parts, like_parts, all_terms, desc_phrases)
+    — desc_phrases are the CJK bigram phrases for the description-layer
+    index (R13 §2.3), OR-joined into the score subquery."""
     fts_conds: list[str] = []          # bare Latin probe hits (AND-combined)
     group_parts: list[tuple[str, list, str | None]] = []  # (sql, params, fts expr|None)
     like_parts: list[tuple[str, list]] = []
     all_terms: list[str] = []
+    desc_phrases: list[str] = []
     if query:
         for term in query.split():
             tt = term.strip().strip('"')
@@ -541,6 +746,14 @@ def _query_groups(conn: sqlite3.Connection, query, substring: bool,
                 # requested context" inside an OR-branch of a join WHERE.
                 g = ["a.asset_id IN (SELECT rowid FROM assets_fts WHERE assets_fts MATCH ?)"]
                 gp = [expr]
+                bp = bigram_phrase(tt)
+                if bp:
+                    # R13 §2.3: the description-layer bigram index scores
+                    # mid-run CJK matches via bm25 instead of the LIKE scan
+                    g.insert(0, "a.asset_id IN (SELECT rowid FROM assets_desc_fts "
+                                "WHERE assets_desc_fts MATCH ?)")
+                    gp.insert(0, bp)
+                    desc_phrases.append(bp)
                 frag, fp = _like_frag(tt)
                 g.append(frag); gp += fp
                 for s in syns:
@@ -559,7 +772,50 @@ def _query_groups(conn: sqlite3.Connection, query, substring: bool,
                     frag = "(" + frag + " OR " + " OR ".join(extra) + ")"
                     fp = fp + xp
                 like_parts.append((frag, fp))
-    return fts_conds, group_parts, like_parts, all_terms
+    return fts_conds, group_parts, like_parts, all_terms, desc_phrases
+
+
+def _rank_score(conn: sqlite3.Connection, terms: list[str],
+                hero_preset: bool) -> tuple[str, list]:
+    """R13 §2.3: synthetic score for the LIKE-only tier — idf x binary
+    field evidence (tag name > path > body, weights mirroring the bm25
+    columns), so the 86-91% of CJK hits that carry no bm25 score rank by
+    evidence instead of asset_id. idf via a per-term MATCH COUNT
+    (fts5vocab is not compiled into the bundled sqlite)."""
+    n_all = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+    parts: list[str] = []
+    params: list = []
+    for tt in terms:
+        expr = ('"' + tt.replace('"', '""') + '"*') if len(tt) >= 2 else None
+        n = 0
+        if expr:
+            try:
+                n = conn.execute(
+                    "SELECT COUNT(*) FROM assets_fts WHERE assets_fts MATCH ?",
+                    (expr,)).fetchone()[0]
+            except sqlite3.Error:
+                n = 0
+        idf = math.log(1.0 + (n_all - n + 0.5) / (n + 0.5))
+        pat = "%" + like_escape(tt) + "%"
+        ev = (
+            f"(CASE WHEN EXISTS (SELECT 1 FROM asset_tags at4 JOIN tags t4 "
+            f"ON t4.tag_id=at4.tag_id WHERE at4.asset_id=a.asset_id "
+            f"AND (t4.name LIKE ? ESCAPE '\\' OR t4.norm LIKE ? ESCAPE '\\')) "
+            f"THEN {EV_TAG} ELSE 0 END)"
+            f" + (CASE WHEN EXISTS (SELECT 1 FROM locations l4 "
+            f"WHERE l4.asset_id=a.asset_id AND l4.path LIKE ? ESCAPE '\\') "
+            f"THEN {EV_PATH} ELSE 0 END)"
+            f" + (CASE WHEN EXISTS (SELECT 1 FROM texts t4 "
+            f"WHERE t4.asset_id=a.asset_id AND t4.body LIKE ? ESCAPE '\\') "
+            f"THEN {EV_BODY} ELSE 0 END)")
+        parts.append(f"({idf!r}) * {ev}")
+        params += [pat, pat, pat, pat]
+    sql = " + ".join(parts)
+    if hero_preset:
+        sql = ("(CASE WHEN a.kind IN ('photo','plate','vector') "
+               "THEN 2.0 ELSE 1.0 END) * (" + sql + ")")
+    return sql, params
+
 
 def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] | None = None,
            tag_ns: str | None = None, tag_not: list[str] | None = None,
@@ -570,7 +826,7 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
            lifecycle: str | None = None, rating_min: float | None = None,
            min_bytes: int | None = None, max_bytes: int | None = None,
            has_dims: bool = False, publishable: bool = False,
-           exclude_kind=None, media: bool = False,
+           exclude_kind=None, media: bool = False, hero: bool = False,
            substring: bool = False, expand: bool = False,
            limit: int = 20, offset: int = 0) -> list[dict]:
     _validate_filters(conn, root=root, category=category, kind=kind, subtype=subtype,
@@ -578,22 +834,32 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
                       license=license, exclude_kind=exclude_kind)
     conds, params = _filter_where(
         conn, category=category, kind=kind, exclude_kind=exclude_kind, media=media,
+        hero=hero,
         subtype=subtype, topic=topic, project=project, status=status,
         lifecycle=lifecycle, rating_min=rating_min, min_bytes=min_bytes,
         max_bytes=max_bytes, has_dims=has_dims, root=root, license=license,
         publishable=publishable, tags=tags, tag_not=tag_not, tag_ns=tag_ns)
 
-    fts_conds, group_parts, like_parts, all_terms = _query_groups(
+    fts_conds, group_parts, like_parts, all_terms, desc_phrases = _query_groups(
         conn, query, substring, expand)
+
+    # R17-1: the media/hero preset multiplies hero rows' scores by 2 —
+    # negative bm25 -> more negative -> ranked higher (Paris: photo 54
+    # 33rd -> 1st among 340 media hits, no regression elsewhere).
+    hero_preset = bool(media or hero)
+    hero_mult = ("(CASE WHEN a.kind IN ('photo','plate','vector') "
+                 "THEN 2.0 ELSE 1.0 END) * " if hero_preset else "")
 
     page: list[dict] = []
     if group_parts or fts_conds or like_parts:
         # Two assemblies:
         #  A) bare Latin probes only — the proven join + outer-MATCH + bm25
-        #     fast path (unchanged shape).
-        #  B) any OR-group present — membership via per-term groups, score
-        #     via a correlated scalar bm25 subquery (LIKE-only rows score
-        #     NULL and sort last).
+        #     fast path (unchanged shape, + hero multiplier under preset).
+        #  B) any OR-group present — membership via per-term groups; score
+        #     = correlated bm25 subqueries (assets_fts + desc bigram, R13
+        #     §2.3), NULL only when neither index matched; the LIKE-only
+        #     tier then ranks by _rank_score (idf x field evidence)
+        #     instead of asset_id.
         use_b = bool(group_parts)
         if use_b:
             all_exprs = fts_conds + [e for _, _, e in group_parts if e]
@@ -601,21 +867,40 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
                          + [s for s, _ in like_parts] + conds)
             q_params = ([p for _, ps, _ in group_parts for p in ps]
                         + [p for _, ps in like_parts for p in ps])
+            score_parts: list[str] = []
+            score_params: list = []
             if all_exprs:
-                score_sql = (
-                    f"(SELECT {BM25} FROM assets_fts WHERE assets_fts.rowid=a.asset_id "
-                    f"AND assets_fts MATCH ?) AS score"
-                )
-                score_params: list = [" AND ".join(all_exprs)]
+                score_parts.append(
+                    f"COALESCE((SELECT {BM25} FROM assets_fts "
+                    f"WHERE assets_fts.rowid=a.asset_id "
+                    f"AND assets_fts MATCH ?), 0)")
+                score_params.append(" AND ".join(all_exprs))
+            if desc_phrases:
+                score_parts.append(
+                    f"COALESCE((SELECT {BM25_DESC} FROM assets_desc_fts "
+                    f"WHERE assets_desc_fts.rowid=a.asset_id "
+                    f"AND assets_desc_fts MATCH ?), 0)")
+                score_params.append(" OR ".join(desc_phrases))
+            if score_parts:
+                # NULLIF: a real bm25 match is strictly negative, so 0
+                # means "neither index matched" -> LIKE-only tier (NULL)
+                score_sql = f"{hero_mult}NULLIF({' + '.join(score_parts)}, 0) AS score"
             else:
-                score_sql, score_params = "NULL AS score", []
+                score_sql = "NULL AS score"
+            rank_sql, rank_params = _rank_score(conn, all_terms, hero_preset) \
+                if all_terms else ("", [])
+            order_sql = " ORDER BY (score IS NULL)"
+            if rank_sql:
+                order_sql += (f", CASE WHEN score IS NULL THEN ({rank_sql}) "
+                              f"END DESC")
+            order_sql += ", score, a.asset_id"
             where_sql = " WHERE " + " AND ".join(conds_sql)
             sql = (
                 f"SELECT a.asset_id, {score_sql} FROM assets a{where_sql}"
-                " ORDER BY score IS NULL, score, a.asset_id LIMIT ? OFFSET ?"
+                f"{order_sql} LIMIT ? OFFSET ?"
             )
             for r in conn.execute(sql, score_params + q_params + params
-                                  + [limit, offset]):
+                                  + rank_params + [limit, offset]):
                 page.append({"asset_id": r["asset_id"], "score": r["score"], "snippet": ""})
         else:
             q_conds, q_params = [], []
@@ -630,8 +915,10 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
             all_conds = q_conds + conds
             where_sql = (" WHERE " + " AND ".join(all_conds)) if all_conds else ""
             join_sql = " JOIN assets_fts ON assets_fts.rowid=a.asset_id" if fts_conds else ""
-            score_sql = f"{BM25} AS score" if fts_conds else "NULL AS score"
-            order_sql = f" ORDER BY {BM25}" if fts_conds else " ORDER BY a.asset_id"
+            score_sql = (f"{hero_mult}{BM25} AS score" if fts_conds
+                         else "NULL AS score")
+            order_sql = (" ORDER BY score, a.asset_id" if fts_conds
+                         else " ORDER BY a.asset_id")
             sql = (
                 f"SELECT a.asset_id, {score_sql} FROM assets a{join_sql}"
                 f"{where_sql}{order_sql} LIMIT ? OFFSET ?"
@@ -688,6 +975,9 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
         for p in page:
             row = dict(asset_rows.get(p["asset_id"], {"asset_id": p["asset_id"]}))
             row["tags"] = tags_by.get(p["asset_id"], [])
+            # agent feedback (round 2, item 6): `name` = basename — agents
+            # printed r['name'] and got None on every row
+            row["name"] = os.path.basename(row.get("path") or "")
             row["score"] = p["score"]
             row["snippet"] = p["snippet"]
             out.append(row)

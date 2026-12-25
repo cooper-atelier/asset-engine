@@ -40,14 +40,18 @@ data/assets.db       # the engine DB (gitignored)
 - **The DB is the source of truth.** Sidecars (`.ae/*.json`) are exported
   mirrors; `ae import-sidecars` folds externally edited mirrors back
   (tags/rating/rights only — the one sanctioned read-back).
-- Schema **v2** tables: `assets` (sha256 UNIQUE identity) · `locations` (N
+- Schema **v3** tables: `assets` (sha256 UNIQUE identity) · `locations` (N
   paths per asset — hardlinks merge; **one live location per path**: an
   in-place content change supersedes the stale location and the old asset
   goes `status='missing'` when it loses its last location) · `scan_state`
   (resumable scan cache, committed every 500 files) ·
   `tags`/`asset_tags`/`tag_aliases`/`tag_parents` · `works`/`work_parts` ·
   `relations` · `rights` · `provenance` · `texts` (**incl. `body` — the text
-  source of truth**) · `assets_fts` (**contentless** FTS5, index only,
+  source of truth**) · `assets_desc_fts` (**v3**: contentless FTS5 over the
+  description layer — adopted descriptions (`meta.manifest_desc`/`meta.okf`)
+  + tags + path, CJK runs pre-split into bigrams by `search.bigram_tokens`;
+  mid-run CJK matches score via bm25 instead of the LIKE scan; kept in sync
+  by `refresh_fts`/`reindex_fts`) · `assets_fts` (**contentless** FTS5, index only,
   `rowid = asset_id`; column reads return NULL — consumers use `rowid`) ·
   `collections`/`collection_assets` · `optimize_runs`/`optimize_proposals`
   (case-keyed staging).
@@ -127,7 +131,7 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 
 | module | role |
 |---|---|
-| `db.py` | connect/migrate (v2), tag helpers (`ensure_tag`/`add_tag`/`remove_tag`/`tags_of`/alias+parent tree), `set_rating`, `gc_assets`, `check_fts`, `primary_path` |
+| `db.py` | connect/migrate (v3), tag helpers (`ensure_tag`/`add_tag`/`remove_tag`/`tags_of`/alias+parent tree), `set_rating`, `gc_assets`, `check_fts`, `primary_path` |
 | `model.py` | `norm_tag` (NFC)/`split_tag`/`tag_display` + `SOURCE_RANK` |
 | `scan.py` | walk + scan_state + sha256 + hardlink merge + supersede + missing pass + `.aeignore` |
 | `formats.py` | the format registry (REVIEW appendix B): one `Format` per ext; every ext-set in the engine derives from it; `EXTRACTORS` + `MIME_OVERRIDES` + `load_dropins` (`formats.d/` / `$AE_FORMATS_D`, broken modules isolated) |
@@ -135,7 +139,7 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 | `classify.py` + `rules.py` | facet NULL-fill; starter TOPIC_RULES/subtype/tag rules kit; ext-sets + `KIND_BY_EXT` derived from the registry |
 | `adopt.py` | manifest + list-scan adoption; works/collections CRUD (`works_add`) |
 | `relations.py` | generated-by / translation-of / version-of / part-of / ocr-hint + `RELATION_TYPES` |
-| `search.py` | search + `resolve_ref` + `reindex_fts`/`refresh_fts` + `asset_bundle` + stats. Query: per-term AND groups — Latin probe→MATCH/miss→LIKE; **CJK (or `--substring`): `(MATCH OR LIKE)`** (R12-1; FTS5 rejects MATCH inside an OR-branch of a join WHERE, so the group's MATCH lives in a subquery and scoring is a correlated scalar bm25); weighted `bm25(5,8,2,1)`; `--media`/`--expand`/`--kind` lists + category aliases; `media_hint` |
+| `search.py` | search + `resolve_ref` + `reindex_fts`/`refresh_fts`/`reindex_desc` + `asset_bundle` + stats + `bigram_tokens`/`bigram_phrase`. Query: per-term AND groups — Latin probe→MATCH/miss→LIKE; **CJK (or `--substring`): `(desc-bigram OR MATCH OR LIKE)`** (R12-1/R13; FTS5 rejects MATCH inside an OR-branch of a join WHERE, so each MATCH lives in its own subquery); score = correlated `bm25(assets_fts,5,8,2,1)` + `bm25(assets_desc_fts,8)`, NULL only when neither index matched; the LIKE-only tier ranks by `_rank_score` (idf × field evidence: tag 8 > path 5 > body 1 — R13 §2.3); `--media`/`--hero` presets multiply hero kinds (photo/plate/vector) by 2 (R17-1); `--expand`/`--kind` lists + category aliases; `media_hint` covers zero-row (R16-1), fetch-vs-buried (R17-4) and stale-index shapes |
 | `importer.py` | `ae import` (dedupe, place, ingest, metadata, report; `--dry-run`/`--keep-tree`/`--dropped`) + `checkout_paths` (the reverse: copy out + credits + work part) |
 | `exporting.py` | `ae export` — CSV/JSONL/BibTeX read-only snapshots |
 | `near.py` | dHash near-duplicates (report-only, meta-cached; identical hashes fold into `exact_groups`, bounded heap keeps the closest `limit`, `total_pairs` counted pre-truncation; `--threshold ≤ 7` pigeonhole bound, R10-1; `--all`; `params` echo) |
@@ -148,7 +152,7 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 ## Tests
 
 ```sh
-uv run pytest tests/ -q        # 144 tests, seconds
+uv run pytest tests/ -q        # 157 tests, seconds
 ```
 
 Fixture corpus (`tests/conftest.py`): a generic book tree (source ebook,
@@ -157,7 +161,9 @@ pair, version pair) + committed real audio fixtures (`tests/fixtures/`:
 2 s stereo vorbis-in-Ogg + FLAC + Opus). Suites: per-module basics,
 review-round regressions keyed to IDs (P0-1…P2-20, N1–N11, R3-1…R3-4,
 R4-1…R4-3, R5-1…R5-5, R6-1…R6-7 + R7-1, R8-1…R8-2, R14-1…R14-6,
-R15-1…R15-3, D-1…D-5), format registry tests (A-1…A-8 coverage +
+R15-1…R15-3, R16-1…R17-3, D-1…D-5), a real-DB golden ranking set
+(`test_ranking.py`: 12 queries + hero pins + coverage shape, skipped
+without `data/assets.db`), format registry tests (A-1…A-8 coverage +
 B.4 guards + drop-in loader + extractor-error
 lifecycle), a write→read-back matrix (every mutating command read back
 through search/get/export), a seeded 150-step invariant sequence, a
