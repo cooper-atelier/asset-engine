@@ -7,7 +7,7 @@ scan invariants, module map, rejected designs). The short version:
 git clone https://github.com/cooper-atelier/asset-engine
 cd asset-engine
 uv sync                      # Python 3.12+, Pillow, pytest
-uv run pytest tests/ -q      # 159 tests, seconds, no network, no real DB
+uv run pytest tests/ -q      # 172 tests, seconds, no network, no real DB
 uv build                     # wheel (module) + sdist (module + tests/skill/bin)
 ```
 

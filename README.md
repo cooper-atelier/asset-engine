@@ -3,7 +3,7 @@
 [![CI](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License](https://img.shields.io/badge/license-MITNC--1.1-orange)
-![Tests](https://img.shields.io/badge/tests-162-brightgreen)
+![Tests](https://img.shields.io/badge/tests-172-brightgreen)
 ![Deps](https://img.shields.io/badge/deps-Pillow%20%2B%20SQLite-lightgrey)
 
 **A local, headless asset library that AI agents can actually search — and
@@ -174,7 +174,7 @@ trail, this is the shape.
 
 ## Status
 
-v0.1.0. 162 tests (fixture-corpus golden ranking set, write→read-back
+v0.1.0. 172 tests (fixture-corpus golden ranking set, write→read-back
 matrix, format-registry guards, invariant sequences, CLI↔MCP parity,
 fuzz). Built and re-reviewed over sixteen adversarial rounds; the QA
 ledger is kept outside the public repo. Known limits: LIKE fallback is

@@ -152,7 +152,7 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 ## Tests
 
 ```sh
-uv run pytest tests/ -q        # 162 tests, seconds
+uv run pytest tests/ -q        # 172 tests, seconds
 ```
 
 Fixture corpus (`tests/conftest.py`): a generic book tree (source ebook,
