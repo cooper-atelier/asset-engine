@@ -522,6 +522,22 @@ def refresh_fts(conn: sqlite3.Connection, asset_ids) -> int:
     return n
 
 
+def edit_tags(conn: sqlite3.Connection, aid: int, action: str, tags: list[str],
+              *, note=None, namespace=None) -> int:
+    """Commit a manual CLI/MCP tag edit and its index updates together."""
+    removed = 0
+    with conn:
+        if action == "add":
+            for name in tags:
+                dbmod.add_tag(conn, aid, name, source="manual", note=note, namespace=namespace)
+        elif action == "remove":
+            removed = sum(dbmod.remove_tag(conn, aid, name) for name in tags)
+        else:
+            raise ValueError(f"unknown tag action: {action}")
+        refresh_fts(conn, [aid])
+    return removed
+
+
 def reindex_fts(conn: sqlite3.Connection) -> int:
     """Rebuild the whole index from texts.body + tags + facets (bodies are
     source of truth — no snapshot needed; the old content table is gone)."""
@@ -573,8 +589,10 @@ def resolve_ref(conn: sqlite3.Connection, ref) -> int | None:
     ).fetchone()
     if r:
         return r["asset_id"]
+    # Normalize only path candidates, keeping exact refs and manifest IDs intact.
+    candidate = s.replace(os.altsep, os.sep) if os.altsep else s
     for root in conn.execute("SELECT path FROM roots"):
-        cand = os.path.join(root["path"], s)
+        cand = os.path.join(root["path"], candidate)
         r = conn.execute(
             "SELECT asset_id FROM locations WHERE path=? ORDER BY is_primary DESC, location_id LIMIT 1",
             (cand,),

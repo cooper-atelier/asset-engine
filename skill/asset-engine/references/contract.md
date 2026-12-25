@@ -1,5 +1,18 @@
 # Contract
 
+## Scan coverage and sheet labels
+
+CLI and MCP scan summaries include `incomplete_roots` when a directory walk
+fails, a file cannot be stat'ed, or the scan budget is exhausted. These
+roots retain previous missing-file state for paths that were not verified.
+Check storage availability and rerun an unlimited scan before cleanup.
+The `missing` count covers only roots checked for missing files.
+
+On Windows, asset references and manifest paths accept either separator.
+Sheet labels try installed Windows CJK fonts and otherwise use Pillow's
+default. Set `AE_SHEET_FONT` to a readable TrueType/OpenType font path to
+override the selection on any platform.
+
 ## Ref resolution
 
 Every command taking an asset ref (`get`, `path`, `tag`, `rate`, `relate`,

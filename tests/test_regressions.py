@@ -371,7 +371,7 @@ def test_path_command(env):
     assert cli_mod.main(["path", "book/ch01.md", "--json", "--db", dbpath]) == 0
     aid = env.asset_at("book/ch01.md")
     p = dbmod.primary_path(env.conn, aid)
-    assert p.endswith("book/ch01.md")
+    assert p == str(env.book / "ch01.md")
 
 # ------------------------------------------------------------------ N1 --to escape
 
@@ -1143,6 +1143,7 @@ def test_r13_1_db_resolution(env, tmp_path, monkeypatch):
     monkeypatch.chdir(elsewhere)
     monkeypatch.delenv("AE_DB", raising=False)
     monkeypatch.setenv("HOME", str(fakehome))
+    monkeypatch.setenv("USERPROFILE", str(fakehome))
     with contextlib.redirect_stdout(io.StringIO()):
         rc = cli_mod.main(["stats", "--json"])
     assert rc == 2
@@ -1172,6 +1173,7 @@ def test_r19_4_init_json_absolute_config(env, tmp_path, monkeypatch):
     monkeypatch.chdir(elsewhere)
     monkeypatch.delenv("AE_DB", raising=False)
     monkeypatch.setenv("HOME", str(fakehome))
+    monkeypatch.setenv("USERPROFILE", str(fakehome))
     with contextlib.redirect_stdout(io.StringIO()):
         assert cli_mod.main(["init", "--db", "./rel.db", "--json"]) == 0
     assert (elsewhere / "rel.db").exists()
@@ -1199,6 +1201,7 @@ def test_r19_1_bin_ae_keeps_cwd(tmp_path, monkeypatch):
     work = tmp_path / "work"
     work.mkdir()
     monkeypatch.setenv("HOME", str(fakehome))
+    monkeypatch.setenv("USERPROFILE", str(fakehome))
     monkeypatch.delenv("AE_DB", raising=False)
     r = subprocess.run(["sh", os.path.join(REPO, "bin", "ae"),
                         "--db", "./t.db", "init", "--json"],
@@ -1223,6 +1226,7 @@ def test_r19_2_bin_ae_hint_on_write(tmp_path, monkeypatch):
     work = tmp_path / "work"
     work.mkdir()
     monkeypatch.setenv("HOME", str(fakehome))
+    monkeypatch.setenv("USERPROFILE", str(fakehome))
     monkeypatch.delenv("AE_DB", raising=False)
     r = subprocess.run(["sh", os.path.join(REPO, "bin", "ae"), "import", "./nope"],
                        cwd=work, capture_output=True, text=True, timeout=180)
@@ -1592,6 +1596,7 @@ def test_r15_synonyms_json(env, tmp_path, monkeypatch):
     fakehome = tmp_path / "home15"
     (fakehome / ".config" / "asset-engine").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(fakehome))
+    monkeypatch.setenv("USERPROFILE", str(fakehome))
     base = rules_mod.synonyms()
     assert "大学" in base and "liberal arts" not in base
     syn = fakehome / ".config" / "asset-engine" / "synonyms.json"
@@ -1617,6 +1622,7 @@ def test_r15_1_no_db_error_names_the_shim(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(elsewhere)
     monkeypatch.delenv("AE_DB", raising=False)
     monkeypatch.setenv("HOME", str(fakehome))
+    monkeypatch.setenv("USERPROFILE", str(fakehome))
     rc = cli_mod.main(["stats", "--json"])
     captured = capsys.readouterr()
     assert rc == 2
@@ -1710,6 +1716,7 @@ def test_r17_3_init_saves_config(tmp_path, monkeypatch, capsys):
     fakehome = tmp_path / "home17"
     fakehome.mkdir()
     monkeypatch.setenv("HOME", str(fakehome))
+    monkeypatch.setenv("USERPROFILE", str(fakehome))
     monkeypatch.delenv("AE_DB", raising=False)
     db2 = str(tmp_path / "cfgdb" / "assets.db")
     assert cli_mod.main(["init", "--db", db2]) == 0

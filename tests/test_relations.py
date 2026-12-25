@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from asset_engine import db as dbmod, relations as rel_mod
@@ -52,7 +54,7 @@ def test_part_of(inferred):
 def test_work_parts_roles(inferred):
     conn = inferred.conn
     roles = {
-        p["path"].rsplit("/", 1)[-1]: p["role"]
+        os.path.basename(p["path"]): p["role"]
         for p in conn.execute(
             """SELECT wp.role, l.path FROM work_parts wp
                  JOIN locations l ON l.asset_id=wp.asset_id AND l.is_primary=1

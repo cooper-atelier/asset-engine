@@ -348,7 +348,7 @@ def test_import_keep_tree(env):
     assert "README-2.md" in names                     # the flattening pain
     kt = imp.import_paths(env.conn, [str(src_b)], root="corpus", recursive=True,
                           to="imports/kt", keep_tree=True)
-    rels = sorted(os.path.relpath(i["dest"], str(env.tmp_path / "corpus" / "imports" / "kt"))
+    rels = sorted(os.path.relpath(i["dest"], str(env.tmp_path / "corpus" / "imports" / "kt")).replace(os.sep, "/")
                   for i in kt["items"])
     assert rels == ["docs/README.md", "kit/README.md", "kit/gen.py"]
     assert all("-2" not in os.path.basename(r) for r in rels)

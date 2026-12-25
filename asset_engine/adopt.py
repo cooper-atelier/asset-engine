@@ -40,7 +40,7 @@ def adopt_manifest(conn: sqlite3.Connection, path: str) -> dict:
         if r:
             return r["asset_id"]
         for root in roots:
-            cand = os.path.join(root["path"], p)
+            cand = os.path.join(root["path"], p.replace(os.altsep, os.sep) if os.altsep else p)
             r = conn.execute(
                 "SELECT asset_id FROM locations WHERE path=? LIMIT 1", (cand,)
             ).fetchone()

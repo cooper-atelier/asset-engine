@@ -261,17 +261,11 @@ def _tool_tag(conn, args):
     if aid is None:
         raise ValueError(f"unresolved ref: {args['ref']}")
     tags = args.get("tags") or []
+    removed = search_mod.edit_tags(conn, aid, action, tags, note=args.get("note"),
+                                   namespace=args.get("ns"))
     if action == "add":
-        for name in tags:
-            dbmod.add_tag(conn, aid, name, source="manual", note=args.get("note"),
-                          namespace=args.get("ns"))
-        conn.commit()
         return {"asset_id": aid, "added": tags}
-    if action == "remove":
-        removed = sum(dbmod.remove_tag(conn, aid, name) for name in tags)
-        conn.commit()
-        return {"asset_id": aid, "removed": removed}
-    raise ValueError(f"unknown tag action: {action}")
+    return {"asset_id": aid, "removed": removed}
 
 
 def _tool_rate(conn, args):
