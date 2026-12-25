@@ -63,19 +63,22 @@ def _rule_render_generated(conn, run_id):
     return cands, {}
 
 
-def _rule_render_orphan(conn, run_id):
+def render_orphan_filter():
+    """Shared by optimize and report. Preserve the stored path in results."""
     path = "replace(l.path, char(92), '/')" if os.name == "nt" else "l.path"
-    cands = []
     qmarks = ",".join("?" * len(RENDER_EXTS))
-    for r in conn.execute(
-        f"""SELECT a.asset_id, a.bytes FROM assets a
+    return f"""FROM assets a
              JOIN locations l ON l.asset_id=a.asset_id AND l.is_primary=1
              WHERE a.ext IN ({qmarks})
                AND ({path} LIKE '%/media/videos/%' OR {path} LIKE '%partial_movie_files/%')
                AND NOT EXISTS (SELECT 1 FROM relations r2
-                                WHERE r2.src_id=a.asset_id AND r2.type='generated-by')""",
-        RENDER_EXTS,
-    ):
+                                WHERE r2.src_id=a.asset_id AND r2.type='generated-by')""", RENDER_EXTS
+
+
+def _rule_render_orphan(conn, run_id):
+    cands = []
+    where, params = render_orphan_filter()
+    for r in conn.execute(f"SELECT a.asset_id, a.bytes {where}", params):
         cands.append((r["asset_id"], r["bytes"]))
         _insert_proposal(conn, run_id, r["asset_id"], "render-orphan", "tag",
                          {"tag": "role:render", "note": "render-orphan: no generator found"})

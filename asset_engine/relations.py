@@ -100,7 +100,8 @@ def _rule_generated_by(conn):
         path = dbmod.primary_path(conn, asset_id)  # C.2: single source
         if not path:
             continue
-        render_path = any(m in path for m in MEDIA_MARKERS)
+        portable = path.replace(os.sep, "/")
+        render_path = any(m in portable for m in MEDIA_MARKERS)
         # Stem candidates: filename first, then parent dir — manim
         # partial_movie_files/<Scene>/<hash>.mp4 carry the scene in the
         # directory, and media/videos/<Scene>/<res>/ adds a grandparent.
@@ -108,7 +109,7 @@ def _rule_generated_by(conn):
         parent = os.path.basename(os.path.dirname(path))
         if parent:
             stem_cands.append(_stem_key(parent))
-        if "media/videos/" in path:
+        if "media/videos/" in portable:
             gp = os.path.basename(os.path.dirname(os.path.dirname(path)))
             if gp:
                 stem_cands.append(_stem_key(gp))
@@ -154,7 +155,8 @@ def _rule_translation_of(conn):
              FROM assets a JOIN locations l ON l.asset_id=a.asset_id AND l.is_primary=1"""
     ):
         path = r["path"]
-        if any(f"/{z}/" in path for z in ("zh", "中文", "_zh", "_中文")):
+        portable = path.replace(os.sep, "/")
+        if any(f"/{z}/" in portable for z in ("zh", "中文", "_zh", "_中文")):
             cand.setdefault(r["asset_id"], (work_of.get(r["asset_id"]), path))
     for asset_id, (work_id, path) in cand.items():
         if work_id is None:
