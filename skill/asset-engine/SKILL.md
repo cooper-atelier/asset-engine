@@ -92,10 +92,12 @@ yourself and bring back URL + license declaration) —
 --tag … [--work <id> --role source] --dry-run` → real. Rights/provenance
 record automatically; sha256 dedupe skips what's already in.
 Commons 429s are rate limits, not library gaps (agent feedback ③/④):
-exponential backoff 1/2/4/8 s + jitter, a `User-Agent` header, and a
-sha256-of-URL cache of downloaded files (skip the request when the cache
-has it). Wikipedia REST `page/media-list/<title>` + `Special:FilePath`
-is the workaround when `list=search` throttles; small categories
+prefer Wikipedia REST `page/media-list/<title>` + `Special:FilePath`
+(least throttled), use Commons `imageinfo` with `maxlag=3` and small
+batches when you need per-file URLs, switch endpoints when one starts
+throttling (`cirrussearch-too-busy`, 429), exponential backoff 1/2/4/8 s
++ jitter, a `User-Agent` header, and a sha256-of-URL cache of downloaded
+files (skip the request when the cache has it). Small categories
 (e.g. `Seals of the University of Paris`) are goldmines — all-PD sets.
 
 **Caption hero assets (L0)** — no embeddings in the engine; semantic search

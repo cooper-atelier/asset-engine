@@ -11,6 +11,7 @@ import io
 import json
 import os
 import struct
+import subprocess
 
 import pytest
 from PIL import Image
@@ -1153,6 +1154,79 @@ def test_r13_1_db_resolution(env, tmp_path, monkeypatch):
     cfg.mkdir(parents=True)
     (cfg / "config").write_text(f"db = {dbpath}\n")
     assert cli_mod.main(["stats", "--json"]) == 0
+
+
+# ------------------------------------------------------------- R19 (round 16)
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def test_r19_4_init_json_absolute_config(env, tmp_path, monkeypatch):
+    """R19-4: init accepts --json; the config persists the ABSOLUTE path
+    (a relative `db = ./x.db` re-resolves against the next command's cwd);
+    hand-written relative values normalise at read time."""
+    fakehome = tmp_path / "home"
+    fakehome.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.delenv("AE_DB", raising=False)
+    monkeypatch.setenv("HOME", str(fakehome))
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert cli_mod.main(["init", "--db", "./rel.db", "--json"]) == 0
+    assert (elsewhere / "rel.db").exists()
+    cfg = fakehome / ".config" / "asset-engine" / "config"
+    val = cfg.read_text().split("=", 1)[1].strip()
+    assert os.path.isabs(val)                                    # absolute
+    assert os.path.realpath(val) == os.path.realpath(str(elsewhere / "rel.db"))
+    # a third cwd resolves through the saved absolute path
+    monkeypatch.chdir(tmp_path)
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert cli_mod.main(["stats", "--json"]) == 0
+    # hand-written relative value: normalised at read time
+    cfg.write_text("db = ./rel.db\n")
+    monkeypatch.chdir(elsewhere)
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert cli_mod.main(["stats", "--json"]) == 0
+
+
+def test_r19_1_bin_ae_keeps_cwd(tmp_path, monkeypatch):
+    """R19-1: the shim runs `uv run --project` (not `--directory`, which
+    chdirs into the checkout) — the caller's cwd survives, so relative
+    --db/--to/--credits land where the agent runs them."""
+    fakehome = tmp_path / "home"
+    fakehome.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setenv("HOME", str(fakehome))
+    monkeypatch.delenv("AE_DB", raising=False)
+    r = subprocess.run(["sh", os.path.join(REPO, "bin", "ae"),
+                        "--db", "./t.db", "init", "--json"],
+                       cwd=work, capture_output=True, text=True, timeout=180)
+    assert r.returncode == 0, r.stderr
+    assert (work / "t.db").exists()                              # cwd preserved
+    assert not os.path.exists(os.path.join(REPO, "t.db"))        # not the checkout
+    assert "shim default" not in r.stderr                        # --db given: quiet
+    cfg = fakehome / ".config" / "asset-engine" / "config"
+    assert cfg.exists()
+    assert os.path.isabs(cfg.read_text().split("=", 1)[1].strip())
+
+
+@pytest.mark.skipif(
+    not os.path.exists(os.path.join(REPO, "data", "assets.db")),
+    reason="the shim hint needs the checkout DB (data/ is not in git)")
+def test_r19_2_bin_ae_hint_on_write(tmp_path, monkeypatch):
+    """R19-2: the implicit AE_DB default is announced on stderr when the
+    command might write (a read-only command stays quiet)."""
+    fakehome = tmp_path / "home"
+    fakehome.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setenv("HOME", str(fakehome))
+    monkeypatch.delenv("AE_DB", raising=False)
+    r = subprocess.run(["sh", os.path.join(REPO, "bin", "ae"), "import", "./nope"],
+                       cwd=work, capture_output=True, text=True, timeout=180)
+    assert "shim default AE_DB=" in r.stderr
 
 
 def test_r9_1_missing_file_args_clean_error(env):

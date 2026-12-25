@@ -1,0 +1,49 @@
+name: Bug report
+description: Something in the engine misbehaves
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for filing. Please paste the **actual CLI/MCP output**
+        (the engine prints JSON or a table — verbatim is ideal) and the
+        commands that produced it.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The command(s) you ran and what came back.
+      placeholder: |
+        $ ae search --media --query "..." --limit 5
+        (rows / hints / media_hits ...)
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: what-expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: |
+        Ideally a fixture-level repro (a few files in a root + `ae init`
+        + `ae scan --all`). The test suite builds fixture corpora with
+        Pillow — see `tests/conftest.py`.
+      render: shell
+  - type: input
+    id: db-info
+    attributes:
+      label: ae db info
+      description: Output of `ae db info` (schema version, counts).
+      render: shell
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Python, uv, OS, engine version (`ae --version`).
+    validations:
+      required: true

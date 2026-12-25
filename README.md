@@ -3,7 +3,7 @@
 [![CI](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License](https://img.shields.io/badge/license-MITNC--1.1-orange)
-![Tests](https://img.shields.io/badge/tests-159-brightgreen)
+![Tests](https://img.shields.io/badge/tests-162-brightgreen)
 ![Deps](https://img.shields.io/badge/deps-Pillow%20%2B%20SQLite-lightgrey)
 
 **A local, headless asset library that AI agents can actually search — and
@@ -17,17 +17,23 @@ MCP server so an agent can find, preview, check out and deposit material
 with a credits trail. No Docker, no database server, no model weights —
 Python 3.12 + SQLite + Pillow.
 
+License: [MITNC-1.1](LICENSE) — MIT plus a No Capture clause, so an
+extraction API can't be used to train a capture system over your corpus
+([details](#license)).
+
 ```console
 $ ae search --media --query "rose window" --limit 3
-  #32   photo  03_rose-window-of-saint-roch…jpg   CC0   score -17.0
-  #151  plate  nave_preview.png                   CC0
-  #33   photo  04_an-introduction…1861.jpg        PD
-  hint: 20 media hits in the full result set — try --media
+id  kind   category  name                                                             tags                                                      score
+--  -----  --------  ---------------------------------------------------------------  --------------------------------------------------------  ------------------
+32  photo  photos    03_rose-window-of-saint-roch-church-in-quebec-city-jpg.jpg       style:editorial-print,style:gothic,style:manuscript(+16)  -53.41980994979594
+30  photo  photos    01_gothic-architecture-in-france-england-and-italy-1915-147.jpg  style:editorial-print,style:gothic,style:manuscript(+11)  -46.39855066386408
+31  photo  photos    02_gothic-architecture-in-france-england-and-italy-1915-147.jpg  style:editorial-print,style:gothic,style:manuscript(+11)  -46.39855066386408
 
-$ ae sheet --category photos --out sheet.jpg        # contact sheet, #id + license per cell
-$ ae checkout 32 151 --to assets/historical --credits CREDITS.md
-                                                    # copy out + rights table
+$ ae sheet --query gothic --kind photo --limit 16 --out assets/sheet.jpg
+$ ae checkout 32 30 31 --to assets/historical --credits CREDITS.md
 ```
+
+![Contact sheet — ae sheet --query gothic --kind photo](assets/sheet.jpg)
 
 ## Why
 
@@ -61,10 +67,14 @@ uv run ae checkout <ids…> --to assets/picked --credits CREDITS.md
 ```
 
 Classification ships a **starter rule kit** (topic regexes, directory
-conventions, a CN/EN synonym table) tuned on a large mixed corpus — a
-floor, not a ceiling: extend it via `synonyms.json`, `ae tag alias add`,
-`ae tag parent add`, and `formats.d/` drop-ins (see
-[Extending](#extending)).
+conventions, a CN/EN synonym table) — a floor, not a ceiling. Honest
+note: the topic regexes, directory conventions (`fig/`, `zh/`,
+`media/videos/`…) and the hero set are one example corpus's profile,
+baked into [`asset_engine/rules.py`](asset_engine/rules.py) — edit
+there for your own taxonomy. The no-Python surfaces are `synonyms.json`,
+`ae tag alias add`, `ae tag parent add`, and `formats.d/` drop-ins (see
+[Extending](#extending)); a fully external rule profile is on the
+roadmap.
 
 ## Agent integration
 
@@ -158,14 +168,19 @@ trail, this is the shape.
   built-in CN/EN starter), `ae tag alias add`, `ae tag parent add`.
 - **Descriptions** — OKF bundles (`export-okf`/`adopt-okf`, `--overwrite`
   for re-sync) or per-asset `annotate --text-file`.
+- **Topic rules** — `asset_engine/rules.py` (the shipped profile: topic
+  regexes, directory conventions, hero set, book titles). Editing Python
+  for today; an external profile file is the planned next step.
 
 ## Status
 
-v0.1.0. 159 tests (fixture-corpus golden ranking set, write→read-back
+v0.1.0. 162 tests (fixture-corpus golden ranking set, write→read-back
 matrix, format-registry guards, invariant sequences, CLI↔MCP parity,
-fuzz). Built and re-reviewed over fifteen adversarial rounds — the
-ledger is [`REVIEW.md`](REVIEW.md). Known limits: LIKE fallback is
-linear, the hero prior wants curated signals to shine, no embeddings.
+fuzz). Built and re-reviewed over sixteen adversarial rounds — the
+ledger is [`REVIEW.md`](REVIEW.md) (rounds 1–9 archived in
+[`docs/reviews/rounds-1-9.md`](docs/reviews/rounds-1-9.md)). Known
+limits: LIKE fallback is linear, the hero prior wants curated signals to
+shine, no embeddings.
 
 ## Install
 
@@ -175,11 +190,15 @@ cd asset-engine && uv sync
 ```
 
 Optional global `ae`: `uv tool install -e .`, or use `bin/ae` — the shim
-defaults `AE_DB` to the checkout's `data/assets.db` so it works from any
-directory. The DB resolves `--db` > `AE_DB` > `~/.config/asset-engine/config`
-(`db = <path>`) > the nearest parent repo root; only `ae init` creates one
-(a random directory errors instead of silently building an empty DB).
-`ae init` persists the chosen path to the config file.
+keeps your cwd (relative `--to`/`--credits`/`--db` land where you run
+it) and defaults `AE_DB` to the checkout's `data/assets.db` so it works
+from any directory; when the command might write to the DB it prints a
+one-line reminder on stderr, so a stray `import` can't silently land in
+the checkout. The DB resolves `--db` > `AE_DB` >
+`~/.config/asset-engine/config` (`db = <path>`, absolute) > the nearest
+parent repo root; only `ae init` creates one (a random directory errors
+instead of silently building an empty DB), and it persists the chosen
+path to the config file.
 
 Tests: `uv run pytest tests/ -q` — seconds, no network, no real DB
 required (the golden ranking set builds its own fixture corpus).

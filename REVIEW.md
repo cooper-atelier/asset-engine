@@ -7,7 +7,7 @@
 > triage · E FAISS comparison (+R10-1) · F asset-pack triage (+R11) ·
 > G search quality (+R12/OKF) · H agent-feedback directions (+R13/D1-D8) ·
 > I README guidance (+R15).
-> New rounds append below the scoring section. **第十一～十五轮（`b777b1d` / `5188dc3` / `1707804` / 无新提交 / `a290afd`）见下；第十三轮含 bm25 专题，第十五轮含发布前检查、语料中立化（taxonomy profile）与 README 建议（附录 I）。**
+> New rounds append below the scoring section. **第十一～十六轮（… / `a290afd` / `9e4fbc0`）见下；第十三轮含 bm25 专题，第十五轮含发布前检查 + 语料中立化 + README 建议（附录 I），第十六轮是发布前最终检查。**
 >
 > **发布前脱敏（R18-5）**：两份账本里的绝对路径已中性化为 `<corpus>` / `<lib>` /
 > `<project>` / `<tools>` 占位符；裸词 DLM / anime-hack / 公司概念anime / 大学起源
@@ -450,6 +450,78 @@ ae search --query book --media --limit 20
 5. **语料中立化**（taxonomy profile）——可排在首次发布之后，但 README 必须诚实说明「分类规则是 DLM 示例套件」
 
 其余新增：R18-1（hero 需已策展信号）、R18-2（`--curated` / `report uncurated`）、R18-6（合成分数批量查询，把 `大学` 0.87 s 拉回 ~0.4 s）。
+
+
+---
+
+# 第十六轮复审（提交 `9e4fbc0`，Release prep · R18）—— 发布前最终检查
+
+`git show --stat`：24 个路径；`asset_engine/` 8,027 行；**159 tests**；新增 `CHANGELOG.md` / `CONTRIBUTING.md` / `SECURITY.md`；`COMPARISON.md` 移除；README 重写（197 行）；`pyproject` 补 urls/classifiers/keywords/authors + `license-files` + sdist `source-include`；CI 加 3.12/3.13 matrix。
+
+## 1. R18-1…R18-6 复测
+
+| 项 | 实测 | 结论 |
+|---|---|---|
+| R18-1 hero 需已策展信号 | `book --hero` top-3 = **book-of-hours 照片**（116/35/34，各 18–24 个 tag），hash 名 SVG 降到第 4–5；`hero_hits 3` | ✅ |
+| R18-2 `--curated` + `report uncurated` | `report uncurated` → `total 32476 / curated 18390 / uncurated 14086 / coverage_pct 56.6`（按 kind 分布）；`--curated` 过滤可用 | ✅ |
+| R18-3 黄金集自包含 | 干净克隆 `git clone` → `uv sync` → **159 passed，0 skipped**（上轮 153+4 skip） | ✅ |
+| R18-4 打包 | wheel 含 `LICENSE`（dist-info `License-File`）✓；sdist 含 `LICENSE`/`tests/`/`skill/`/`bin/ae` ✓（59 项） | ✅ |
+| R18-5 脱敏 | tracked 文件里 **没有 `/Users/dino`** ✓（`REVIEW.md` 仍有 17 处 `公司概念anime`/`anime-hack`/`临时的测试` 这类**语料名**，可接受）；`rules.py` 去掉了 `8/fig`、`book_v2`、`analyst_berkeley` 等路径片段 | ✅（可选：语料名也换成占位） |
+| R18-6 批量证据 | `大学` 进程内 0.87 s → 0.62 s（提交说明）；**CLI 实测 0.79 s**（rank score 前 0.39 s） | ✅ 改善但仍偏慢；可再把 LIKE 证据与 tag 证据合并成一次查询 |
+| 社区物料 / CI | `CHANGELOG.md`/`CONTRIBUTING.md`/`SECURITY.md` ✓；CI 3.12/3.13 matrix ✓ | ✅ |
+
+## 2. agent 第三轮反馈核对
+
+### R19-1【P1】`bin/ae` 切换 cwd → 相对路径落到 engine 仓库（已复现）
+```
+$ cd /tmp/proj && <repo>/bin/ae checkout 1 --to ./out --credits ./CREDITS.md --db ./local.db
+→ "to": "/Users/dino/Documents/Tools/asset-engine/out"
+   "credits": "/Users/dino/Documents/Tools/asset-engine/CREDITS.md"
+→ /tmp/proj/out 不存在；engine 仓库里多了 out/ 与 CREDITS.md
+```
+原因：shim 用 `exec uv run --directory "$REPO" ae "$@"`（`--directory` 会 **chdir**）。**已验证修法**：`uv run --project "$REPO"` **保留 cwd**（`cwd: /private/tmp/aetest/cwdtest`，`ae --version` 正常）→ shim 改一个词即可；`--db`/`--to`/`--credits`/`--out`/`--report` 等所有相对路径参数随之正确。
+（本次复现还在 engine 仓库留下了 `out/` 与 `CREDITS.md` 两个未跟踪产物，需清掉。）
+
+### R19-2【P2】shim 隐式把 `AE_DB` 指向 checkout 的生产库
+`bin/ae` 在未设 `AE_DB`/config 时 `export AE_DB="$REPO/data/assets.db"`。对作者很方便，但**在别的项目里跑 `bin/ae import …` 会直接写进仓库的生产库**（跨项目污染）。建议：改成显式开关（`AE_SHIM_DB=1`）或只在该 DB 存在且 `AE_DB` 未设时**提示**而非静默采用；README 也要写明。
+
+### agent ② `--expand` 对 students/school/scholar 仍 0 行 —— 是**语料覆盖**缺口，不是检索问题
+实测：`students`/`school`/`scholar`/`student`/`lecture` 在 `--media` 下 `rows 0, media_hits 0, hero 0`；库里 media 资产的 **path / tag / body 命中均为 0**（只有 670 条 doc 正文含 "students"）。hint 现在准确指出「the term may lack coverage … or the corpus lacks this subject (fetch externally …)」。**结论：同义词表再扩也没用，缺的是素材**——这正是 D8（外部获取）要解决的；agent 本轮改走 Wikipedia REST media-list + Commons imageinfo 节流下载 5 张是正确路径。
+
+### agent ③ Commons 限流
+外部限制（`cirrussearch-too-busy`、429）。引擎侧无需改动；skill 的 fetch 配方已有退避，建议再补「优先 Wikipedia REST `media-list`、Commons `imageinfo` 带 `maxlag`/节流、失败换端点」这几条实战经验。
+
+## 3. README 复核（内容已按建议重写，质量明显提升）
+
+结构到位：hero + console 片段 → Why 三条 → 60 秒 Quickstart → Agent 集成（MCP 15 tools + skill + fetch/deposit）→ What it does 表 → Compared with 表 + Honest gaps → Boundaries → Extending → Status → Install → License（解释了 MITNC 的动机）。徽章、测试数（159）、工具数（15）与实际一致 ✓。
+
+**但有两处与实际不符（发布前必须改）**
+
+- **R19-3【P2】console 示例不是真实输出**：实跑 `ae search --media --query "rose window" --limit 3` → `#32 / #30 / #31`（三张 photo），`hints []`、`media_hits 4`、`hero_hits 4`；README 里写的是 `#32 / #151(plate) / #33` + `hint: 20 media hits … try --media`（既没有 plate 也没有 hint，而且已经用了 `--media` 就不该再提示 `--media`）。**示例必须用真实运行结果生成**（第一屏的可信度全在这里）。
+- **R19-4【P2】“`ae init` persists the chosen path to the config file” 不成立**：实测 `HOME=<fake> ae init --db …/x.db` → **没有生成 `~/.config/asset-engine/config`**（另外 `init` 不支持 `--json`，会报 `unrecognized arguments`）。要么实现，要么删掉这句话。
+
+## 4. 离「放上 GitHub」还差什么（最终清单）
+
+**必须（发布前）**
+
+1. **R19-1**：`bin/ae` 改 `uv run --project "$REPO"`（1 词），并清掉仓库里误建的 `out/`、`CREDITS.md`。
+2. **R19-3 / R19-4**：README 的 console 示例换成真实输出；删掉或实现「`ae init` 持久化配置」。
+3. **许可证决策**：MITNC-1.1 非 OSI（README 已解释动机，但对多数开发者/公司仍是硬门槛）——决定「保持 + 在 README 顶部说明」还是「换 MIT/Apache-2.0」。这是**最大的采用变量**，其余都是小修。
+4. **语料中立化的诚实说明**（上一轮的 taxonomy profile 尚未做）：README 现在说「starter rule kit … extend it via synonyms.json / tag alias / formats.d」，但**主题正则、目录惯例（`fig/`、`zh/`、`media/videos/`、`music/`…）、hero 集合仍在 `rules.py` 代码里**，外部用户要改 Python。README 要么明说「主题/目录惯例是 DLM 示例，需改 `asset_engine/rules.py`」，要么把 profile 做完。
+
+**建议（发布当天）**
+
+5. `CODE_OF_CONDUCT.md`、`.github/ISSUE_TEMPLATE/`（bug / feature）、`PULL_REQUEST_TEMPLATE.md`；`git tag v0.1.0`；确认 `pyproject`/`README` 里的 `github.com/cooper-atelier/asset-engine` 已建好且分支保护/CI 绿。
+6. 删掉空的 `assets/` 目录（或放一张 `ae sheet` 生成的联系表截图进 README——比任何 bullet 都有说服力）。
+7. `REVIEW.md`（≈120 KB）+ `docs/reviews/rounds-1-9.md`（83 KB）：保留是可信度资产，但建议在 README 只链「摘要 + 最近三轮」，其余放 `docs/`。
+
+**可选（发布后）**
+
+8. R19-2（shim 的隐式 `AE_DB`）、R18-6 余量（`大学` CLI 0.79 s）、taxonomy profile、`ae fetch`、排序黄金集扩容。
+
+## 5. 第十六轮评分：**9.0 / 10**（不变）
+
+发布准备这一轮把 R18-1…R18-6 全部落地并验证（打包合规、干净克隆 159 passed 0 skip、脱敏、社区物料、CI matrix、README 重写）；新发现 2 个 P1/P2 都集中在「发布物料」上（shim 的 cwd、README 两处不实），修起来都是分钟级。机制层（身份/扫描/检索/导入导出/sheet/checkout/OKF/近似重复/测试体系）已经是同类里最完整的一档；**真正的门槛不在代码，在许可证与「分类知识是我们语料的」这两件事上**。
 
 ---
 

@@ -3,12 +3,41 @@
 # DB resolution: --db > AE_DB > ~/.config/asset-engine/config > walk-up.
 # The shim defaults AE_DB to this checkout's data/assets.db when nothing
 # else is configured, so `bin/ae` works from any cwd without `ae init`
-# having been run here (R18: cross-directory friction). For a truly
-# global `ae`: uv tool install -e <repo>.
+# having been run here. For a truly global `ae`: uv tool install -e <repo>.
+#
+# R19-1: `uv run --project` (not `--directory`) — --directory chdirs into
+# the checkout, so relative --db/--to/--credits/--out/--report args would
+# land inside the engine repo. --project keeps the caller's cwd.
+# R19-2: the implicit AE_DB default is announced on stderr whenever the
+# command might write to the DB (read-only commands stay quiet), so an
+# `import` from another project can't silently land in the checkout DB.
+# An explicit --db overrides the default, so it skips the hint.
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 if [ -z "$AE_DB" ] && [ ! -f "$HOME/.config/asset-engine/config" ] \
         && [ -f "$REPO/data/assets.db" ]; then
     AE_DB="$REPO/data/assets.db"
     export AE_DB
+    CMD=""
+    explicit_db=""
+    skip_next=""
+    for a in "$@"; do
+        if [ -n "$skip_next" ]; then skip_next=""; continue; fi
+        case "$a" in
+            --db)   explicit_db=1; skip_next=1 ;;
+            --db=*) explicit_db=1 ;;
+            -*)     ;;
+            *)      [ -z "$CMD" ] && CMD="$a" ;;
+        esac
+    done
+    if [ -z "$explicit_db" ]; then
+        case "$CMD" in
+            search|get|sheet|near|similar|report|stats|preview|export|\
+export-okf|export-sidecars|checkout|facets|path|version|help|"")
+                ;;  # read-only against the DB: quiet
+            *)
+                echo "ae: shim default AE_DB=$AE_DB (this checkout) — pass --db or set AE_DB to target another DB" >&2
+                ;;
+        esac
+    fi
 fi
-exec uv run --directory "$REPO" ae "$@"
+exec uv run --project "$REPO" ae "$@"

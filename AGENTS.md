@@ -147,12 +147,12 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 | `sidecars.py` | `.ae/` export + `import_sidecars` read-back |
 | `sheet.py` | `ae sheet` — Pillow contact sheets (D4); placeholder cells for non-raster sources |
 | `okf.py` | `ae export-okf`/`adopt-okf` — OKF description-layer mirror (frontmatter hand-parsed incl. `|`/`>` block scalars; recursive adopt; `--overwrite` + `skipped_nonempty`; `meta.okf={"sha","desc_written"}`; DB stays truth) |
-| `cli.py` / `mcp.py` | surfaces (parity guarded by `test_cli_mcp_parity`). DB resolution (R13-1): `--db` > `AE_DB` > `~/.config/asset-engine/config` > walk-up repo root; only `init` creates |
+| `cli.py` / `mcp.py` | surfaces (parity guarded by `test_cli_mcp_parity`). DB resolution (R13-1): `--db` > `AE_DB` > `~/.config/asset-engine/config` > walk-up repo root; only `init` creates. The config holds absolute paths (R19-4); `bin/ae` keeps the caller's cwd and hints on writes (R19-1/R19-2) |
 
 ## Tests
 
 ```sh
-uv run pytest tests/ -q        # 159 tests, seconds
+uv run pytest tests/ -q        # 162 tests, seconds
 ```
 
 Fixture corpus (`tests/conftest.py`): a generic book tree (source ebook,

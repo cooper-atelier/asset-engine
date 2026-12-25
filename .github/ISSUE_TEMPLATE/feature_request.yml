@@ -1,0 +1,37 @@
+name: Feature request
+description: A new capability or a better default
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: |
+        What workflow breaks or hurts today? The engine's bias is
+        workflow-shaped: describe the agent (or human) action that
+        needs support, not just the command you wish existed.
+      placeholder: |
+        When an agent deposits project output, it has to ...
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The command/tool/flag you have in mind (optional).
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Existing commands that almost work, workarounds.
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope check
+      options:
+        - label: This is engine behavior, not corpus content
+          required: true
+        - label: This fits the CLI↔MCP parity contract
+          required: false
+        - label: I could write the test for it
+          required: false

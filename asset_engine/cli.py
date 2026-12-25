@@ -48,7 +48,10 @@ def _resolve_db(creating: bool) -> str:
                 if line.startswith("db") and "=" in line:
                     v = line.split("=", 1)[1].strip()
                     if v:
-                        return os.path.expanduser(v)
+                        # R19-4: hand-written (or older) configs may hold a
+                        # relative path — it is cwd-dependent, so normalise
+                        # at read time as well as at save time.
+                        return os.path.abspath(os.path.expanduser(v))
     d = os.path.abspath(os.getcwd())
     while True:
         if (os.path.exists(os.path.join(d, "pyproject.toml"))
@@ -128,6 +131,9 @@ def _save_db_config(dbp: str) -> str | None:
     cfg = os.path.expanduser("~/.config/asset-engine/config")
     try:
         os.makedirs(os.path.dirname(cfg), exist_ok=True)
+        # R19-4: store an ABSOLUTE path — a relative `db = ./x.db` silently
+        # re-resolves against whatever cwd the next command runs from.
+        dbp = os.path.abspath(os.path.expanduser(dbp))
         lines: list[str] = []
         seen = False
         if os.path.exists(cfg):
@@ -1063,6 +1069,7 @@ def build_parser() -> argparse.ArgumentParser:
                             "to ~/.config/asset-engine/config (R17-3)")
     ip.add_argument("--no-save-config", action="store_true",
                     help="do not persist the DB path to the user config")
+    ip.add_argument("--json", action="store_true")  # R19-4
 
     rp = sub.add_parser("root", parents=[common], help="manage roots")
     rsub = rp.add_subparsers(dest="root_command", required=True)

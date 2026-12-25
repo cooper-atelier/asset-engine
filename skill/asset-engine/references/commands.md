@@ -97,6 +97,14 @@ Notes:
   uncurated + coverage % + the uncurated mass by kind + samples. Curated =
   tag ∨ description (manifest/OKF/caption) ∨ rating (R18-2); hash-named
   bulk exports dominate the uncurated set.
-- `bin/ae` (repo shim): defaults `AE_DB` to the checkout's
-  `data/assets.db` when nothing else is configured — `ae` works from any
-  directory without `cd` or `ae init` having run here.
+- `bin/ae` (repo shim): `uv run --project` — keeps your cwd, so relative
+  `--db`/`--to`/`--credits`/`--out` land where you run them (R19-1);
+  defaults `AE_DB` to the checkout's `data/assets.db` when nothing else
+  is configured — `ae` works from any directory without `cd` or `ae init`
+  having run here. A command that might write to the DB prints a one-line
+  reminder on stderr (read-only commands stay quiet; an explicit `--db`
+  silences it), so a stray `import` can't silently land in the checkout
+  (R19-2).
+- `ae init` accepts `--json`; the config it writes holds the **absolute**
+  DB path (R19-4) — a hand-written relative `db = ./x.db` normalises
+  against the cwd at read time.
