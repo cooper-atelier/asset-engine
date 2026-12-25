@@ -6,7 +6,7 @@
 > A format coverage · B extensibility registry · C slimming · D deposit
 > triage · E FAISS comparison (+R10-1) · F asset-pack triage (+R11) ·
 > G search quality (+R12/OKF) · H agent-feedback directions (+R13/D1-D8).
-> New rounds append below the scoring section. **第十一轮（`b777b1d`）与第十二轮（`5188dc3`）的复审与评分见下。**
+> New rounds append below the scoring section. **第十一～十四轮（`b777b1d` / `5188dc3` / `1707804` / 无新提交）的复审与评分见下；第十三轮含 bm25 专题实测，第十四轮核对 agent 第二轮反馈。**
 # 评分
 
 ## 总评：**8.5 / 10**（第十轮 · 检索质量专项）
@@ -220,6 +220,148 @@ CJK 词始终 OR LIKE，所以中文描述即使没进 FTS 也搜得到（`玫�
 3. agent ③：`SYNONYMS` 支持用户扩展（`~/.config/asset-engine/synonyms.json`）并在 `SKILL.md` 写明 `ae tag alias add` 这条扩展路径；⑥ `search --help` 加 JSON 示例；① 全局 shim 或在报错里给出 `uv run --directory` 命令。
 4. **R15-3**：`similar` 只枚举 seed 桶。
 5. ⑤ 属于内容侧：重渲浅色 plate → `import` + `relate variant-of`（引擎无需改动）。
+
+
+---
+
+# 第十三轮复审（提交 `1707804`，Round 12 · R15 修复）+ bm25 专题
+
+`git show --stat`：144 tests（+7）；`asset_engine/` 7,540 行；新增 `db.check_fts()` / `ae db check-fts`（CLI + MCP）、`rules.synonyms()` 合并 `~/.config/asset-engine/synonyms.json`、`similar` 只枚举 seed 桶、`search --help` epilog、no-database 报错给出 shim 命令。生产库已 reindex（mtime 12-25 16:42）。
+
+## 1. R15-1 / R15-2 / R15-3 与 agent ①③⑥ 复测
+
+| 项 | 实测 | 结论 |
+|---|---|---|
+| **R15-1** adopt 后 FTS 落盘 | CLI `adopt-manifest`（32/32）→ **换新连接**查：`asset_tags cathedral = 2` 且 `fts tags_text:cathedral = 2`（修前 fts=0） | ✅ |
+| `ae db check-fts` | `{tags_total: 3524, tags_drifted: 0, rows_drifted: 0, tags_overmatched: 45, row_delta: 0}`（45 是 `plate` vs `plate-preview` 这类 token 过匹配，单独计） | ✅ |
+| 生产库 `cathedral` | 默认查询即回 **plate 151 + photo 32**（`media_hits 2`） | ✅ |
+| R15-3 `similar` | 0.17 s（3.8 s → 0.17 s），`candidate_pairs 275`（只枚举 seed 的 8 个桶），asset 32 在 t=5 内 pairs 0（与全量模式一致） | ✅ |
+| agent ③ 同义词扩展 | `~/.config/asset-engine/synonyms.json` 生效：`liberal arts --expand` → 3 行（trivium/quadrivium 桥）；`阿贝拉尔 --expand` → 3 行；**坏文件优雅降级**（`校徽` 仍 2 行） | ✅ |
+| agent ⑥ help 示例 | `search --help` epilog 给出三条示例 + 完整 row 字段清单 | ✅ |
+| agent ① 报错 | `error: no database found — …` + `hint: uv run --directory /Users/dino/Documents/Tools/asset-engine ae <args>`（或 `uv tool install -e …`） | ✅ |
+| R15-2 hint | 有行但全量 0 media 时按提交说明会点名两类原因；**但 0 行时（`--query oxford --tag cathedral` → rows 0）`media_hits: null`、hints 空**——恰恰是最需要指引的情况没有 hint | ⚠️ 小缺口（R16-1，P3） |
+
+## 2. bm25 是不是架构瓶颈？（实测）
+
+### 2.1 结论
+
+**对拉丁词：bm25 不是主要瓶颈，调得也不错。** 我用 14 条「素材意图」查询构造了黄金集（期望 asset_id 由路径解析：rose-window / seal / bologna / book-of-hours / manuscript / gothic-architecture …），拉丁子集 8 条上：
+
+| bm25 列权 (path, tags, facets, body) | MRR | R@10 |
+|---|---|---|
+| **(5, 8, 2, 1)（现值）** | **0.938** | **0.91** |
+| (1, 1, 1, 1) 无权重 | 0.637 | 0.91 |
+| (10, 20, 2, 1) / (20, 40, 4, 1) | 0.818 | 0.88 |
+| (2, 10, 1, 0.5) | 0.773 | 0.88 |
+| (1, 4, 1, 0.5) | 0.833 | 0.91 |
+| (5, 8, 2, 0.2) / (5, 8, 2, 0.05) | 0.938 | 0.91 |
+
+→ 现权重接近最优；body 权重从 1 降到 0.05 对素材类查询**没有影响**（长正文偏置可以在需要时直接调低）。
+
+**真正的三个短板（都不是「bm25 算得慢」）：**
+
+1. **CJK 命中 86–91% 没有分数**：`大学` 1,105 行里只有 **149 行**有 bm25（句首 token 命中 FTS），其余 956 行是 LIKE-only → `ORDER BY score IS NULL, score, asset_id` → **严格按 asset_id 递增**（已验证）。`玫瑰窗` 21 行里 5 行有分、`哥特 教堂` 46 行里 4 行有分。也就是说中文查询里 bm25 只决定开头一小撮行的顺序，其余是「数据库顺序」。**这是排名质量的最大短板。**
+2. **没有意图先验**：文档靠长正文挤在前面；`--media` 是**过滤器**不是加权。我在引擎自己的候选列表（top-500）上做二次重排实验：加 `media×3` 把 **R@10 从 0.83 提到 0.98**；但朴素地加「tag 精确 +6 / basename +2.5」会把 **MRR 从 0.89 拉到 0.74**（同类资产同分后退回 asset_id）。结论：重排有用，但必须配黄金集调参，bm25 仍应作底分。
+3. **性能瓶颈是 LIKE 兜底，不是 bm25**：`the` 0.18 s、拉丁 0.03–0.18 s；CJK 0.39 s 中约 0.16–0.19 s 是 `texts.body`（151 MB）全表 `LIKE '%词%'`。它随语料**线性增长**（10× 语料 → 每词约 1.8 s），而 bm25 只对命中行计分。
+
+### 2.2 两个索引方案的实测（sqlite 3.53.1，本机可用 trigram）
+
+| 方案 | 构建 | 体积 | 2 字 CJK | 拉丁子串 | 备注 |
+|---|---|---|---|---|---|
+| **CJK bigram**（写入时把 CJK run 切双字，另建一张 FTS） | 分词 3.3 s + 建索引 6.9 s | **249 MB**（原文 151 MB） | `石头` 197 = LIKE 197（**0 ms** vs 181 ms）；`大学` 1,105 = 1,105；`砌成` 9 = 9 | — | 3+ 字要转成 bigram 短语（`"玫瑰" "瑰窗"`），直接 `MATCH '"玫瑰窗"'` 得 0；bm25 可用（idf/tf 正常） |
+| trigram tokenizer | 27 s | **719 MB** | **0 行**（2 字无法匹配） | `cathedral` 110 行 **3 ms**（LIKE 163 ms） | 只对 ASCII 有效，体积过大 |
+
+→ **建议只对「描述层」建 bigram 索引**（`manifest_desc` / OKF `description` / caption + tags + path，量级几 MB），书正文继续 LIKE；全量 bigram（+249 MB）作为可选项。trigram 不值得。
+
+### 2.3 改进建议（按性价比）
+
+1. **给 LIKE-only 行合成分数**（最大质量收益、零索引成本）：用 `fts5vocab` 取 idf × 二值字段证据（tag 精确 > basename > body 命中），让那 86–91% 的未打分行不再按 asset_id 排。
+2. **意图先验**：`--media` 由过滤器改为加权（或在有 media 命中时默认把 media 置顶），用 top-200 二次重排 + 黄金集调参。
+3. **描述层 bigram 索引**：CJK 召回/排名与 LIKE 扫描一起解决。
+4. **把黄金集写进 `tests/test_ranking.py`**（14 条素材意图查询 → 期望 id，断言 MRR/R@10 阈值）：目前**没有任何排序测试**，权重/重排改动没有安全网——我这份黄金集 10 分钟就能建好，是后续调参的前提。
+5. 可选：body 列权降到 0.2（对素材查询无影响，降低长正文偏置）。
+
+## 3. 第十三轮评分：**9.0 / 10**（加权 8.98）
+
+| 维度 | 权重 | 本轮 | 依据 |
+|---|---|---|---|
+| 架构与设计 | 15% | 9.5 | `check_fts` 把「DB↔索引一致性」变成可巡检项；`similar` seed 桶；synonyms 可扩展；仍是零新依赖 |
+| 数据正确性 | 20% | 9.0 | R15-1 修好并有「换连接再查」的回归测试；`check-fts` 0/0；生产库已 reindex |
+| 检索质量 | 20% | 8.5 | cathedral 默认即回 photo/plate、hint/`media_hits`、同义词扩展；扣：CJK 未打分行仍按 asset_id、无意图先验、无排序测试 |
+| 性能与规模 | 10% | 8.5 | `similar` 0.17 s；`the` 0.18 s；CJK 0.39 s（LIKE 占一半）；LIKE 随语料线性增长 |
+| 文档与契约 | 15% | 9.0 | help epilog + row 字段、synonyms.json、报错给 shim 命令；扣：0 行时无 hint（R16-1） |
+| 测试 | 10% | 9.0 | 144 tests；扣：无排序黄金集、0 行 hint 无测试 |
+| 工程与演进 | 10% | 9.5 | R15 三项 + agent ①③⑥ 一次修完；生产库按建议 reindex；验证改用副本 |
+
+## 4. 到 9.5 的最短路径
+
+1. **LIKE-only 行合成分数**（idf × 字段证据）+ `tests/test_ranking.py` 黄金集（MRR/R@10 阈值）。
+2. **意图先验**：`--media` 变加权 / 有 media 命中时默认置顶；用黄金集调参，别伤 MRR。
+3. **描述层 bigram 索引**（几 MB），CJK 召回 + 排名 + 去 LIKE 扫描。
+4. R16-1：0 行时也给 hint（`--tag` 存在但 0 行 → 提示 check-fts / synonyms / 库覆盖）。
+
+
+---
+
+# 第十四轮复审（HEAD 仍为 `1707804` · 无新提交）+ agent 第二轮反馈核对
+
+本轮**代码没有变化**（`git log` 顶端仍是 Round 12 的 `1707804`，144 tests 全绿，只有 `REVIEW.md` 是我改的），所以这一轮是核对一线 agent 的第二轮反馈，并把「还卡着的点」量化成可执行的建议。
+
+## 1. agent 说「更流畅了」的 5 条 —— 复核
+
+| 反馈 | 实测 | 结论 |
+|---|---|---|
+| `--media` 约 0.07 s、不再混入文档 | `.venv/bin/ae search --media --query Paris` **0.04–0.06 s**（默认查询 0.04–0.05 s）；`--media` 结果 10/10 是 media kind | ✅ |
+| `--query` 已命中 tag（cathedral 0 → #32/#151） | 默认查询 top-2 = plate 151 + photo 32，`media_hits 2` | ✅ |
+| `--help` 补上 JSON 行字段与 hints | epilog 有三条示例 + 完整 row 字段清单 | ✅ |
+| sheet / preview / checkout `--credits` 一次成功、6 张一步带出授权表 | 机制上轮已验证（3 张 → 1 link 真 copy + CREDITS 表 + `work_parts role=reference`） | ✅ |
+| （隐含）索引漂移已消失 | `db check-fts` → `tags_drifted 0 / rows_drifted 0 / row_delta 0` | ✅ |
+
+## 2. agent 说「仍卡」的 4 条 —— 量化
+
+### ① 跨目录运行仍 `no database found`（hint 已明确，但还要 cd 或 `--db`）
+实测报错与 hint 都在（`error: no database found — …` + `hint: uv run --directory … ae <args>` / `uv tool install -e …`）。这是**设计如此**（R13-1：不再静默建空库），但「每次都要 cd / `--db`」是真实的重复摩擦。
+**R17-3【P3】建议**：`ae init` 默认把 DB 绝对路径写进 `~/.config/asset-engine/config`（`--no-save-config` 可关），或提供 `ae --save-config`；一次性设置后任何目录都能直接 `ae …`。也可以在仓库里放一个 `bin/ae`（`exec uv run --directory <repo> ae "$@"`）并写进 README。
+
+### ② 历史图像覆盖不足 —— 要分成两件事
+**(a) 库里真的没有**（覆盖缺口）：
+
+| 查询 | 默认 | `--media` | 库里有什么 |
+|---|---|---|---|
+| `students` / `lecture` / `Notre Dame` / `Paris map` | 10 条全是 doc | **0 行**（`media_hits 0`） | 路径含 student/lecture/notre/map 的只有 47 条且 **photos 里仅 1 条**；tag 只有 `paris`/`king`/`map`；body 命中 670/954/35 全是文档 |
+
+→ 只能走外部获取（D8）：`curl` + `ae import --license --credit`（或未来的 `ae fetch`）。**R17-4【P2】建议**：把「`media_hits 0` 且 hero 0」在 hint 里明确成「库里没有这类素材 → 去外部取并 `ae import` 回来」，而不是只说 `try --media`；skill 的 fetch 配方加**退避重试 + 按 URL sha256 本地缓存**（应对 ③ 的 429）。
+
+**(b) 找得到但被书图淹没**（排序/意图先验）：
+
+| 查询 | `--media` 结果构成 | 第一个 photo/plate/vector 的名次 | `--kind photo,plate` |
+|---|---|---|---|
+| `Paris` | 340 行 = **339 image（书图）+ 1 photo** | **第 33 名**（photo 54） | 1 行（54） |
+| `king` | 83 行 = 76 image + 7 photo | **第 77 名**（前 76 全是书图） | 5 行 |
+| `university` / `gothic` / `seal` / `rose window` | 已是 photo/plate 优先 | 1 | — |
+
+**R17-1【P2】建议**：`--media` 内部加**分层先验**——hero（`photo`/`plate`/`vector`）得分 ×2，其余 media ×1；并在响应里加 `hero_hits`（photo/plate/vector 的全量命中数），让 agent 一眼看出「340 个 media 命中里只有 1 个是真素材」。
+**原型实测**（在 `--media` 结果上乘 hero×2）：`Paris` 33 → **1**、`king` 77 → **1**，而 `gothic`/`seal`/`rose window`/`university` 仍是 1（**无回归**）。可另给 `--hero`（= `--kind photo,plate,vector`）作为显式入口。
+
+### ③ Commons API 仍 429
+外部限流，引擎无关。**建议**：skill 的 web-fetch 配方写明指数退避（如 1/2/4/8 s + 抖动）、`User-Agent`、按 URL 的 sha256 缓存已下载文件（避免重复请求），并把 429 明确成「外部限制，不是库的问题」；`ae fetch`（D8）仍是可选 P2。
+
+### ④ `sheet` 只接受位置参数 `refs`
+实测 `--help` 无 `--refs`（`grep -c -- --refs` = 0）。**R17-2【P3】**：`sheet` 加 `--refs`（`nargs="*"` 的别名，1 行），避免 agent 拼错位置参数；顺带 `--category/--kind/--query` 与 `refs` 同时给出时的优先级写进 help。
+
+## 3. 本轮建议汇总
+
+| 编号 | 事项 | 量 | 优先级 |
+|---|---|---|---|
+| R17-1 | `--media` hero 分层先验（×2）+ 响应加 `hero_hits`；可选 `--hero` | ~10 行 + 测试 | **P2**（实测 Paris 33→1、king 77→1，无回归） |
+| R17-4 | hint 区分「库里没有（去外部取）」vs「有但被淹（用 `--kind photo,plate` / hero）」；fetch 配方加退避 + URL 缓存 | ~10 行 + 文档 | **P2** |
+| R17-2 | `ae sheet --refs` 别名 | 1 行 | P3 |
+| R17-3 | `ae init` 持久化 `~/.config/asset-engine/config`（或 `--save-config`）/ 仓库内 `bin/ae` | ~10 行 | P3 |
+| 延续上轮 | LIKE-only 行合成分数、意图先验、描述层 bigram、`tests/test_ranking.py` 黄金集 | — | P2 |
+
+## 4. 第十四轮评分：**9.0 / 10**（不变）
+
+代码未变；agent 剩下的 4 个卡点里，**2 个是外部/覆盖限制**（Commons 429、库里没有 students/lecture/Notre-Dame/Paris map），**2 个是小 UX**（`sheet --refs`、配置持久化），外加 1 个我上轮已提的**意图先验**（R17-1，原型已证明有效）。检索质量仍 8.5（hero 先验与 LIKE-only 打分未做），其余维度与第十三轮相同。
 
 ---
 
