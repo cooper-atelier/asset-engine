@@ -44,8 +44,6 @@ asset_engine/     the library (formats, scan, extract, classify, db,
 skill/            the agent skill (SKILL.md + references/)
 tests/            fixture corpus + regression suites + golden ranking
 bin/ae            the cross-directory shim
-docs/reviews/     the review ledger archive (rounds 1-9)
-REVIEW.md         scoring + standing appendices (the QA ledger)
 ```
 
 ## Conventions

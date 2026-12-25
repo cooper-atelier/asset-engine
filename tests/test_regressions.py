@@ -1,4 +1,4 @@
-"""Regression tests keyed to REVIEW.md — P0-1 … P1-11 + selected P2 items.
+"""Regression tests keyed to the review ledger — P0-1 … P1-11 + selected P2 items.
 
 Each test names its review ID. Library-level where the fix lives in a module;
 CLI-level (``cli_mod.main``) where the contract is the CLI surface.

@@ -29,7 +29,7 @@ id  kind   category  name                                                       
 30  photo  photos    01_gothic-architecture-in-france-england-and-italy-1915-147.jpg  style:editorial-print,style:gothic,style:manuscript(+11)  -46.39855066386408
 31  photo  photos    02_gothic-architecture-in-france-england-and-italy-1915-147.jpg  style:editorial-print,style:gothic,style:manuscript(+11)  -46.39855066386408
 
-$ ae sheet --query gothic --kind photo --limit 16 --out assets/sheet.jpg
+$ ae sheet --query gothic --kind photo --limit 16 --out /tmp/sheet.jpg
 $ ae checkout 32 30 31 --to assets/historical --credits CREDITS.md
 ```
 
@@ -176,11 +176,9 @@ trail, this is the shape.
 
 v0.1.0. 162 tests (fixture-corpus golden ranking set, write→read-back
 matrix, format-registry guards, invariant sequences, CLI↔MCP parity,
-fuzz). Built and re-reviewed over sixteen adversarial rounds — the
-ledger is [`REVIEW.md`](REVIEW.md) (rounds 1–9 archived in
-[`docs/reviews/rounds-1-9.md`](docs/reviews/rounds-1-9.md)). Known
-limits: LIKE fallback is linear, the hero prior wants curated signals to
-shine, no embeddings.
+fuzz). Built and re-reviewed over sixteen adversarial rounds; the QA
+ledger is kept outside the public repo. Known limits: LIKE fallback is
+linear, the hero prior wants curated signals to shine, no embeddings.
 
 ## Install
 

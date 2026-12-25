@@ -27,8 +27,8 @@ checkout, the DB, and the registered roots are the access boundary.
   design — adopt bundles you produced or reviewed.
 - **The DB and exports carry absolute paths.** Rights trails, CREDITS
   files, sidecars, and CSV/JSONL/BibTeX exports expose directory layout.
-  Sanitize before publishing a corpus (this repo's own ledgers are the
-  example: `REVIEW.md` documents the pre-release path scrub).
+  Sanitize before publishing a corpus (the PR checklist includes a
+  pre-release path scrub).
 - **No deletes, by design.** Optimize quarantines (moves), `root remove`
   detaches locations, assets go `missing`. Destructive operations are
   the user's `mv`/`rm`, outside the engine.

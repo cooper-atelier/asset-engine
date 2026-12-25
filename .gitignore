@@ -1,7 +1,48 @@
+# --- engine data & env ---
 data/
 .venv/
 __pycache__/
-.pytest_cache/
 *.egg-info/
+.pytest_cache/
+
+# --- DBs created by accident inside the repo (ae init --db ./x.db) ---
+*.db
+*.db-wal
+*.db-shm
+
+# --- workspace artifacts when the repo IS the workspace ---
+/out/
+/.ae/
+/sheet*.jpg
+/deposit*.json
+/quarantine/
+/CREDITS.md
+
+# --- private QA ledger (kept on disk, outside the public repo) ---
+/docs/reviews/
+/REVIEW.md
+
+# --- secrets ---
+.env
+.env.*
+
+# --- coverage / linter caches ---
+.coverage
+htmlcov/
+.ruff_cache/
+.mypy_cache/
+.tox/
+
+# --- editors / system ---
 .DS_Store
+.idea/
+.vscode/
+Thumbs.db
+*.swp
+*~
+
+# --- logs ---
+*.log
+
+# --- build ---
 dist/
