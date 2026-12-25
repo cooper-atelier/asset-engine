@@ -18,6 +18,7 @@ from . import db as dbmod
 from . import importer as importer_mod
 from . import optimize as optimize_mod
 from . import relations as relations_mod
+from . import near as near_mod
 from . import scan as scan_mod
 from . import search as search_mod
 from . import sidecars as sidecars_mod
@@ -186,6 +187,16 @@ _TOOLS = [
             "days": {"type": "integer"}, "dry_run": {"type": "boolean"},
         }, ["action"]),
     },
+    {
+        "name": "similar",
+        "description": "Find-similar (R12-6): the seed asset's closest near-duplicate pairs (dHash Hamming, report-only — nothing is moved). seed = id/sha256/path. limit=None-ish via all=true for every within-threshold pair.",
+        "inputSchema": _schema({
+            "ref": {"type": "string"},
+            "threshold": {"type": "integer"},
+            "limit": {"type": "integer"},
+            "all": {"type": "boolean"},
+        }, ["ref"]),
+    },
 ]
 
 TOOL_FUNCS = {}
@@ -202,7 +213,15 @@ def _tool_search(conn, args):
             "media", "substring", "expand", "subtype", "topic",
             "project", "root", "license", "status", "lifecycle", "rating_min", "min_bytes",
             "max_bytes", "has_dims", "publishable", "limit", "offset")
-    return search_mod.search(conn, **{k: args[k] for k in keys if k in args})
+    # R14-5: one shape for CLI --json and MCP — {rows, hints, media_hits}
+    return search_mod.search_response(conn, **{k: args[k] for k in keys if k in args})
+
+
+def _tool_similar(conn, args):
+    return near_mod.near_duplicates(
+        conn, threshold=args.get("threshold", 5),
+        limit=None if args.get("all") else args.get("limit", 200),
+        seed=args["ref"])
 
 
 def _tool_get(conn, args):
@@ -421,6 +440,7 @@ TOOL_FUNCS = {
     "stats": _tool_stats,
     "export_sidecars": _tool_export_sidecars,
     "db": _tool_db,
+    "similar": _tool_similar,
 }
 
 

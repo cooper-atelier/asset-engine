@@ -57,13 +57,16 @@ From a directory other than the engine repo, invoke as
    (don't guess filter strings).
 2. Look for material: `ae search --media --query <terms> --limit 20 --json`
    (`--media` = visual/audio kinds; weighted bm25 keeps docs from drowning
-   photos; a `hints:` line appears when an unfiltered query returned zero
-   media). Chinese queries work (R12-1 recall fix); cross-language gaps:
-   `--expand` ORs `rules.SYNONYMS` + tag aliases — extend that table for
-   your corpus.
+   photos; when the page shows no media, `media_hits` in the JSON counts
+   the media in the FULL hit set and the hint says how many are buried
+   below — R14-1). Chinese queries work (R12-1 recall fix); cross-language
+   gaps: `--expand` ORs `rules.SYNONYMS` + tag aliases — extend that table
+   for your corpus.
 3. Look at them: `ae sheet --query … --category photos --out /tmp/sheet.jpg
    --cols 6` — contact sheet with `#asset_id + license` per cell; ids go
-   straight back into `get`/`checkout`. `ae preview <ref>` for one asset.
+   straight back into `get`/`checkout`. `ae preview <ref>` for one asset;
+   `ae similar <ref>` for the seed's closest near-duplicate pairs (dHash,
+   report-only — the find-similar entry, R12-6).
 4. Take: `ae get <id> --json` (rights/lifecycle/locations) →
    `ae checkout <id>… --to assets/… --credits CREDITS.md [--work <id>
    --role reference]` — copies out + the credits table + the work part.
@@ -83,7 +86,9 @@ record automatically; sha256 dedupe skips what's already in.
 is external. A VLM/LLM pass over the visual heroes (photos/plates/svg):
 caption each → `ae annotate <ref> --text-file <path>` (body → FTS) →
 Chinese/free-text queries hit the photo. `ae export-okf` publishes the
-description layer as OKF markdown for exchange.
+description layer as OKF markdown for exchange; a maintained bundle comes
+back with `ae adopt-okf BUNDLE --overwrite` (R14-2). Variants of one hero:
+`ae similar <ref>` (find-similar) instead of re-querying.
 
 **Tag & curate** — `ae tag add <ref> <tag>… --ns <ns>` → `ae rate <ref> <v>`
 → verify (`ae tags --asset <ref>` / `search --tag …`). Aliases:

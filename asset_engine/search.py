@@ -51,12 +51,18 @@ BM25 = "bm25(assets_fts, 5.0, 8.0, 2.0, 1.0)"
 
 
 def _as_list(v) -> list[str]:
-    """--kind/--exclude-kind accept one value, comma-joined, or repeated."""
+    """--kind/--exclude-kind accept one value, comma-joined, or repeated.
+    R14-6: commas split inside list elements too — argparse's append action
+    always hands us a list, so `--kind photo,plate` used to arrive as one
+    element ``'photo,plate'`` and fail the kind check."""
     if v is None:
         return []
     if isinstance(v, str):
-        return [x.strip() for x in v.split(",") if x.strip()]
-    return [str(x).strip() for x in v if str(x).strip()]
+        v = [v]
+    out: list[str] = []
+    for x in v:
+        out += [p.strip() for p in str(x).split(",") if p.strip()]
+    return out
 
 
 _CJK_RANGES = ((0x4E00, 0x9FFF), (0x3400, 0x4DBF), (0xF900, 0xFAFF),
@@ -107,16 +113,82 @@ def expand_terms(conn: sqlite3.Connection, term: str) -> list[str]:
     return ded
 
 
-def media_hint(query, rows, *, category, kind, exclude_kind, media) -> str | None:
-    """D1: a free-text query with no media filter that returned rows but
-    zero visual/audio kinds — nudge toward --media."""
+def _hint_gate(filters: dict, rows: list) -> bool:
+    """The hint only makes sense for an unfiltered free-text query that
+    returned rows (D1/R14-1)."""
+    return bool(filters.get("query") and rows
+                and not filters.get("media") and not filters.get("category")
+                and not _as_list(filters.get("kind"))
+                and not _as_list(filters.get("exclude_kind")))
+
+
+def media_hits(conn: sqlite3.Connection, *, query=None, substring=False,
+               expand=False, **filters) -> int:
+    """R14-1: count of MEDIA_KINDS hits over the FULL hit set (same filters
+    + query terms, no pagination) — the zero-media hint must not lie about
+    the page when the media hits are ranked below it."""
+    conds, params = _filter_where(conn, **{
+        k: v for k, v in filters.items()
+        if k in ("category", "kind", "exclude_kind", "media", "subtype", "topic",
+                 "project", "status", "lifecycle", "rating_min", "min_bytes",
+                 "max_bytes", "has_dims", "root", "license", "publishable",
+                 "tags", "tag_not", "tag_ns")})
+    fts_conds, group_parts, like_parts, _ = _query_groups(conn, query, substring, expand)
+    cond_sql, ps = [], []
+    if group_parts:
+        cond_sql += [s for s, _, _ in group_parts]
+        ps += [p for _, ps_, _ in group_parts for p in ps_]
+        cond_sql += [s for s, _ in like_parts]
+        ps += [p for _, ps_ in like_parts for p in ps_]
+        cond_sql += conds
+        ps += params
+    else:
+        if fts_conds:
+            cond_sql.append("assets_fts MATCH ?")
+            ps.append(" AND ".join(fts_conds))
+        cond_sql += [s for s, _ in like_parts]
+        ps += [p for _, fp in like_parts for p in fp]
+        cond_sql += conds
+        ps += params
+    cond_sql.append(f"a.kind IN ({','.join('?' * len(MEDIA_KINDS))})")
+    ps += list(MEDIA_KINDS)
+    join = " JOIN assets_fts ON assets_fts.rowid=a.asset_id" if fts_conds and not group_parts else ""
+    return conn.execute(
+        f"SELECT COUNT(*) FROM assets a{join} WHERE {' AND '.join(cond_sql)}", ps
+    ).fetchone()[0]
+
+
+def search_response(conn: sqlite3.Connection, **filters) -> dict:
+    """R14-5: the one response shape for CLI --json and MCP search —
+    {rows, hints, media_hits}. media_hits is the full-set count (R14-1),
+    computed only when the hint gate applies (one COUNT). The hint goes
+    through media_hint, which also checks the PAGE for media (a page that
+    already shows media needs no nudge)."""
+    rows = search(conn, **filters)
+    mh = media_hits(conn, **filters) if _hint_gate(filters, rows) else None
+    hint = (media_hint(filters.get("query"), rows, mh or 0,
+                       category=filters.get("category"), kind=filters.get("kind"),
+                       exclude_kind=filters.get("exclude_kind"),
+                       media=bool(filters.get("media")))
+            if mh is not None else None)
+    return {"rows": rows, "hints": [hint] if hint else [], "media_hits": mh}
+
+
+def media_hint(query, rows, media_hits: int, *, category, kind, exclude_kind,
+               media) -> str | None:
+    """D1/R14-1: an unfiltered free-text query whose PAGE has no media —
+    counts the full hit set (media_hits) so the hint says how many are
+    buried below the page (or honestly zero)."""
     if not query or media or category or _as_list(kind) or _as_list(exclude_kind):
         return None
     if not rows:
         return None
     if any(r.get("kind") in MEDIA_KINDS for r in rows):
         return None
-    return "0 media hits — try --media or --category photos|plates|svg"
+    if media_hits:
+        return (f"{media_hits} media hits in the full result set — try --media "
+                f"or --category photos|plates|svg")
+    return "0 media hits in the full result set — try --media or --category photos|plates|svg"
 
 
 # ------------------------------------------------------------------ FTS text helpers
@@ -315,21 +387,15 @@ def _validate_filters(conn: sqlite3.Connection, *, root, category, kind, subtype
         raise ValueError(f"unknown license: {license!r}")
 
 
-def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] | None = None,
-           tag_ns: str | None = None, tag_not: list[str] | None = None,
-           category: str | None = None, kind=None,
-           subtype: str | None = None, topic: str | None = None,
-           project: str | None = None, root: str | None = None,
-           license: str | None = None, status: str | None = None,
-           lifecycle: str | None = None, rating_min: float | None = None,
-           min_bytes: int | None = None, max_bytes: int | None = None,
-           has_dims: bool = False, publishable: bool = False,
-           exclude_kind=None, media: bool = False,
-           substring: bool = False, expand: bool = False,
-           limit: int = 20, offset: int = 0) -> list[dict]:
-    _validate_filters(conn, root=root, category=category, kind=kind, subtype=subtype,
-                      topic=topic, project=project, status=status, lifecycle=lifecycle,
-                      license=license, exclude_kind=exclude_kind)
+def _filter_where(conn: sqlite3.Connection, *, category=None, kind=None,
+                  exclude_kind=None, media=False, subtype=None, topic=None,
+                  project=None, status=None, lifecycle=None, rating_min=None,
+                  min_bytes=None, max_bytes=None, has_dims=False, root=None,
+                  license=None, publishable=False, tags=None, tag_not=None,
+                  tag_ns=None) -> tuple[list[str], list]:
+    """The static filter + tag conditions (R10 refactor: shared by search(),
+    media_hits(), and search_response() so the hint counts the FULL hit set,
+    not the page — R14-1)."""
     where, params = [], []
     if category:
         where.append("a.category=?")
@@ -432,15 +498,15 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
             f"WHERE at2.asset_id=a.asset_id AND {frag})"
         )
         params += tp
+    return where + tag_conds, params
 
-    conds = where + tag_conds
 
-    # ---- query terms (R12-1): one AND-combined group per term.
-    # Latin len>=2: probe -> MATCH, miss -> LIKE (P0-1 semantics preserved).
-    # CJK (or --substring): (MATCH expr OR LIKE) per term — the probe only
-    # hits sentence-initial CJK (unicode61 tokenizes runs whole), the LIKE
-    # fallback restores mid-sentence recall. --expand adds synonym LIKEs
-    # (path/body/tags) inside the term's group.
+def _query_groups(conn: sqlite3.Connection, query, substring: bool,
+                  expand: bool) -> tuple[list, list, list, list]:
+    """The query-term conditions (R10 refactor; R12-1): one AND-combined
+    group per term. Latin len>=2: probe -> MATCH, miss -> LIKE (P0-1
+    semantics). CJK (or --substring): (MATCH OR LIKE) per term. --expand
+    adds synonym LIKEs (path/body/tags) inside the term's group."""
     fts_conds: list[str] = []          # bare Latin probe hits (AND-combined)
     group_parts: list[tuple[str, list, str | None]] = []  # (sql, params, fts expr|None)
     like_parts: list[tuple[str, list]] = []
@@ -482,6 +548,32 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
                     frag = "(" + frag + " OR " + " OR ".join(extra) + ")"
                     fp = fp + xp
                 like_parts.append((frag, fp))
+    return fts_conds, group_parts, like_parts, all_terms
+
+def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] | None = None,
+           tag_ns: str | None = None, tag_not: list[str] | None = None,
+           category: str | None = None, kind=None,
+           subtype: str | None = None, topic: str | None = None,
+           project: str | None = None, root: str | None = None,
+           license: str | None = None, status: str | None = None,
+           lifecycle: str | None = None, rating_min: float | None = None,
+           min_bytes: int | None = None, max_bytes: int | None = None,
+           has_dims: bool = False, publishable: bool = False,
+           exclude_kind=None, media: bool = False,
+           substring: bool = False, expand: bool = False,
+           limit: int = 20, offset: int = 0) -> list[dict]:
+    _validate_filters(conn, root=root, category=category, kind=kind, subtype=subtype,
+                      topic=topic, project=project, status=status, lifecycle=lifecycle,
+                      license=license, exclude_kind=exclude_kind)
+    conds, params = _filter_where(
+        conn, category=category, kind=kind, exclude_kind=exclude_kind, media=media,
+        subtype=subtype, topic=topic, project=project, status=status,
+        lifecycle=lifecycle, rating_min=rating_min, min_bytes=min_bytes,
+        max_bytes=max_bytes, has_dims=has_dims, root=root, license=license,
+        publishable=publishable, tags=tags, tag_not=tag_not, tag_ns=tag_ns)
+
+    fts_conds, group_parts, like_parts, all_terms = _query_groups(
+        conn, query, substring, expand)
 
     page: list[dict] = []
     if group_parts or fts_conds or like_parts:

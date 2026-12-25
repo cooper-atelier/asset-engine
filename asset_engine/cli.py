@@ -215,7 +215,7 @@ def _cmd_infer_relations(conn, args) -> int:
 
 
 def _cmd_search(conn, args) -> int:
-    rows = search_mod.search(
+    resp = search_mod.search_response(
         conn,
         query=args.query,
         tags=args.tags,
@@ -242,14 +242,11 @@ def _cmd_search(conn, args) -> int:
         limit=args.limit,
         offset=args.offset,
     )
-    hint = search_mod.media_hint(
-        args.query, rows, category=args.category, kind=args.kind,
-        exclude_kind=args.exclude_kind, media=args.media,
-    )
+    rows, hint = resp["rows"], (resp["hints"][0] if resp["hints"] else None)
     if args.json:
-        # D1/R13-2: object shape — rows + hints (the list shape moved here;
-        # full field set per row; `ae path <id>` resolves the full path)
-        _out(args, {"rows": rows, "hints": [hint] if hint else []})
+        # R14-5: one shape for CLI --json and MCP search — {rows, hints,
+        # media_hits} (full field set per row; `ae path <id>` full path)
+        _out(args, resp)
         return 0
     # R13-2: basename + tags(+N) — the left-truncated path + first-4-tags
     # table made agents misread well-tagged photos as untagged
@@ -850,7 +847,15 @@ def _cmd_export_okf(conn, args) -> int:
 
 
 def _cmd_adopt_okf(conn, args) -> int:
-    _out(args, okf_mod.adopt_okf(conn, args.bundle))
+    _out(args, okf_mod.adopt_okf(conn, args.bundle, overwrite=args.overwrite))
+    return 0
+
+
+def _cmd_similar(conn, args) -> int:
+    """R12-6 find-similar: the seed's closest dHash pairs (report-only)."""
+    _out(args, near_mod.near_duplicates(
+        conn, threshold=args.threshold,
+        limit=None if args.all else args.limit, seed=args.ref))
     return 0
 
 
@@ -951,6 +956,8 @@ def _dispatch(conn, args) -> int:
         return _cmd_export_okf(conn, args)
     if cmd == "adopt-okf":
         return _cmd_adopt_okf(conn, args)
+    if cmd == "similar":
+        return _cmd_similar(conn, args)
     if cmd == "mcp":
         return _cmd_mcp(conn, args)
     raise SystemExit(f"unknown command: {cmd}")
@@ -1334,9 +1341,25 @@ def build_parser() -> argparse.ArgumentParser:
     eo.add_argument("--json", action="store_true")
 
     ao = sub.add_parser("adopt-okf", parents=[common],
-                        help="read an OKF bundle back (description -> texts.body, tags)")
+                        help="read an OKF bundle back (description -> texts.body, "
+                            "tags; recurses into subdirectories)")
     ao.add_argument("bundle")
+    ao.add_argument("--overwrite", action="store_true",
+                    help="let bundle descriptions replace existing bodies "
+                         "(default: write only into empty bodies)")
     ao.add_argument("--json", action="store_true")
+
+    sim = sub.add_parser("similar", parents=[common],
+                         help="find-similar: near-duplicate pairs (dHash) "
+                              "involving one asset")
+    sim.add_argument("ref", help="asset id / sha256 / path")
+    sim.add_argument("--threshold", type=int, default=5,
+                     help="max Hamming distance (<= 7, default 5)")
+    sim.add_argument("--limit", type=int, default=200,
+                     help="closest pairs to report (default 200)")
+    sim.add_argument("--all", action="store_true",
+                     help="every within-threshold pair for the seed")
+    sim.add_argument("--json", action="store_true")
 
     sub.add_parser("mcp", parents=[common], help="run the MCP stdio server")
 

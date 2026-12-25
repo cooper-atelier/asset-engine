@@ -21,6 +21,8 @@ from asset_engine import db as dbmod
 from asset_engine import extract as extract_mod
 from asset_engine import importer as importer_mod
 from asset_engine import mcp as mcp_mod
+from asset_engine import near as near_mod
+from asset_engine import okf as okf_mod
 from asset_engine import optimize as optimize_mod
 from asset_engine import relations as rel_mod
 from asset_engine import scan as scan_mod
@@ -935,6 +937,7 @@ PARITY_MAP = {
     "optimize_apply": [["optimize", "apply"]],
     "export_sidecars": [["export-sidecars"]],
     "db": [["db", "gc"]],
+    "similar": [["similar"]],
 }
 # dests intentionally CLI-only (schema has no counterpart; reason inline)
 PARITY_EXC = {
@@ -1076,16 +1079,19 @@ def test_r12_1_substring_flag(env):
 
 def test_d1_media_hint_and_flags(env):
     """D1: --media preset, weighted ranking path, --kind multi/exclude,
-    and the zero-media hint."""
+    and the zero-media hint (R14-1: counts come from the FULL hit set via
+    search_response — media_hits + the hint text)."""
     (env.root / "e.md").write_text("拱顶与誓约的记述\n", encoding="utf-8")
     scan_mod.scan(env.conn, roots=["corpus"])
-    rows = search_mod.search(env.conn, query="拱顶", limit=100)
-    hint = search_mod.media_hint("拱顶", rows, category=None, kind=None,
-                                 exclude_kind=None, media=False)
-    assert hint and "0 media hits" in hint
+    resp = search_mod.search_response(env.conn, query="拱顶", limit=100)
+    assert resp["media_hits"] == 0
+    assert resp["hints"] and "0 media hits" in resp["hints"][0]
+    # the hint gate closes when a media/category/kind filter is present
+    resp2 = search_mod.search_response(env.conn, query="拱顶", media=True, limit=100)
+    assert resp2["media_hits"] is None and resp2["hints"] == []
     mrows = search_mod.search(env.conn, media=True, limit=200)
     assert mrows and all(r["kind"] in search_mod.MEDIA_KINDS for r in mrows)
-    assert search_mod.media_hint("拱顶", mrows, category=None, kind=None,
+    assert search_mod.media_hint("拱顶", mrows, 0, category=None, kind=None,
                                  exclude_kind=None, media=False) is None
     krows = search_mod.search(env.conn, kind="image,doc", limit=200)
     assert krows and {r["kind"] for r in krows} <= {"image", "doc"}
@@ -1225,3 +1231,185 @@ def test_adopt_sparse_manifest_keeps_facets(env):
     after = env.conn.execute(
         "SELECT kind, category, topic FROM assets WHERE asset_id=?", (fig,)).fetchone()
     assert tuple(after) == tuple(before)  # facets survived the sparse row
+
+
+# ------------------------------------------------------------------ R14 (round 11)
+
+def _solid_png(rgb) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 16), rgb).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _half_dark_png(dot: bool) -> bytes:
+    """R12-6 fixture: left half dark; ``dot`` flips a 2x2 corner back to
+    light — dHash distance 1 (probed), while identical dHashes would only
+    ever land in exact_groups (pairs run over unique-hash representatives)."""
+    im = Image.new("L", (64, 64), 240)
+    for i in range(32):
+        for j in range(64):
+            im.putpixel((i, j), 10)
+    if dot:
+        for i in range(2):
+            for j in range(2):
+                im.putpixel((i, j), 240)
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_r14_1_hint_counts_full_set(env):
+    """R14-1: the media hint counts the FULL hit set, not the page — media
+    hits ranked below the page are reported (with their count), not denied.
+    The old page-based hint said '0 media hits' while 1 sat below.
+
+    bm25 tf-saturation lets the photo's tf-60 body outrank the doc's tag
+    column at any weight, so the doc-only page is exposed deterministically
+    with offset=1 and the order pinned — not left to score coincidence."""
+    conn = env.conn
+    (env.root / "zznote.md").write_text("qqzword qqzword qqzword\n", encoding="utf-8")
+    (env.root / "zzphoto.png").write_bytes(_solid_png((10, 20, 30)))
+    scan_mod.scan(conn, roots=["corpus"])
+    photo = env.asset_at("zzphoto.png")
+    extract_mod.write_body(conn, photo, "qqzword " * 60)
+    doc = env.asset_at("zznote.md")
+    dbmod.add_tag(conn, doc, "qqzword", source="manual")
+    search_mod.refresh_fts(conn, [photo, doc])
+
+    # the photo ranks first (saturated tf); offset=1 exposes the doc page
+    resp = search_mod.search_response(conn, query="qqzword", limit=1, offset=1)
+    assert resp["rows"][0]["asset_id"] == doc
+    assert all(r["kind"] not in search_mod.MEDIA_KINDS for r in resp["rows"])
+    assert resp["media_hits"] == 1                    # the full set counts the photo
+    assert resp["hints"] and "1 media hits" in resp["hints"][0]
+    mrows = search_mod.search(conn, query="qqzword", media=True, limit=10)
+    assert _ids(mrows) == {photo}
+    # no query at all -> no COUNT (gate closed), shape still carries the key
+    resp2 = search_mod.search_response(conn, media=True, limit=5)
+    assert resp2["media_hits"] is None and resp2["hints"] == []
+
+
+def test_r14_2_3_4_adopt_okf(env, tmp_path):
+    """R14-3 recursion + block scalars, R14-4 tags_added counts new only,
+    R14-2 --overwrite + skipped_nonempty."""
+    conn = env.conn
+    fig = env.asset_at("book/fig/fig01.png")
+    fpath = dbmod.primary_path(conn, fig)
+    sub = tmp_path / "bundle" / "nested" / "deeper"
+    sub.mkdir(parents=True)
+    f = sub / "000001-fig.md"
+    f.write_text(
+        "---\n"
+        "type: Asset\n"
+        "title: fig01\n"
+        "description: |\n"
+        "  A block-scalar description\n"
+        "  spanning two lines.\n"
+        "tags: [nested-tag]\n"
+        f"resource: {fpath}\n"
+        "---\n\nbody text\n", encoding="utf-8")
+
+    rep = okf_mod.adopt_okf(conn, str(tmp_path / "bundle"))
+    assert rep["descriptions_written"] == 1          # found under nested/deeper/
+    body = conn.execute("SELECT body FROM texts WHERE asset_id=?", (fig,)).fetchone()["body"]
+    assert body == "A block-scalar description\nspanning two lines."
+    assert "|" not in body and ">" not in body       # R14-3: no literal garbage
+    assert rep["tags_added"] == 1                    # nested-tag is new
+
+    # R14-4: same tags again -> counted 0, not 1. R14-2: body now non-empty
+    # -> default adopt counts skipped_nonempty instead of writing.
+    f.write_text(
+        "---\n"
+        "type: Asset\n"
+        "title: fig01\n"
+        "description: |\n"
+        "  A block-scalar description\n"
+        "  spanning two lines. REVISED\n"
+        "tags: [nested-tag]\n"
+        f"resource: {fpath}\n"
+        "---\n\nbody text\n", encoding="utf-8")
+    rep2 = okf_mod.adopt_okf(conn, str(tmp_path / "bundle"))
+    assert rep2["tags_added"] == 0                   # R14-4
+    assert rep2["descriptions_written"] == 0
+    assert rep2["skipped_nonempty"] == 1             # R14-2 counter
+
+    rep3 = okf_mod.adopt_okf(conn, str(tmp_path / "bundle"), overwrite=True)
+    assert rep3["descriptions_written"] == 1         # R14-2 overwrite works
+    body3 = conn.execute("SELECT body FROM texts WHERE asset_id=?", (fig,)).fetchone()["body"]
+    assert body3.endswith("REVISED")
+
+    # R14-2 echo guard: a full-export --overwrite must not rewrite (or
+    # truncate) bodies the bundle merely echoes — the export's desc is
+    # body.strip().replace("\\n"," ")[:300]+"…", and an echo is not an edit.
+    long_flat = ("echo-body " * 80).strip()            # 480 chars, one line
+    extract_mod.write_body(conn, fig, long_flat)
+    f.write_text(
+        "---\ntype: Asset\ntitle: fig01\n"
+        f"description: {long_flat[:300]}…\n"
+        "tags: []\n"
+        f"resource: {fpath}\n---\n\n")
+    rep4 = okf_mod.adopt_okf(conn, str(tmp_path / "bundle"), overwrite=True)
+    assert rep4["descriptions_written"] == 0          # echo: body kept
+    assert rep4["skipped_nonempty"] == 1
+    body4 = conn.execute("SELECT body FROM texts WHERE asset_id=?", (fig,)).fetchone()["body"]
+    assert body4 == long_flat                          # not truncated to 300
+
+    # quoted-scalar round-trip: _yaml_scalar escapes " and \\; the parser
+    # must undo both or the echo never matches and bodies keep \" garbage
+    q = 'note: a "quoted" thing'
+    quoted = '"' + q.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    extract_mod.write_body(conn, fig, "other body")
+    f.write_text(
+        "---\ntype: Asset\ntitle: fig01\n"
+        f"description: {quoted}\n"
+        "tags: []\n"
+        f"resource: {fpath}\n---\n\n")
+    rep5 = okf_mod.adopt_okf(conn, str(tmp_path / "bundle"), overwrite=True)
+    assert rep5["descriptions_written"] == 1
+    body5 = conn.execute("SELECT body FROM texts WHERE asset_id=?", (fig,)).fetchone()["body"]
+    assert body5 == q                                   # unquoted, unescaped
+
+    # folded '>' joins with spaces
+    meta, _ = okf_mod.parse_frontmatter(
+        "---\ndescription: >-\n  joined into\n  one line\n---\n\n")
+    assert meta["description"] == "joined into one line"
+
+
+def test_r14_6_kind_comma_and_similar(env, capsys):
+    """R14-6: commas inside a LIST element split (argparse append hands the
+    validator a list, so `--kind photo,plate` used to fail). R12-6: the
+    `similar` find-similar entry (CLI + MCP) over the cached dHash pairs."""
+    conn = env.conn
+    # R14-6 — list element containing a comma
+    resp = search_mod.search_response(env.conn, kind=["image,doc"], limit=50)
+    kinds = {r["kind"] for r in resp["rows"]}
+    assert kinds and kinds <= {"image", "doc"}
+    assert cli_mod.main(["search", "--kind", "image,doc", "--json",
+                         "--db", _db(env)]) == 0
+    capsys.readouterr()  # drain the search --json output before `similar`
+
+    # R12-6 — left-half-dark vs the same with a 2x2 corner flip: dHash 1
+    (env.root / "sim-a.png").write_bytes(_half_dark_png(False))
+    (env.root / "sim-b.png").write_bytes(_half_dark_png(True))
+    scan_mod.scan(env.conn, roots=["corpus"])
+    a, b = env.asset_at("sim-a.png"), env.asset_at("sim-b.png")
+
+    rep = near_mod.near_duplicates(env.conn, threshold=5, seed=a)
+    assert rep["seed"] and rep["seed"]["asset_id"] == a
+    assert any({p["a"], p["b"]} == {a, b} and p["distance"] == 1
+               for p in rep["pairs"])
+    assert rep["exact_groups"] == []                 # seed mode: no library-wide dump
+
+    assert cli_mod.main(["similar", str(a), "--json", "--db", _db(env)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["seed"]["asset_id"] == a
+
+    # a doc seed has no dHash -> clean ValueError (CLI exit 2)
+    doc = conn.execute("SELECT asset_id FROM assets WHERE kind='doc' LIMIT 1").fetchone()
+    with pytest.raises(ValueError, match="no dHash"):
+        near_mod.near_duplicates(env.conn, seed=doc["asset_id"])
+
+    # MCP tool
+    mrep = mcp_mod.TOOL_FUNCS["similar"](env.conn, {"ref": b})
+    assert mrep["seed"]["asset_id"] == b
+    assert any({p["a"], p["b"]} == {a, b} for p in mrep["pairs"])

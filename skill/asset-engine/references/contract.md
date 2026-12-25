@@ -38,11 +38,16 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
 - `--media`: preset `kind IN (photo, plate, image, vector, animation,
   video, font, music)`. `--kind` accepts repeated/comma values, and a
   value naming a **category** acts as `--category` (R13-3);
-  `--exclude-kind` subtracts. When a free-text query with no media filter
-  returns rows but zero media kinds, the CLI prints `hint: 0 media hits…`
-  and JSON carries `hints: [...]` (D1).
-- CLI `search --json` shape: `{"rows": [...], "hints": [...]}` (the MCP
-  `search` tool returns the bare row list).
+  `--exclude-kind` subtracts; commas split inside list elements too
+  (`--kind photo,plate`, R14-6). When a free-text query with no media
+  filter returns rows whose PAGE shows no media kind, the hint counts the
+  FULL hit set (one COUNT): `hint: N media hits in the full result set…`
+  (or `0 media hits…` when the set truly has none — R14-1; the page-based
+  hint used to say 0 while media sat below).
+- Response shape (CLI `--json` **and** MCP `search` — R14-5):
+  `{"rows": [...], "hints": [...], "media_hits": N|null}` — `media_hits`
+  is the full-set count, computed only when the hint gate applies
+  (unfiltered free-text query, rows present), else `null`.
 - Enum-ish filters validate up front: unknown `--root`/`--category`/… →
   `error: unknown …` (exit 2), not an empty list.
 - Default excludes `status='missing'` (ghosts — no path to open); opt in
@@ -164,13 +169,21 @@ the report echoes `params: {dhash, blocks, threshold, bucket_cap}`
   `--work` records the consumption. Re-checkout gets a `-2` name, never
   an overwrite.
 - `ae export-okf [--root R] [--only-tagged] [--out DIR]` / `ae adopt-okf
-  BUNDLE` — OKF description-layer mirror: one `.md` per asset
+  BUNDLE [--overwrite]` — OKF description-layer mirror: one `.md` per asset
   (`type: Asset`, title/description/tags/resource/sources[]←rights/
   status←lifecycle) + an `index.md` navigation page built from facet
   counts. **The DB stays the source of truth** — OKF is a mirror for
-  exchange and for humans/agents to read. Adopt is idempotent
-  (`meta.okf` sha per file): description → `texts.body` only when the body
-  is empty, tags → manual tags.
+  exchange and for humans/agents to read. Adopt finds files RECURSIVELY
+  (R14-3) and parses `|`/`>` block scalars properly (R14-3). Idempotent
+  via `meta.okf = {"sha", "desc_written"}`: description → `texts.body`
+  only when the body is empty (never clobbers extracted text);
+  `--overwrite` lets a maintained bundle replace existing descriptions,
+  and the state dict keeps a desc-skipped file reprocessable (R14-2);
+  an **echo** (desc == body, or the export's fold+300-char truncation of
+  it) is not an edit — `--overwrite` on a full export rewrites only real
+  edits, never truncating bodies (quoted scalars round-trip through
+  `_unquote`); non-empty skips are counted (`skipped_nonempty`); tags →
+  manual tags, counted NEW-only with the split-aware norm (R14-4).
 - DB resolution (R13-1): `--db` > `AE_DB` > `~/.config/asset-engine/config`
   (`db = <path>`) > walk-up repo root (`pyproject.toml` + `data/assets.db`).
   None found → clean error; **only `ae init` creates a DB** (no more
@@ -237,10 +250,12 @@ same flags (`dropped` as an array argument).
 ## MCP server
 
 Newline-delimited JSON-RPC 2.0 over stdio, protocolVersion `2024-11-05`.
-14 tools: `scan`, `search`, `get`, `tag` (add/remove + alias_/parent_
-actions), `rate`, `relate`, `annotate` (meta | text_file), `works`
-(list/show/add/part_add/merge), `import`, `optimize_report`,
-`optimize_apply`, `stats`, `export_sidecars`, `db` (info | reindex_fts | gc).
+15 tools: `scan`, `search` (same `{rows, hints, media_hits}` shape as the
+CLI), `get`, `tag` (add/remove + alias_/parent_ actions), `rate`, `relate`,
+`annotate` (meta | text_file), `works` (list/show/add/part_add/merge),
+`import`, `optimize_report`, `optimize_apply`, `stats`, `export_sidecars`,
+`db` (info | reindex_fts | gc), `similar` (R12-6 find-similar over the
+cached dHash pairs).
 `tools/call` → `{content:[{type:"text", text:<json>}]}`; tool errors →
 `isError:true`; **unknown argument keys → `isError`**; unknown method →
 `-32601`; bad JSON line → `-32700`. CLI-only commands (no tool): root/init/

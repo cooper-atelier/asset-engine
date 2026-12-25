@@ -10,9 +10,11 @@ subset (scalars + flow lists), parsed and emitted by hand — no pyyaml.
   ``ae adopt-okf <DIR>``                                     → read back
 
 Adopt is idempotent: description → ``texts.body`` only when the body is
-empty (never clobbers extracted text), tags → manual tags, and the file's
-sha256 is recorded in ``meta.okf`` so a re-adopt of an unchanged file is a
-no-op.
+empty (never clobbers extracted text; ``--overwrite`` replaces — R14-2),
+tags → manual tags (counted new-only — R14-4), and ``meta.okf`` records
+``{"sha", "desc_written"}`` so a re-adopt of an unchanged file is a no-op
+while a desc-skipped file stays reprocessable under ``--overwrite``. Files
+are found recursively (R14-3); ``|``/``>`` block scalars parse properly.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ import sqlite3
 from . import db as dbmod
 from . import extract as extract_mod
 from .db import now_iso
+from .model import norm_tag, split_tag
 
 _KIND_RE = re.compile(r"^([A-Za-z0-9_\-]+)\s*:\s*(.*)$")
 
@@ -50,17 +53,71 @@ def _flow_list(v: str) -> list[str]:
     return [v] if v else []
 
 
+_BLOCK_RE = re.compile(r"^[|>][+-]?\d*$")
+_UNESCAPE = {"n": "\n", "t": "\t", "\\": "\\", '"': '"'}
+
+
+def _unquote(v: str) -> str:
+    """Undo ``_yaml_scalar``'s quoting: strip one layer of matching quotes
+    and resolve its ``\\\\`` / ``\\"`` (plus common control) escapes —
+    without this, a desc containing a quote re-adopts with ``\\"`` in the
+    body and never matches the export echo (R14-2)."""
+    if len(v) < 2 or v[0] != v[-1] or v[0] not in "\"'":
+        return v
+    inner = v[1:-1]
+    if v[0] == "'":
+        return inner.replace("''", "'")
+    out: list[str] = []
+    i = 0
+    while i < len(inner):
+        c = inner[i]
+        if c == "\\" and i + 1 < len(inner):
+            out.append(_UNESCAPE.get(inner[i + 1], "\\" + inner[i + 1]))
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
 def parse_frontmatter(text: str) -> tuple[dict, str]:
-    """Minimal OKF frontmatter reader (scalars + flow lists only)."""
+    """Minimal OKF frontmatter reader: scalars, flow lists, and YAML block
+    scalars (R14-3: ``key: |`` / ``>`` with indented continuation lines —
+    literal keeps newlines, folded joins with spaces; chomping indicators
+    accepted, clip behaviour). Without this a block-scalar description was
+    written to texts.body as the literal ``'|'``."""
     meta: dict = {}
     body = text
     if text.startswith("---"):
         end = text.find("\n---", 3)
         if end != -1:
-            for line in text[3:end].splitlines():
-                m = _KIND_RE.match(line.strip())
-                if m:
-                    meta[m.group(1)] = m.group(2).strip()
+            lines = text[3:end].splitlines()
+            i = 0
+            while i < len(lines):
+                m = _KIND_RE.match(lines[i].strip())
+                if not m:
+                    i += 1
+                    continue
+                key, val = m.group(1), m.group(2).strip()
+                if _BLOCK_RE.match(val):
+                    indent = len(lines[i]) - len(lines[i].lstrip())
+                    block: list[str] = []
+                    i += 1
+                    while i < len(lines):
+                        raw = lines[i]
+                        if raw.strip() == "" or (len(raw) - len(raw.lstrip())) > indent:
+                            block.append(raw[indent + 2:] if len(raw) > indent + 2
+                                        else raw.strip())
+                            i += 1
+                        else:
+                            break
+                    while block and block[-1].strip() == "":
+                        block.pop()
+                    meta[key] = ("\n".join(block) if val[0] == "|"
+                                 else " ".join(x for x in block if x.strip()))
+                    continue
+                meta[key] = _unquote(val)
+                i += 1
             body = text[end + 4:].lstrip("\n")
     return meta, body
 
@@ -149,16 +206,23 @@ def export_okf(conn: sqlite3.Connection, root: str | None = None,
     return {"out": out, "written": written, "index": os.path.join(out, "index.md")}
 
 
-def adopt_okf(conn: sqlite3.Connection, bundle: str) -> dict:
-    """Read a bundle back: description → texts.body (only when empty),
-    tags → manual tags. Idempotent via meta.okf sha256 per file."""
+def adopt_okf(conn: sqlite3.Connection, bundle: str, overwrite: bool = False) -> dict:
+    """Read a bundle back: description → texts.body, tags → manual tags.
+    Idempotent via meta.okf sha256 per file. Descriptions write only into
+    EMPTY bodies by default (never clobbers extracted text); ``--overwrite``
+    lets a maintained bundle replace existing descriptions (R14-2) and
+    non-empty skips are counted (``skipped_nonempty``). Files are found
+    RECURSIVELY — OKF bundles are hierarchical (R14-3)."""
     bundle = os.path.abspath(os.path.expanduser(bundle))
-    read = skipped = tagged = 0
+    read = skipped = tagged = skipped_nonempty = 0
     touched: list[int] = []
-    for fname in sorted(os.listdir(bundle)):
-        if not fname.endswith(".md") or fname in ("index.md", "log.md"):
-            continue
-        with open(os.path.join(bundle, fname), encoding="utf-8") as f:
+    files: list[str] = []
+    for dirpath, _dirnames, fnames in os.walk(bundle):
+        for fname in sorted(fnames):
+            if fname.endswith(".md") and fname not in ("index.md", "log.md"):
+                files.append(os.path.join(dirpath, fname))
+    for fpath in sorted(files):
+        with open(fpath, encoding="utf-8") as f:
             text = f.read()
         meta, _body = parse_frontmatter(text)
         sha = hashlib.sha256(text.encode()).hexdigest()
@@ -177,26 +241,70 @@ def adopt_okf(conn: sqlite3.Connection, bundle: str) -> dict:
             ameta = {}
         if not isinstance(ameta, dict):
             ameta = {}
-        if ameta.get("okf") == sha:
+        # R14-2: the guard records whether the description was actually
+        # written — a file whose desc was skipped-nonempty must still be
+        # reprocessable under --overwrite (the sha alone can't tell).
+        # Legacy v1 stored the bare sha string.
+        okf_state = ameta.get("okf")
+        if isinstance(okf_state, str):
+            okf_state = {"sha": okf_state, "desc_written": True}
+        if (isinstance(okf_state, dict) and okf_state.get("sha") == sha
+                and (not overwrite or okf_state.get("desc_written", True))):
             skipped += 1
             continue
-        ameta["okf"] = sha
-        conn.execute("UPDATE assets SET meta=? WHERE asset_id=?",
-                     (json.dumps(ameta, ensure_ascii=False), aid))
         desc = (meta.get("description") or "").strip()
+        desc_written = True
         if desc:
             t = conn.execute("SELECT body FROM texts WHERE asset_id=?", (aid,)).fetchone()
-            if not t or not (t["body"] or "").strip():
+            cur = (t["body"] or "").strip() if t else ""
+            if not cur:
                 extract_mod.write_body(conn, aid, desc)
                 read += 1
+            elif overwrite:
+                # R14-2: the bundle's desc wins — but an engine echo
+                # (desc == body, or the export's fold+truncation of it:
+                # body.strip().replace("\n"," ")[:300]+"…") is not an
+                # edit; rewriting those would truncate every long body
+                # on a full-export --overwrite.
+                flat = cur.replace("\n", " ")
+                echo = desc == flat or (len(flat) > 300 and desc == flat[:300] + "…")
+                if not echo:
+                    extract_mod.write_body(conn, aid, desc)
+                    read += 1
+                else:
+                    # echo: the body already carries this desc (within the
+                    # export's truncation) — no desc work pending, so
+                    # desc_written stays True and later --overwrite runs
+                    # sha-skip these files instead of re-reading them
+                    skipped_nonempty += 1
+            else:
+                skipped_nonempty += 1
+                desc_written = False
+        ameta["okf"] = {"sha": sha, "desc_written": desc_written}
+        conn.execute("UPDATE assets SET meta=? WHERE asset_id=?",
+                     (json.dumps(ameta, ensure_ascii=False), aid))
         for tag in _flow_list(meta.get("tags", "")):
             if tag and tag.lower() != "asset":
-                dbmod.add_tag(conn, aid, tag, source="manual")
-                tagged += 1
+                # R14-4: count only NEW tags (add_tag is idempotent and
+                # returns nothing — the old code counted every line). The
+                # norm must be computed the way ensure_tag computes it:
+                # "ns:local" splits first (a flat exported name like
+                # "style:gothic" would otherwise miss the stored norm
+                # "gothic" and inflate the count on every re-adopt).
+                _ns, local = split_tag(tag)
+                exists = conn.execute(
+                    """SELECT 1 FROM asset_tags at2 JOIN tags t2 ON t2.tag_id=at2.tag_id
+                        WHERE at2.asset_id=? AND t2.norm=?""",
+                    (aid, norm_tag(local)),
+                ).fetchone()
+                if not exists:
+                    dbmod.add_tag(conn, aid, tag, source="manual")
+                    tagged += 1
         touched.append(aid)
     conn.commit()
     if touched:
         from . import search as search_mod
         search_mod.refresh_fts(conn, touched)
     return {"bundle": bundle, "descriptions_written": read,
-            "tags_added": tagged, "skipped": skipped}
+            "tags_added": tagged, "skipped_nonempty": skipped_nonempty,
+            "skipped": skipped}

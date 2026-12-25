@@ -138,13 +138,13 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 | `optimize.py` | report/apply + quarantine |
 | `sidecars.py` | `.ae/` export + `import_sidecars` read-back |
 | `sheet.py` | `ae sheet` — Pillow contact sheets (D4); placeholder cells for non-raster sources |
-| `okf.py` | `ae export-okf`/`adopt-okf` — OKF description-layer mirror (frontmatter hand-parsed, no pyyaml; DB stays truth) |
+| `okf.py` | `ae export-okf`/`adopt-okf` — OKF description-layer mirror (frontmatter hand-parsed incl. `|`/`>` block scalars; recursive adopt; `--overwrite` + `skipped_nonempty`; `meta.okf={"sha","desc_written"}`; DB stays truth) |
 | `cli.py` / `mcp.py` | surfaces (parity guarded by `test_cli_mcp_parity`). DB resolution (R13-1): `--db` > `AE_DB` > `~/.config/asset-engine/config` > walk-up repo root; only `init` creates |
 
 ## Tests
 
 ```sh
-uv run pytest tests/ -q        # 133 tests, seconds
+uv run pytest tests/ -q        # 137 tests, seconds
 ```
 
 Fixture corpus (`tests/conftest.py`): a generic book tree (source ebook,
@@ -152,7 +152,8 @@ chapter md + translation, fig PNGs, manim render mp4, scripts, hardlink
 pair, version pair) + committed real audio fixtures (`tests/fixtures/`:
 2 s stereo vorbis-in-Ogg + FLAC + Opus). Suites: per-module basics,
 review-round regressions keyed to IDs (P0-1…P2-20, N1–N11, R3-1…R3-4,
-R4-1…R4-3, R5-1…R5-5, R6-1…R6-7 + R7-1, R8-1…R8-2, D-1…D-5), format
+R4-1…R4-3, R5-1…R5-5, R6-1…R6-7 + R7-1, R8-1…R8-2, R14-1…R14-6,
+D-1…D-5), format
 registry tests
 (A-1…A-8 coverage + B.4 guards + drop-in loader + extractor-error
 lifecycle), a write→read-back matrix (every mutating command read back

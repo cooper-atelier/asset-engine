@@ -24,15 +24,16 @@ def test_initialize_toolslist_search(env):
     assert init["serverInfo"]["name"] == "asset-engine"
     assert init["protocolVersion"] == "2024-11-05"
     tools = resps[1]["result"]["tools"]
-    assert len(tools) == 14
+    assert len(tools) == 15
     assert {t["name"] for t in tools} == {
         "scan", "search", "get", "tag", "rate", "relate", "annotate", "works",
+        "similar",
         "import", "optimize_report", "optimize_apply", "stats", "export_sidecars", "db",
     }
     content = resps[2]["result"]["content"]
     assert content[0]["type"] == "text"
     result = json.loads(content[0]["text"])
-    assert any(r["path"].endswith("ch01.md") for r in result)
+    assert any(r["path"].endswith("ch01.md") for r in result["rows"])  # R14-5
 
 
 def test_unknown_tool_and_method(env):

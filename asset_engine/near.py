@@ -50,12 +50,15 @@ def _hamming(a: int, b: int) -> int:
 
 
 def near_duplicates(conn: sqlite3.Connection, threshold: int = 5,
-                    limit: int | None = 200) -> dict:
+                    limit: int | None = 200, seed=None) -> dict:
     # R10-1: the 8x8-bit bucket scheme is multi-index hashing — the
     # pigeonhole bound guarantees every pair with Hamming distance <= 7
     # shares a block. Above 7 the candidate set is silently incomplete
     # (Faiss makes this bound an explicit `nflip` parameter); reject it
     # instead of pretending. `limit=None` = --all (range_search shape).
+    # `seed` (R12-6 "find similar"): a ref (id/sha/path) — only pairs
+    # containing that asset are kept, so the bounded heap holds the seed's
+    # closest matches instead of the library's.
     if threshold > 7:
         raise ValueError(
             f"--threshold {threshold} > 7: the 8x8-bit bucketing only "
@@ -104,6 +107,21 @@ def near_duplicates(conn: sqlite3.Connection, threshold: int = 5,
     if dirty:
         conn.commit()
 
+    seed_id = seed_info = None
+    if seed is not None:
+        from . import search as search_mod
+        seed_id = search_mod.resolve_ref(conn, seed)
+        if seed_id is None:
+            raise ValueError(f"unresolved seed ref: {seed!r}")
+        hit = next(((dh, m) for dh, mem in groups.items() for m in mem
+                    if m["asset_id"] == seed_id), None)
+        if hit is None:
+            raise ValueError(
+                f"seed asset {seed_id} has no dHash — not an image ext "
+                f"({','.join(sorted(IMAGE_EXTS))})?")
+        seed_info = {"asset_id": seed_id, "path": hit[1]["path"],
+                     "dhash": f"{hit[0]:016x}"}
+
     # exact-duplicate groups (identical dHash) — reported, never expanded
     exact_groups = [
         {"dhash": f"{h:016x}", "count": len(members),
@@ -141,10 +159,13 @@ def near_duplicates(conn: sqlite3.Connection, threshold: int = 5,
                     candidate_pairs += 1
                     d = _hamming(h1, h2)
                     if d <= threshold:
-                        total_pairs += 1
                         a, b = (groups[h1][0]["asset_id"], groups[h2][0]["asset_id"])
                         if a > b:
                             a, b = b, a
+                        if seed_id is not None and seed_id not in (a, b):
+                            continue  # R12-6: seed mode counts/enumerates
+                        # only the seed's pairs
+                        total_pairs += 1
                         # bounded MAX-heap on distance: key (-d, …) makes
                         # heap[0] the FARTHEST kept pair; replace when the
                         # new pair is closer (-d larger) than heap[0].
@@ -160,10 +181,11 @@ def near_duplicates(conn: sqlite3.Connection, threshold: int = 5,
     return {
         "images": len(rows), "hashed": hashed, "cached": cached,
         "unreadable": unreadable, "threshold": threshold,
+        "seed": seed_info,
         "params": {"dhash": 64, "blocks": "8x8bit", "threshold": threshold,
                    "bucket_cap": BUCKET_CAP},  # E.4: index_factory-style echo
-        "exact_groups": exact_groups,
-        "exact_group_assets": sum(g["count"] for g in exact_groups),
+        "exact_groups": [] if seed_info else exact_groups,
+        "exact_group_assets": sum(g["count"] for g in (exact_groups if not seed_info else [])),
         "candidate_pairs": candidate_pairs,
         "total_pairs": total_pairs,
         "oversized_buckets": oversized,

@@ -6,7 +6,7 @@
 > A format coverage · B extensibility registry · C slimming · D deposit
 > triage · E FAISS comparison (+R10-1) · F asset-pack triage (+R11) ·
 > G search quality (+R12/OKF) · H agent-feedback directions (+R13/D1-D8).
-> New rounds append below the scoring section.
+> New rounds append below the scoring section. **第十一轮（提交 `b777b1d`）的复审与评分见下。**
 # 评分
 
 ## 总评：**8.5 / 10**（第十轮 · 检索质量专项）
@@ -51,6 +51,86 @@
 7. **R13-1【P2】**：在非引擎目录运行 `ae`（未设 `AE_DB`）会**静默新建空库** `./data/assets.db` 并返回 0 assets（实测）→ 默认 DB 改为 `AE_DB` → `~/.config/asset-engine/config` → 向上查找仓库根；都找不到就报错（只有 `ae init` 才建库）。
 8. **R13-2【P2】**：非 JSON 表格把 path 左截断（`…hic/01_…`）、tags 只显示前几个（`style:*`）→ 一线 agent 因此误判「照片没有主题标签」（实测 photo 平均 **14.1** 个 tag，含 `seal`/`rose-window`/`university`/`paris`）→ 表格改显示 basename + `tags(+N)`，或默认建议 `--json`。
 9. 收尾：R9-1（`OSError`）、R9-2、R10-1、R11-1；REVIEW 归档。
+
+
+---
+
+# 第十一轮复审（提交 `b777b1d`，Round 10 · 检索质量落地）
+
+`git show --stat`：19 个路径；`asset_engine/` 6,260 → **7,130 行**；tests 117 → **134**；`REVIEW.md` 重构为「指针 + 评分 + 附录 A–H」（820 行），第 1–9 轮归档到 `docs/reviews/rounds-1-9.md`（1,170 行）；工作区干净。
+
+## 1. 逐项复测（我独立跑的，DB 用副本 `/tmp/aetest/real18.db`）
+
+| 项 | 报告 | 实测 | 结论 |
+|---|---|---|---|
+| pytest | 134 passed | **134 passed** | ✅ |
+| R12-1 CJK 召回 | 大学 1085 / 石头 195 / 砌成 7（= LIKE） | `--query 大学 --limit 5000` → **1,105 行 = body LIKE 1,105，漏 0**（+32 是本轮 adopt 写入的描述）；石头 197 / 砌成 9 同理；`the` 0.18 s（不变），CJK 0.39 s | ✅ |
+| D1 `--media` / 列权 / kind / hint | — | `--media --query university` → 5 张 photo（54/58/56/55/57）；`--exclude-kind doc` 有效；`--kind photo --kind plate`（可重复）有效；`--kind photos` 走 category 别名；`oxford` 触发 hint | ✅（两处小问题见 R14-1/R14-6） |
+| D2 `--expand` | 校徽 0→100；蜡封 → 5 seal photos | `校徽 --expand --media` → 5（papal bulla ×2 + seal ×2…）；`蜡封` → 5；`印章` → 5 | ✅ |
+| D3 `ae facets` | — | 6 个字段（category/kind/subtype/topic/project/tag），`{field: [{value, n, sample_id}]}`；`SKILL.md` Find 配方已重写 | ✅ |
+| D4 `ae sheet` / `preview` | 95 格 | `--category photos` → 1280×5624、**placeholder 0**、3.7 s；`preview 79` 给 path/尺寸/license/credit | ✅ |
+| D5 `ae checkout` | 3 photos + credits | 3 个文件 **1 link（真 copy）**；`CREDITS.md` 追加表格（file/title/license/credit/asset_id/sha256/checked_out）；`work_parts` 记 `role=reference` | ✅ |
+| D6 adopt 描述 + R11-1/2 | 32/32 matched | 真实库 texts 12,049 → **12,081**（27 张 photo + plate 有描述）；`玫瑰窗` / `哥特 教堂` 现在能命中 photo 32（排第 4–5，前面仍是 doc）；photo facets 完好（`photo|photos|95`） | ✅（排名仍偏后，见 §3） |
+| OKF | 11,850 export → re-adopt skipped 11,850 | `export-okf --root assets_lib` → **11,855 written + index.md**，46 MB，1.3 s；concept 含 `type/title/description/tags/resource/kind/category/subtype/topic/project/sources[]/status`；`adopt-okf` 首次 **skipped 11,850**（幂等） | ✅（三个限制见 R14-2/3/4） |
+| R13-1 默认 DB | exit 2、不建库 | `/tmp` + 假 HOME → `error: no database found — …` **exit 2，目录空**；`AE_DB` 与 `~/.config/asset-engine/config` 都能解析 | ✅ |
+| R13-2 表格 | — | 表格改 basename + tags；`--json` 形状 `{rows, hints}` 已写进 `contract.md`/`README` | ✅ |
+| R9-1 / R9-2 / R10-1 | — | R10-1：`--threshold 8` → `error: --threshold 8 > 7 …` exit 2；`--all` → pairs = total_pairs（默认 t=5 → 4,205；**t=7 → 15,983**，与报告数字一致）、`params` 回显 `{dhash:64, blocks:'8x8bit', threshold, bucket_cap}` | ✅ |
+| MCP | expand/media ✓；unknown-key ✓ | 14 tools；`search` props 含 `expand/media/substring/exclude_kind`；`bogus` → `unknown argument(s) for search: bogus` | ✅（形状差异见 R14-5） |
+| 回归 | — | 我另跑 25 步混合 fuzz（write/delete/restore/touch/gc/rehash/reextract/import/import_dry/checkout/optimize）→ **0 违规**；`the` 搜索 0.18 s 未退化 | ✅ |
+
+## 2. 本轮新发现
+
+### R14-1【P2】zero-media hint 按「当前页」计算，会说出与事实相反的话
+`--query 大学` 的完整结果里有 **17 张 photo + 3 张 plate**，但 top-50 全是 doc，于是 `limit=1/5/10/20/50` 都输出 `hints: ["0 media hits — try --media or --category photos|plates|svg"]`。agent 读到的是「库里没有可视素材」，而实际有 20 个。
+**建议**：对完整命中集做一次 `COUNT(*) WHERE kind IN (media)`（或把 hint 文案改成「本页无 media；全库有 N 个 media 命中 → 用 `--media`」），并把 `media_hits` 放进 JSON。
+
+### R14-2【P2】`adopt-okf` 的描述是「只写空位」——agent 改不了已有描述
+`okf.py:188-191`：只有 `texts.body` 为空才写。于是 bundle 里改过的 `description` 得到 `descriptions_written: 0`，既不生效也没有「因非空而跳过」的计数（我在真实库上改了一条描述：`descriptions_written 0`、搜索不到新词）。
+这与 OKF 的初衷（agent 持续维护知识）冲突：最需要修的恰恰是已有描述。**建议**：`--overwrite`（或当 body 来源是 `manifest_desc`/`okf` 时允许覆盖），并返回 `skipped_nonempty` 计数。
+
+### R14-3【P2】`adopt-okf` 不递归子目录，且把 YAML 块标量写成垃圾
+- 只 `os.listdir(bundle)` 顶层：把 concept 放进 `sub/` → `descriptions_written 0 / skipped 0`（静默）。OKF bundle 本来就是层级结构，别的生产者写的 bundle 会整包失效。
+- `description: |`（块标量，YAML 合法）→ body 被写成**字面量 `"|"`** 并进 FTS（实测 asset 30 的 `texts.body = "|"`）。手写解析器只支持「标量 + flow list」（docstring 已声明），但至少应识别 `|`/`>` 并跳过/告警，而不是写垃圾。
+
+### R14-4【P3】`tags_added` 虚高
+`adopt_okf` 对每个 tag 行都 `tagged += 1`（`add_tag` 幂等、并不返回是否新增）→ 改一个文件后报 `tags_added: 19`，实际新增 0。
+
+### R14-5【P3】CLI 与 MCP 的 `search` 输出形状不一致（已写进文档，但仍是两个形状）
+CLI `--json` → `{"rows": [...], "hints": [...]}`；MCP `search` → 裸数组。`contract.md`/`README` 已说明，仍建议 MCP 也包一层 `{rows, hints}`（或 CLI 提供 `--json-list`）。
+
+### R14-6【P3】`--kind` 的 help 说「repeatable/comma-joined」，但逗号写法会报错
+`--kind photo,plate` → `error: unknown kind: 'photo,plate'`；`--kind photo --kind plate` 正常。
+
+### 过程提醒（非缺陷）
+报告里的「D6 real DB / OKF real DB」等验证是**在生产库 `data/assets.db` 上跑的**（mtime 12-25 14:32，texts +32、facet 修复）。结果幂等、无损，但建议以后验证用副本（我本轮全部在 `/tmp/aetest/*.db` 上做）。
+
+## 3. 还没到位的地方（相对附录 G/H 的目标）
+
+- **「素材优先」是可选而非默认**：不带 `--media` 时 `玫瑰窗`/`哥特 教堂` 的 photo 仍排第 4–5（前面是 doc），而 hint 只在「本页 0 media」时出现——两者叠加，agent 很可能继续只看 doc。要么默认 media-first，要么在有 media 命中时也提示 `--media`（R14-1）。
+- **R12-6（语义/相似）** 未做（`--near` 仍是 dHash）；hero caption 仍是 L0 配方。
+- **R14-1…R14-6** 六个新口子（2 个 P2、4 个 P3）。
+
+## 4. 第十一轮评分：**9.0 / 10**（上轮 8.5）
+
+| 维度 | 权重 | 本轮 | 依据 |
+|---|---|---|---|
+| 架构与设计 | 15% | 9.5 | `sheet`/`preview`/`checkout`/`facets`/`okf` 五个小模块各自独立、零新依赖；DB 仍是唯一真相源，OKF 明确是镜像 |
+| 数据正确性（写入/不变量） | 20% | 9.0 | R9-1/R9-2/R10-1/R11-1/R11-2 全修；fuzz 0 违规；扣 R14-3（块标量写垃圾 body）与 R14-2（描述只写空位） |
+| 检索质量 | 20% | **8.5** | R12-1 100% 召回（大学 1,105/1,105）、`--media`/`--expand`/`facets`/hint/描述入库都生效；扣 R14-1（hint 说反话）、media-first 仍非默认、docs 仍靠前、无语义检索 |
+| 性能与规模 | 10% | 8.5 | `the` 0.18 s 不变；CJK 0.39 s；sheet 3.7 s；okf export 1.3 s / 46 MB |
+| 文档与契约 | 15% | 9.0 | `{rows,hints}`、MCP 形状、OKF 契约都写进 contract/README；扣 R14-6（help 与行为不符）、OKF 子集限制未在 contract 里声明 |
+| 测试 | 10% | 9.5 | 134 tests，含召回黄金集、`--substring`、render 集合、registry-walk、死名守卫、matrix/parity/fuzz；扣：OKF 嵌套/块标量、hint 按页这三类没有测试 |
+| 工程与演进 | 10% | 9.5 | 附录 G/H 的 8 个方向一次落地，且自查出 adopt 的 facet COALESCE 回归并修；REVIEW 归档完成 |
+
+加权：`0.15×9.5 + 0.20×9.0 + 0.20×8.5 + 0.10×8.5 + 0.15×9.0 + 0.10×9.5 + 0.10×9.5 = 9.03` → **9.0**。
+
+## 5. 拿到 9.5 还差什么
+
+1. **R14-1** hint 按全量命中集统计（或改文案 + 给 `media_hits`）——1 个 COUNT。
+2. **R14-2** `adopt-okf --overwrite` + `skipped_nonempty` 计数；**R14-3** 递归子目录 + 识别 `|`/`>` 块标量（跳过并告警，别写垃圾）。
+3. **media-first 的默认策略**：有 media 命中时也提示 `--media`，或把 `--media` 做成 `--query` 存在时的默认（需回归）。
+4. R14-4（`tags_added` 只计新增）、R14-5（MCP 包 `{rows,hints}`）、R14-6（`--kind` 逗号或改 help）。
+5. R12-6：hero caption（L0）+ 「找相似」入口。
 
 ---
 
