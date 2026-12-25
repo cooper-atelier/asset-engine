@@ -60,6 +60,13 @@ def adopt_manifest(conn: sqlite3.Connection, path: str) -> dict:
                 if len(bad_samples) < 5:
                     bad_samples.append(lineno)
                 continue
+            if not isinstance(row, dict):
+                # R11-1: a bare string/list line used to crash the batch
+                # (AttributeError on .get)
+                bad_lines += 1
+                if len(bad_samples) < 5:
+                    bad_samples.append(lineno)
+                continue
             rows += 1
             asset_id = None
             sha = row.get("sha256")
@@ -75,6 +82,21 @@ def adopt_manifest(conn: sqlite3.Connection, path: str) -> dict:
                     if p:
                         asset_id = resolve_path(p)
                         if asset_id:
+                            break
+            if asset_id is None:
+                # R11-2: manifests that carry no sha/path the roots can
+                # resolve — try source_asset_id / id against the manifest_id
+                # the assets_lib manifest adoption recorded in meta
+                for key in ("source_asset_id", "id"):
+                    mid = row.get(key)
+                    if mid is not None:
+                        r = conn.execute(
+                            "SELECT asset_id FROM assets "
+                            "WHERE json_extract(meta,'$.manifest_id')=? LIMIT 1",
+                            (str(mid),),
+                        ).fetchone()
+                        if r:
+                            asset_id = r["asset_id"]
                             break
             if asset_id is None:
                 unmatched += 1
@@ -120,8 +142,15 @@ def works_add(conn: sqlite3.Connection, title: str, kind: str = "project",
 
 
 def _adopt_row(conn: sqlite3.Connection, asset_id: int, row: dict) -> None:
+    # COALESCE everywhere (R11-2 follow-up): a SPARSE manifest (description
+    # layer only, no facet fields) must not NULL out the facets a fuller
+    # manifest/classify had set — manifest wins where present, existing
+    # value survives where the row is silent. (The 临时的测试 manifest
+    # matched 32 photos and wiped their kind/category before this.)
     conn.execute(
-        """UPDATE assets SET category=?, kind=?, subtype=?, topic=?, project=?,
+        """UPDATE assets SET category=COALESCE(?, category),
+                kind=COALESCE(?, kind), subtype=COALESCE(?, subtype),
+                topic=COALESCE(?, topic), project=COALESCE(?, project),
                 width=COALESCE(?, width), height=COALESCE(?, height)
            WHERE asset_id=?""",
         (
@@ -161,6 +190,18 @@ def _adopt_row(conn: sqlite3.Connection, asset_id: int, row: dict) -> None:
         meta = {}
     if row.get("id"):
         meta["manifest_id"] = row["id"]
+    # R12-4/D6: the description layer — title/description/suggested_use
+    # become searchable text. Written to texts.body only when the body is
+    # empty (never clobbers extracted text); always recorded in
+    # meta.manifest_desc. refresh_fts runs after the batch (touched set).
+    desc = "\n".join(str(row[k]) for k in ("title", "description", "suggested_use")
+                     if row.get(k))
+    if desc:
+        meta["manifest_desc"] = desc
+        t = conn.execute("SELECT body FROM texts WHERE asset_id=?", (asset_id,)).fetchone()
+        if not t or not (t["body"] or "").strip():
+            from . import extract as extract_mod
+            extract_mod.write_body(conn, asset_id, desc)
     conn.execute(
         "UPDATE assets SET meta=? WHERE asset_id=?",
         (json.dumps(meta, ensure_ascii=False), asset_id),

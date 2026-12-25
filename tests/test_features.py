@@ -370,3 +370,109 @@ def test_import_dropped_report(env, tmp_path):
     payload = json.loads(rep.read_text())
     assert payload["dropped"] == drops
     assert payload["imported"] == 2
+
+
+# ------------------------------------------- Round 10: discovery surface (D3/D4/D5 + OKF)
+
+def test_facets(env):
+    """D3/R12-5: browsable vocabulary — values + counts + sample id."""
+    dbpath = _db(env)
+    out = json.loads(_cli_json(env, ["facets", "--json"]))
+    assert set(out) >= {"category", "kind", "topic", "project", "tag"}
+    kinds = {r["value"]: r["n"] for r in out["kind"]}
+    assert kinds.get("doc", 0) >= 1 and "sample_id" in out["kind"][0]
+    out2 = json.loads(_cli_json(env, ["facets", "--field", "topic", "--json"]))
+    assert set(out2) == {"topic"}
+
+
+def _cli_json(env, argv):
+    import io
+    import contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert cli_mod.main([*argv, "--db", _db(env)]) == 0
+    return buf.getvalue()
+
+
+def test_sheet(env, tmp_path):
+    """D4: contact sheet from refs — cells labelled, file written."""
+    fig = env.asset_at("book/fig/fig01.png")
+    out = tmp_path / "sheet.jpg"
+    payload = json.loads(_cli_json(env, ["sheet", str(fig), str(fig),
+                                         "--out", str(out), "--cols", "2", "--json"]))
+    assert payload["cells"] == 2 and payload["cols"] == 2
+    assert out.exists() and out.stat().st_size > 1000
+    from PIL import Image
+    with Image.open(out) as im:
+        w, h = im.size
+    assert w == 2 * 256 and h == 256 + 40  # cols x (thumb + label)
+
+
+def test_preview(env):
+    payload = json.loads(_cli_json(env, ["preview", "book/fig/fig01.png", "--json"]))
+    assert payload["asset_id"] == env.asset_at("book/fig/fig01.png")
+    assert payload["path"].endswith("fig01.png")
+    assert payload["width"] and payload["height"]
+
+
+def test_checkout(env, tmp_path):
+    """D5: take out with the rights trail — copy + credits + work part."""
+    fig = env.asset_at("book/fig/fig01.png")
+    wid = json.loads(_cli_json(env, ["works", "add", "co-project", "--kind", "project",
+                                     "--json"]))["work_id"]
+    outdir = tmp_path / "taken"
+    credits = tmp_path / "CREDITS.md"
+    payload = json.loads(_cli_json(env, [
+        "checkout", str(fig), "--to", str(outdir), "--credits", str(credits),
+        "--work", str(wid), "--json"]))
+    assert payload["checkout"] == 1 and payload["errors"] == []
+    item = payload["items"][0]
+    assert os.path.exists(item["dest"])
+    assert not os.path.samefile(item["dest"], item["src"])  # copy, not hardlink
+    text = credits.read_text()
+    assert "| file | title | license |" in text
+    assert item["sha256"][:12] in text
+    wp = env.conn.execute(
+        "SELECT role FROM work_parts WHERE work_id=? AND asset_id=?", (wid, fig)
+    ).fetchone()
+    assert wp and wp["role"] == "reference"
+
+
+def test_okf_roundtrip(env, tmp_path):
+    """G.4: export mirror (per-asset .md + index.md) -> adopt read-back."""
+    bundle = tmp_path / "okf"
+    out = json.loads(_cli_json(env, ["export-okf", "--root", "corpus",
+                                     "--out", str(bundle), "--json"]))
+    assert out["written"] >= 1
+    assert (bundle / "index.md").exists()
+    mds = [p for p in bundle.iterdir() if p.name.endswith(".md") and p.name != "index.md"]
+    assert len(mds) == out["written"]
+    # hand-written concept: description -> texts.body (fig01 has no body), tags
+    fig = env.asset_at("book/fig/fig01.png")
+    manual = tmp_path / "manual"
+    manual.mkdir()
+    (manual / "c1.md").write_text(
+        "---\ntype: Asset\ntitle: fig01\ndescription: 玫瑰窗图解 resource placeholder\n"
+        "tags: [rose-window, diagram]\nresource: book/fig/fig01.png\nstatus: stable\n---\n\n"
+        "body ignored\n", encoding="utf-8")
+    r = json.loads(_cli_json(env, ["adopt-okf", str(manual), "--json"]))
+    assert r["descriptions_written"] == 1 and r["tags_added"] >= 2
+    body = env.conn.execute("SELECT body FROM texts WHERE asset_id=?", (fig,)).fetchone()
+    assert body and "玫瑰窗图解" in body["body"]
+    hits = search_mod.search(env.conn, query="玫瑰窗图解", limit=10)
+    assert any(h["asset_id"] == fig for h in hits)
+    # idempotent: same file again -> skipped (meta.okf sha unchanged)
+    r2 = json.loads(_cli_json(env, ["adopt-okf", str(manual), "--json"]))
+    assert r2["descriptions_written"] == 0 and r2["skipped"] >= 1
+
+
+def test_search_table_basename_tags(env):
+    """R13-2: table shows basename + tags(+N), not the left-truncated path."""
+    import io
+    import contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert cli_mod.main(["search", "--kind", "doc", "--db", _db(env)]) == 0
+    out = buf.getvalue()
+    assert "ch01.md" in out            # basename, not "…book/ch01.md" left-truncated
+    assert "name" in out.splitlines()[0]  # the column is `name`, not `path`

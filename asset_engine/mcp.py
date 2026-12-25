@@ -45,13 +45,17 @@ _TOOLS = [
     },
     {
         "name": "search",
-        "description": "Facet + FTS5 + tag search. tags = AND; tag_not = exclusion; tag_ns constrains bare-tag namespaces. Free text: prefix match with path/text LIKE fallback.",
+        "description": "Facet + FTS5 + tag search. tags = AND; tag_not = exclusion; tag_ns constrains bare-tag namespaces. Free text: CJK terms (or --substring) match FTS-prefix OR path/body LIKE (R12-1); --expand ORs synonym/alias targets; --media presets visual/audio kinds; kind accepts a list or comma string and category aliases (R13-3).",
         "inputSchema": _schema({
             "query": {"type": "string"},
             "tags": {"type": "array", "items": {"type": "string"}},
             "tag_ns": {"type": "string"},
             "tag_not": {"type": "array", "items": {"type": "string"}},
-            "category": {"type": "string"}, "kind": {"type": "string"},
+            "category": {"type": "string"},
+            "kind": {"type": ["string", "array"], "items": {"type": "string"}},
+            "exclude_kind": {"type": ["string", "array"], "items": {"type": "string"}},
+            "media": {"type": "boolean"}, "substring": {"type": "boolean"},
+            "expand": {"type": "boolean"},
             "subtype": {"type": "string"}, "topic": {"type": "string"},
             "project": {"type": "string"}, "root": {"type": "string"},
             "license": {"type": "string"}, "status": {"type": "string"},
@@ -194,7 +198,8 @@ def _tool_scan(conn, args):
 
 
 def _tool_search(conn, args):
-    keys = ("query", "tags", "tag_ns", "tag_not", "category", "kind", "subtype", "topic",
+    keys = ("query", "tags", "tag_ns", "tag_not", "category", "kind", "exclude_kind",
+            "media", "substring", "expand", "subtype", "topic",
             "project", "root", "license", "status", "lifecycle", "rating_min", "min_bytes",
             "max_bytes", "has_dims", "publishable", "limit", "offset")
     return search_mod.search(conn, **{k: args[k] for k in keys if k in args})

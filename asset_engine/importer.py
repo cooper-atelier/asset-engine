@@ -110,11 +110,13 @@ def _dry_kind(src: str) -> str | None:
     return f.kind if f else None
 
 
-def _dry_category(conn, root_name: str, src: str):
-    """category preview for the dry-run plan (destination-relative once
-    placed; source basename before)."""
-    ext = os.path.splitext(src)[1].lower()
-    return rules_mod.category_for(root_name, os.path.basename(src), ext)
+def _dry_category(conn, root_name: str, relpath: str):
+    """category preview for the dry-run plan. R9-2: dest-relative for
+    would_import items; the existing live path (root-relative) for
+    already_present — the preview must match the classification the file
+    would actually get, not the source basename."""
+    ext = os.path.splitext(relpath)[1].lower()
+    return rules_mod.category_for(root_name, relpath, ext)
 
 
 def _file_dest_dir(dest_dir: str, src: str, base: str | None, keep_tree: bool) -> str:
@@ -283,11 +285,17 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
                             dest, status = cand, "relocated"
                 if dry_run:
                     already += 1
+                    # R9-2: category from the existing live path (root-
+                    # relative), not the source basename
+                    cat_rel = (os.path.relpath(existing, root_row["path"])
+                               if existing and existing.startswith(root_row["path"])
+                               else os.path.basename(existing or src))
                     items.append({
                         "src": src, "dest": dest, "asset_id": aid,
                         "sha256": sha, "status": status, "dedupe": True,
                         "existing_path": existing,
-                        "kind": _dry_kind(src), "category": _dry_category(conn, root_name, src),
+                        "kind": _dry_kind(src),
+                        "category": _dry_category(conn, root_name, cat_rel),
                         "work_id": work_id, "role": role if work_id else None,
                         "tags": list(tags or []),
                     })
@@ -368,7 +376,9 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
             "items": items,
         }
         if dropped is not None:
-            result["dropped"] = dropped
+            # R9-2: symmetric shape — both modes report dropped_count; the
+            # list itself travels in --report
+            result["dropped_count"] = len(dropped)
     else:
         conn.commit()
         result = {
@@ -400,3 +410,80 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
             f.write("\n")
         result["report"] = report
     return result
+
+# ------------------------------------------------------------------ checkout (D5)
+
+def checkout_paths(conn: sqlite3.Connection, refs: list[str], to: str,
+                   credits: str | None = None, work_id: int | None = None,
+                   role: str = "reference", link: str = "copy") -> dict:
+    """The reverse of import: take assets OUT with their rights trail.
+
+    Each ref resolves (asset_id/sha/path) -> primary location -> copy (or
+    hardlink/move) into ``to``; ``--credits`` appends a Markdown row per
+    checkout (file/title/license/credit/asset_id/sha256); ``--work`` records
+    the consumption as a work part. Idempotent-ish: re-checkout of the same
+    ref gets a ``-2`` name, never an overwrite.
+    """
+    to = os.path.abspath(os.path.expanduser(to))
+    os.makedirs(to, exist_ok=True)
+    if work_id is not None:
+        w = conn.execute("SELECT work_id FROM works WHERE work_id=?", (work_id,)).fetchone()
+        if w is None:
+            raise ValueError(f"no such work: {work_id}")
+    items: list[dict] = []
+    errors: list[dict] = []
+    from . import search as search_mod
+    for ref in refs:
+        aid = search_mod.resolve_ref(conn, ref)
+        if aid is None:
+            errors.append({"ref": ref, "error": "unresolved ref"})
+            continue
+        row = conn.execute(
+            "SELECT a.sha256, a.ext FROM assets a WHERE a.asset_id=?", (aid,)
+        ).fetchone()
+        path = dbmod.primary_path(conn, aid)
+        if not path or not os.path.exists(path):
+            errors.append({"ref": ref, "asset_id": aid, "error": "no live location"})
+            continue
+        rights = conn.execute(
+            "SELECT license, credit FROM rights WHERE asset_id=?", (aid,)
+        ).fetchone()
+        dest = _unique_dest(to, os.path.basename(path), row["sha256"])
+        if link == "hardlink":
+            try:
+                os.link(path, dest)
+            except OSError:
+                shutil.copy2(path, dest)
+        elif link == "move":
+            shutil.move(path, dest)
+        else:
+            shutil.copy2(path, dest)
+        items.append({
+            "ref": ref, "asset_id": aid, "sha256": row["sha256"],
+            "src": path, "dest": dest,
+            "license": rights["license"] if rights else None,
+            "credit": rights["credit"] if rights else None,
+        })
+        if work_id is not None:
+            adopt_mod.work_part_add(conn, work_id, aid, role)
+    conn.commit()
+    if credits and items:
+        credits = os.path.abspath(os.path.expanduser(credits))
+        os.makedirs(os.path.dirname(credits) or ".", exist_ok=True)
+        new_file = not os.path.exists(credits)
+        with open(credits, "a", encoding="utf-8") as f:
+            if new_file:
+                f.write("# Credits\n\n| file | title | license | credit | "
+                        "asset_id | sha256 | checked_out |\n"
+                        "|---|---|---|---|---|---|---|\n")
+            for it in items:
+                title = os.path.basename(it["dest"])
+                f.write(
+                    f"| {title} | {title} | {it['license'] or ''} "
+                    f"| {it['credit'] or ''} | {it['asset_id']} "
+                    f"| {it['sha256'][:12]} | {now_iso()} |\n"
+                )
+    return {"to": to, "link": link, "checkout": len(items),
+            "credits": credits if (credits and items) else None,
+            "work_id": work_id, "role": role if work_id else None,
+            "errors": errors, "items": items}

@@ -21,21 +21,58 @@ from . import db as dbmod
 from . import exporting as exporting_mod
 from . import importer as importer_mod
 from . import near as near_mod
+from . import okf as okf_mod
 from . import optimize as optimize_mod
 from . import relations as relations_mod
 from . import scan as scan_mod
 from . import search as search_mod
+from . import sheet as sheet_mod
 from . import sidecars as sidecars_mod
 
 DEFAULT_DB = "data/assets.db"
 
 
-def _db_path(args) -> str:
-    return getattr(args, "db", None) or os.environ.get("AE_DB") or DEFAULT_DB
+def _resolve_db(creating: bool) -> str:
+    """R13-1: --db > AE_DB > ~/.config/asset-engine/config (`db = path`) >
+    walk-up repo root (pyproject.toml + data/assets.db). Without any of
+    those, only `ae init` creates a DB (cwd-relative) — every other command
+    errors instead of silently building an empty ./data/assets.db."""
+    env = os.environ.get("AE_DB")
+    if env:
+        return env
+    cfg = os.path.expanduser("~/.config/asset-engine/config")
+    if os.path.exists(cfg):
+        with open(cfg, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("db") and "=" in line:
+                    v = line.split("=", 1)[1].strip()
+                    if v:
+                        return os.path.expanduser(v)
+    d = os.path.abspath(os.getcwd())
+    while True:
+        if (os.path.exists(os.path.join(d, "pyproject.toml"))
+                and os.path.exists(os.path.join(d, "data", "assets.db"))):
+            return os.path.join(d, "data", "assets.db")
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    if creating:
+        return DEFAULT_DB
+    raise ValueError(
+        "no database found — pass --db, set AE_DB, write "
+        "~/.config/asset-engine/config (db = <path>), run from the engine "
+        "repo, or `ae init --db <path>`"
+    )
+
+
+def _db_path(args, creating: bool = False) -> str:
+    return getattr(args, "db", None) or _resolve_db(creating)
 
 
 def _open_db(args) -> dbmod.sqlite3.Connection:
-    return dbmod.init_db(_db_path(args))
+    return dbmod.init_db(_db_path(args, creating=getattr(args, "command", None) == "init"))
 
 
 # ------------------------------------------------------------------ output helpers
@@ -198,25 +235,40 @@ def _cmd_search(conn, args) -> int:
         max_bytes=args.max_bytes,
         has_dims=args.has_dims,
         publishable=args.publishable,
+        exclude_kind=args.exclude_kind,
+        media=args.media,
+        substring=args.substring,
+        expand=args.expand,
         limit=args.limit,
         offset=args.offset,
     )
+    hint = search_mod.media_hint(
+        args.query, rows, category=args.category, kind=args.kind,
+        exclude_kind=args.exclude_kind, media=args.media,
+    )
+    if args.json:
+        # D1/R13-2: object shape — rows + hints (the list shape moved here;
+        # full field set per row; `ae path <id>` resolves the full path)
+        _out(args, {"rows": rows, "hints": [hint] if hint else []})
+        return 0
+    # R13-2: basename + tags(+N) — the left-truncated path + first-4-tags
+    # table made agents misread well-tagged photos as untagged
     table_rows = []
     for r in rows:
+        tags = r.get("tags", [])
+        tstr = ",".join(tags[:3]) + (f"(+{len(tags) - 3})" if len(tags) > 3 else "")
         table_rows.append({
             "id": r["asset_id"],
-            "sha256": (r.get("sha256") or "")[:12],
-            "path": _short_path(r.get("path") or ""),
-            "category": r.get("category") or "",
             "kind": r.get("kind") or "",
-            "subtype": r.get("subtype") or "",
-            "topic": r.get("topic") or "",
-            "tags": ",".join(r.get("tags", [])[:4]),
-            "bytes": r.get("bytes"),
+            "category": r.get("category") or "",
+            "name": os.path.basename(r.get("path") or ""),
+            "tags": tstr,
             "score": r.get("score"),
         })
-    _out(args, rows, _table(table_rows, ["id", "sha256", "path", "category", "kind",
-                                          "subtype", "topic", "tags", "bytes", "score"]))
+    table = _table(table_rows, ["id", "kind", "category", "name", "tags", "score"])
+    if hint:
+        table += f"\nhint: {hint}"
+    print(table)
     return 0
 
 
@@ -557,8 +609,9 @@ def _cmd_optimize(conn, args) -> int:
 def _cmd_report(conn, args) -> int:
     if args.report_command == "duplicates":
         if args.near:
-            _out(args, near_mod.near_duplicates(conn, threshold=args.threshold,
-                                                 limit=args.limit))
+            _out(args, near_mod.near_duplicates(
+                conn, threshold=args.threshold,
+                limit=None if getattr(args, "all", False) else args.limit))
             return 0
         sha_groups = [
             dict(r)
@@ -693,6 +746,114 @@ def _cmd_import(conn, args) -> int:
     return 0
 
 
+def _cmd_facets(conn, args) -> int:
+    """D3/R12-5: the browsable vocabulary — values + counts (+ a sample id
+    per value) so agents stop guessing --topic/--project/--tag strings."""
+    fields = ([args.field] if args.field
+              else ["category", "kind", "subtype", "topic", "project", "tag"])
+    out: dict = {}
+    for f in fields:
+        if f == "tag":
+            rows = conn.execute(
+                """SELECT t.name AS value, COUNT(at.asset_id) AS n,
+                          MIN(at.asset_id) AS sample_id
+                     FROM tags t JOIN asset_tags at ON at.tag_id=t.tag_id
+                     GROUP BY t.tag_id ORDER BY n DESC LIMIT ?""", (args.limit,))
+        else:
+            rows = conn.execute(
+                f"""SELECT {f} AS value, COUNT(*) AS n, MIN(asset_id) AS sample_id
+                      FROM assets WHERE {f} IS NOT NULL AND {f} != ''
+                     GROUP BY {f} ORDER BY n DESC LIMIT ?""", (args.limit,))
+        out[f] = [dict(r) for r in rows]
+    if args.json:
+        _out(args, out)
+        return 0
+    parts = []
+    for f, rows in out.items():
+        parts.append(f"## {f}\n" + _table(rows, ["value", "n", "sample_id"]))
+    print("\n\n".join(parts))
+    return 0
+
+
+def _cmd_sheet(conn, args) -> int:
+    """D4: Pillow contact sheet — refs, or a filtered selection."""
+    if args.refs:
+        items, errors = [], []
+        for ref in args.refs:
+            aid = search_mod.resolve_ref(conn, ref)
+            if aid is None:
+                errors.append({"ref": ref, "error": "unresolved ref"})
+                continue
+            path = dbmod.primary_path(conn, aid)
+            lic = conn.execute("SELECT license FROM rights WHERE asset_id=?", (aid,)).fetchone()
+            items.append({
+                "asset_id": aid, "path": path or "",
+                "title": os.path.basename(path or "") or str(aid),
+                "license": lic["license"] if lic else None,
+            })
+    else:
+        rows = search_mod.search(
+            conn, query=args.query, category=args.category, kind=args.kind,
+            limit=args.limit,
+        )
+        items = sheet_mod.items_from_rows(rows, conn)
+        errors = []
+    if not items:
+        raise ValueError("nothing to sheet (refs unresolved or no rows)")
+    result = sheet_mod.make_sheet(items, args.out, cols=args.cols, thumb=args.thumb)
+    result["errors"] = errors
+    _out(args, result)
+    return 0
+
+
+def _cmd_preview(conn, args) -> int:
+    bundle = search_mod.asset_bundle(conn, args.ref)
+    if bundle is None:
+        raise SystemExit(f"unresolved ref: {args.ref}")
+    rights = bundle.get("rights") or {}
+    info = {
+        "asset_id": bundle["asset_id"],
+        "path": dbmod.primary_path(conn, bundle["asset_id"]) or "",
+        "kind": bundle.get("kind"), "category": bundle.get("category"),
+        "subtype": bundle.get("subtype"),
+        "width": bundle.get("width"), "height": bundle.get("height"),
+        "duration_ms": bundle.get("duration_ms"),
+        "license": rights.get("license"), "credit": rights.get("credit"),
+        "publishable": bool(rights.get("publishable")),
+        "tags": bundle.get("tags", []),
+    }
+    if args.open_ and info["path"]:
+        import subprocess, sys as _sys
+        cmd = (["open", info["path"]] if _sys.platform == "darwin"
+               else ["xdg-open", info["path"]])
+        try:
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            info["open_error"] = str(e)
+    _out(args, info)
+    return 0
+
+
+def _cmd_checkout(conn, args) -> int:
+    result = importer_mod.checkout_paths(
+        conn, args.refs, to=args.to, credits=args.credits,
+        work_id=args.work, role=args.role, link=args.link,
+    )
+    _out(args, result)
+    return 0
+
+
+def _cmd_export_okf(conn, args) -> int:
+    _out(args, okf_mod.export_okf(conn, root=args.root,
+                                  only_tagged=args.only_tagged, out=args.out))
+    return 0
+
+
+def _cmd_adopt_okf(conn, args) -> int:
+    _out(args, okf_mod.adopt_okf(conn, args.bundle))
+    return 0
+
+
 def _cmd_db(conn, args) -> int:
     if args.db_command == "info":
         info = {
@@ -778,6 +939,18 @@ def _dispatch(conn, args) -> int:
         return _cmd_path(conn, args)
     if cmd == "import":
         return _cmd_import(conn, args)
+    if cmd == "facets":
+        return _cmd_facets(conn, args)
+    if cmd == "sheet":
+        return _cmd_sheet(conn, args)
+    if cmd == "preview":
+        return _cmd_preview(conn, args)
+    if cmd == "checkout":
+        return _cmd_checkout(conn, args)
+    if cmd == "export-okf":
+        return _cmd_export_okf(conn, args)
+    if cmd == "adopt-okf":
+        return _cmd_adopt_okf(conn, args)
     if cmd == "mcp":
         return _cmd_mcp(conn, args)
     raise SystemExit(f"unknown command: {cmd}")
@@ -848,7 +1021,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--tag-ns")
     sp.add_argument("--tag-not", action="append", dest="tag_not")
     sp.add_argument("--category")
-    sp.add_argument("--kind")
     sp.add_argument("--subtype")
     sp.add_argument("--topic")
     sp.add_argument("--project")
@@ -862,6 +1034,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--has-dims", action="store_true")
     sp.add_argument("--publishable", action="store_true",
                     help="only assets with rights.publishable=1")
+    sp.add_argument("--kind", action="append",
+                    help="repeatable/comma-joined (D1); a value naming a "
+                         "category acts as --category (R13-3)")
+    sp.add_argument("--exclude-kind", action="append")
+    sp.add_argument("--media", action="store_true",
+                    help="preset: visual/audio kinds only (D1)")
+    sp.add_argument("--substring", action="store_true",
+                    help="LIKE fallback for every term, not just CJK (R12-1)")
+    sp.add_argument("--expand", action="store_true",
+                    help="OR synonyms: tag_aliases targets + rules.SYNONYMS "
+                         "(R12-2 cross-language bridge)")
     sp.add_argument("--limit", type=int, default=20)
     sp.add_argument("--offset", type=int, default=0)
     sp.add_argument("--json", action="store_true")
@@ -1022,6 +1205,9 @@ def build_parser() -> argparse.ArgumentParser:
             r.add_argument("--count-only", action="store_true")
             r.add_argument("--near", action="store_true",
                            help="dHash near-duplicate candidates (report only)")
+            r.add_argument("--all", action="store_true",
+                           help="with --near: every within-threshold pair "
+                                "(range_search shape; no --limit truncation)")
             r.add_argument("--threshold", type=int, default=5,
                            help="max Hamming distance for --near (default 5)")
 
@@ -1105,6 +1291,53 @@ def build_parser() -> argparse.ArgumentParser:
                     help="deposit into a directory the root's .aeignore skips")
     sp.add_argument("--json", action="store_true")
 
+    fp = sub.add_parser("facets", parents=[common],
+                        help="facet values + counts (D3: browse before you query)")
+    fp.add_argument("--field", choices=("category", "kind", "subtype", "topic",
+                                        "project", "tag"))
+    fp.add_argument("--limit", type=int, default=40)
+    fp.add_argument("--json", action="store_true")
+
+    shp = sub.add_parser("sheet", parents=[common],
+                         help="Pillow contact sheet (D4): refs or a filtered selection")
+    shp.add_argument("refs", nargs="*")
+    shp.add_argument("--category")
+    shp.add_argument("--kind")
+    shp.add_argument("--query")
+    shp.add_argument("--limit", type=int, default=100)
+    shp.add_argument("--out", required=True)
+    shp.add_argument("--cols", type=int, default=5)
+    shp.add_argument("--thumb", type=int, default=256)
+    shp.add_argument("--json", action="store_true")
+
+    pv = sub.add_parser("preview", parents=[common],
+                        help="path + dims + rights + tags of one asset")
+    pv.add_argument("ref")
+    pv.add_argument("--open", action="store_true", dest="open_")
+    pv.add_argument("--json", action="store_true")
+
+    co = sub.add_parser("checkout", parents=[common],
+                        help="take assets out with their rights trail (D5)")
+    co.add_argument("refs", nargs="+")
+    co.add_argument("--to", required=True)
+    co.add_argument("--credits", help="append a Markdown credits table here")
+    co.add_argument("--work", type=int)
+    co.add_argument("--role", default="reference")
+    co.add_argument("--link", choices=("copy", "hardlink", "move"), default="copy")
+    co.add_argument("--json", action="store_true")
+
+    eo = sub.add_parser("export-okf", parents=[common],
+                        help="OKF description-layer mirror (one .md per asset + index.md)")
+    eo.add_argument("--root")
+    eo.add_argument("--only-tagged", action="store_true")
+    eo.add_argument("--out", default="okf-bundle")
+    eo.add_argument("--json", action="store_true")
+
+    ao = sub.add_parser("adopt-okf", parents=[common],
+                        help="read an OKF bundle back (description -> texts.body, tags)")
+    ao.add_argument("bundle")
+    ao.add_argument("--json", action="store_true")
+
     sub.add_parser("mcp", parents=[common], help="run the MCP stdio server")
 
     return p
@@ -1117,15 +1350,19 @@ def main(argv=None) -> int:
         except (ValueError, OSError):
             pass
     args = build_parser().parse_args(argv)
-    conn = _open_db(args)
+    conn = None
     try:
+        conn = _open_db(args)  # R13-1: resolution errors land here too
         return _dispatch(conn, args)
-    except (ValueError, sqlite3.Error) as e:
-        # P1-11: clean message + exit 2 instead of a traceback
+    except (ValueError, TypeError, OSError, sqlite3.Error) as e:
+        # P1-11/R9-1: clean message + exit 2 instead of a traceback
+        # (OSError: --dropped/--meta-file pointing at a missing file;
+        #  ValueError: no database found — only `ae init` creates one)
         print(f"error: {e}", file=sys.stderr)
         return 2
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 if __name__ == "__main__":

@@ -51,9 +51,39 @@ From a directory other than the engine repo, invoke as
 
 ## Recipes
 
-**Find files** — `ae search --query <terms> [--tag …] [--category …] --limit
-10 --json` → shortlist → `ae get <ref> --json` (check rights/lifecycle/
-locations) → `ae path <ref>` → copy/hardlink from the primary location.
+**Find files** — browse before you query, media before text:
+
+1. `ae facets --json` — what category/kind/topic/project/tag values exist
+   (don't guess filter strings).
+2. Look for material: `ae search --media --query <terms> --limit 20 --json`
+   (`--media` = visual/audio kinds; weighted bm25 keeps docs from drowning
+   photos; a `hints:` line appears when an unfiltered query returned zero
+   media). Chinese queries work (R12-1 recall fix); cross-language gaps:
+   `--expand` ORs `rules.SYNONYMS` + tag aliases — extend that table for
+   your corpus.
+3. Look at them: `ae sheet --query … --category photos --out /tmp/sheet.jpg
+   --cols 6` — contact sheet with `#asset_id + license` per cell; ids go
+   straight back into `get`/`checkout`. `ae preview <ref>` for one asset.
+4. Take: `ae get <id> --json` (rights/lifecycle/locations) →
+   `ae checkout <id>… --to assets/… --credits CREDITS.md [--work <id>
+   --role reference]` — copies out + the credits table + the work part.
+   (`ae path <ref>` + cp is the manual fallback.)
+5. Not in the library? Fetch externally, then deposit it back (below).
+   And before starting any project: list what already exists —
+   `ae works list`, the project's own `assets/` + manifests.
+
+**Fetch from the web** (the engine never crawls — you call the Commons/API
+yourself and bring back URL + license declaration) —
+`curl -L <url> -o /tmp/x.jpg` →
+`ae import /tmp/x.jpg --root <R> --license "CC BY-SA 4.0" --credit "<author/URL>"
+--tag … [--work <id> --role source] --dry-run` → real. Rights/provenance
+record automatically; sha256 dedupe skips what's already in.
+
+**Caption hero assets (L0)** — no embeddings in the engine; semantic search
+is external. A VLM/LLM pass over the visual heroes (photos/plates/svg):
+caption each → `ae annotate <ref> --text-file <path>` (body → FTS) →
+Chinese/free-text queries hit the photo. `ae export-okf` publishes the
+description layer as OKF markdown for exchange.
 
 **Tag & curate** — `ae tag add <ref> <tag>… --ns <ns>` → `ae rate <ref> <v>`
 → verify (`ae tags --asset <ref>` / `search --tag …`). Aliases:

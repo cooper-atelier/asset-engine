@@ -39,23 +39,23 @@ def test_write_readback_matrix(env, capsys):
 
     # ---- tag add -> search --tag --------------------------------------
     run("tag", "add", fig, "matrix-tag")
-    assert len(run("search", "--tag", "matrix-tag", "--json")) == 1
+    assert len(run("search", "--tag", "matrix-tag", "--json")["rows"]) == 1
 
     # ---- tag remove -> gone -------------------------------------------
     run("tag", "remove", fig, "matrix-tag")
-    assert run("search", "--tag", "matrix-tag", "--json") == []
+    assert run("search", "--tag", "matrix-tag", "--json") == {"rows": [], "hints": []}
 
     # ---- alias add -> search --tag <alias> + --tag-not (R5-1) ----------
     run("tag", "add", fig, "style:gothic")
     run("tag", "alias", "add", "goth", "style:gothic")
-    assert len(run("search", "--tag", "goth", "--json")) == 1
-    assert len(run("search", "--tag-not", "goth", "--json")) == n_assets - 1
+    assert len(run("search", "--tag", "goth", "--json")["rows"]) == 1
+    assert len(run("search", "--tag-not", "goth", "--json")["rows"]) == n_assets - 1
 
     # ---- tag add <alias> resolves, no tag fork (R5-2) ------------------
     run("tag", "add", md, "goth")
     tag_rows = run("tags", "--json")
     assert not any(t["name"] == "goth" for t in tag_rows)  # no forked tag
-    assert len(run("search", "--tag", "style:gothic", "--json")) == 2
+    assert len(run("search", "--tag", "style:gothic", "--json")["rows"]) == 2
 
     # ---- parent add -> parent list (child must be a real tag) -----------
     run("tag", "add", fig, "art")
@@ -81,7 +81,7 @@ def test_write_readback_matrix(env, capsys):
     tf.write_text("matrix backfill token zzqqx\n", encoding="utf-8")
     run("annotate", md, "--text-file", str(tf))
     assert any(h["asset_id"] == env.asset_at(md) for h in
-               run("search", "--query", "zzqqx", "--json"))
+               run("search", "--query", "zzqqx", "--json")["rows"])
 
     # ---- export --out --json writes the file (R5-4) + single-ns tags ----
     out_csv = env.tmp_path / "exp.csv"
@@ -97,14 +97,14 @@ def test_write_readback_matrix(env, capsys):
     new = env.tmp_path / "deposit.md"
     new.write_text("deposited matrix asset\n", encoding="utf-8")
     run("import", str(new), "--root", "corpus", "--tag", "matriximp")
-    assert len(run("search", "--tag", "matriximp", "--json")) == 1
+    assert len(run("search", "--tag", "matriximp", "--json")["rows"]) == 1
 
     # ---- export-sidecars -> import-sidecars (additive) ------------------
     side = env.tmp_path / "side"
     run("export-sidecars", "--root", "corpus", "--out", str(side),
         "--only-tagged", "--json")
     run("import-sidecars", "--out", str(side), "--json")
-    assert len(run("search", "--tag", "style:gothic", "--json")) == 2
+    assert len(run("search", "--tag", "style:gothic", "--json")["rows"]) == 2
 
     # ---- optimize report -> apply -> lifecycle read back -----------------
     # (render-orphan: Scene.mp4 sits under media/videos/ with no generator

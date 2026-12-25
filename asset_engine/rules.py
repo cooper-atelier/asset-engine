@@ -85,6 +85,37 @@ def doc_kind(rel: str) -> str:
     return "notes"
 
 
+# ------------------------------------------------------------------ synonym table (--expand, R12-2/D2)
+# Editable CN/EN starter kit: search --expand ORs each query term against
+# its alias targets (tag_aliases) + these synonyms, bidirectionally. Keep
+# it small and corpus-shaped — this is a bridge for the common creative
+# queries, not a thesaurus.
+SYNONYMS: dict[str, list[str]] = {
+    "校徽": ["coat of arms", "arms", "crest", "shield", "emblem", "seal"],
+    "印章": ["seal", "matrix", "bulla", "sigil", "stamp"],
+    "玫瑰窗": ["rose window", "rose-window"],
+    "手抄本": ["manuscript", "codex", "illuminated"],
+    "大学": ["university", "studium", "college"],
+    "教堂": ["cathedral", "church", "abbey"],
+    "修道院": ["abbey", "monastery", "cloister"],
+    "巴黎": ["paris"],
+    "博洛尼亚": ["bologna"],
+    "国王": ["king", "royal"],
+    "学位": ["degree", "diploma"],
+    "公司": ["company", "corporation"],
+    "法人": ["corporation", "juridical", "legal entity"],
+    "行会": ["guild", "fraternity", "company"],
+    "哥特": ["gothic"],
+    "中世纪": ["medieval", "middle ages"],
+    "蜡封": ["wax seal", "seal"],
+    "契约": ["contract", "deed", "charter"],
+    "石头": ["stone", "rock"],
+    "拱顶": ["vault", "arch"],
+    "羊皮纸": ["parchment", "vellum"],
+    "泥金装饰": ["illuminated", "illumination"],
+}
+
+
 # ------------------------------------------------------------------ engine extension maps
 # All derived from the formats registry (appendix B) — single source of truth;
 # the old per-module literals drifted (29 exts "text but kind=other", A-1).

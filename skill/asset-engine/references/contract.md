@@ -22,13 +22,27 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
 - Tags: repeated `--tag` = AND; `--tag-not` = NOT EXISTS; `--tag-ns NS`
   constrains bare tags to NS. Namespaced tags (`style:gothic`) match on
   namespace+norm; a bare tag matches any namespace. `tag_aliases` resolve.
-- Free text (`--query`): per whitespace term, len≥2 → FTS5 probe
-  (`"term"*` prefix; CJK runs tokenize whole; tokenizer
-  `unicode61 remove_diacritics 2` — this sqlite build registers unicode61,
-  not unicode64, same family); probe hits AND-combine into one `MATCH`. Probe misses or <2-char terms become LIKE conditions
-  (`%term%`, escaped) against `locations.path` and `texts.body` — **ANDed**,
-  never unioned: a term that exists nowhere filters everything out. bm25
-  ranking; snippets from `texts.body` for the final page only.
+- Free text (`--query`): one AND-combined group per term. len≥2 Latin:
+  FTS5 probe (`"term"*` prefix); probe hits AND-combine into one `MATCH`,
+  a miss becomes a LIKE condition. **CJK terms (or `--substring` on any
+  term): `(FTS OR LIKE)`** — unicode61 tokenizes a CJK run whole, so the
+  prefix probe only hits sentence-initial positions; the LIKE fallback
+  (`%term%`, escaped, against `locations.path` + `texts.body`) restores
+  mid-sentence recall (R12-1: without it, CJK recall was 10–30%).
+  `--expand` additionally ORs the term's `tag_aliases` targets +
+  `rules.SYNONYMS` (bidirectional, editable CN/EN starter table), LIKE
+  against path/body/**tags** (R12-2 cross-language bridge).
+- Ranking: weighted `bm25(assets_fts, 5, 8, 2, 1)` over path/tags/facets/
+  body (R12-3: long doc bodies no longer drown tag-only media); LIKE-only
+  rows sort last. Snippets from `texts.body`, final page only.
+- `--media`: preset `kind IN (photo, plate, image, vector, animation,
+  video, font, music)`. `--kind` accepts repeated/comma values, and a
+  value naming a **category** acts as `--category` (R13-3);
+  `--exclude-kind` subtracts. When a free-text query with no media filter
+  returns rows but zero media kinds, the CLI prints `hint: 0 media hits…`
+  and JSON carries `hints: [...]` (D1).
+- CLI `search --json` shape: `{"rows": [...], "hints": [...]}` (the MCP
+  `search` tool returns the bare row list).
 - Enum-ish filters validate up front: unknown `--root`/`--category`/… →
   `error: unknown …` (exit 2), not an empty list.
 - Default excludes `status='missing'` (ghosts — no path to open); opt in
@@ -124,7 +138,43 @@ with cross-bucket dedupe, counted as they go (`total_pairs`, pre-
 truncation), and the closest `limit` are kept in a bounded heap. Output:
 `{images, hashed, cached, unreadable, threshold, exact_groups,
 exact_group_assets, candidate_pairs, total_pairs, oversized_buckets,
-pairs, truncated}`. Candidates, never decisions.
+pairs, truncated}`. Candidates, never decisions. Bounds and shape:
+`--threshold ≤ 7` (the 8×8-bit bucketing is multi-index hashing; the
+pigeonhole bound guarantees recall only for distance ≤ 7 — above it the
+candidate set is silently incomplete, so `> 7` is rejected, R10-1);
+`--all` returns every within-threshold pair (no `--limit` truncation);
+the report echoes `params: {dhash, blocks, threshold, bucket_cap}`
+(index_factory-style reproducibility).
+
+## Discovery + checkout (D3/D4/D5) + OKF (G.4)
+
+- `ae facets [--field F]` — values + counts + a sample asset_id per value
+  for category/kind/subtype/topic/project/tag. Browse before you query:
+  agents stop guessing filter strings (R12-5).
+- `ae sheet <refs…> | --query/--category/--kind --out FILE [--cols N]
+  [--thumb PX]` — Pillow contact sheet, each cell labelled
+  `#asset_id + license + basename`; ids go straight back into `get` /
+  `checkout`. Non-raster sources (svg, missing files) get a placeholder
+  cell. Zero new dependencies.
+- `ae preview <ref> [--open]` — path + dims + rights + tags of one asset.
+- `ae checkout <refs…> --to DIR [--credits CREDITS.md] [--work ID]
+  [--role reference] [--link copy|hardlink|move]` — the reverse of
+  `import`: copies (default) assets out and appends a Markdown credits row
+  per checkout (file/title/license/credit/asset_id/sha256/timestamp);
+  `--work` records the consumption. Re-checkout gets a `-2` name, never
+  an overwrite.
+- `ae export-okf [--root R] [--only-tagged] [--out DIR]` / `ae adopt-okf
+  BUNDLE` — OKF description-layer mirror: one `.md` per asset
+  (`type: Asset`, title/description/tags/resource/sources[]←rights/
+  status←lifecycle) + an `index.md` navigation page built from facet
+  counts. **The DB stays the source of truth** — OKF is a mirror for
+  exchange and for humans/agents to read. Adopt is idempotent
+  (`meta.okf` sha per file): description → `texts.body` only when the body
+  is empty, tags → manual tags.
+- DB resolution (R13-1): `--db` > `AE_DB` > `~/.config/asset-engine/config`
+  (`db = <path>`) > walk-up repo root (`pyproject.toml` + `data/assets.db`).
+  None found → clean error; **only `ae init` creates a DB** (no more
+  silent `./data/assets.db` from a random cwd).
 
 ## Formats registry (`asset_engine/formats.py`)
 

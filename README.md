@@ -25,8 +25,12 @@ placement, metadata and a reviewable deposit report).
   list-scan snapshots (works model + conventional part roles).
 - **Relations** — `generated-by`, `translation-of`, `version-of`, `part-of`,
   OCR hints; manual relations win over rule-inferred ones.
-- **Search** — facets + tags (AND/NOT, namespaces) + FTS5 (CJK-aware, prefix,
-  escaped LIKE fallback, AND semantics) + bm25.
+- **Search** — facets + tags (AND/NOT, namespaces) + FTS5 with per-term AND
+  groups: **CJK terms match FTS-prefix OR path/body LIKE** (mid-sentence
+  recall — unicode61 tokens CJK runs whole), `--expand` bridges languages
+  via tag aliases + an editable synonym table, `--media` presets
+  visual/audio kinds, weighted bm25 keeps photos from drowning in doc
+  bodies, and a zero-media hint nudges toward `--media`.
 - **Optimize** — rule-proposed keep/demote decisions (renders demoted,
   generators protected, version chains superseded, OCR noise flagged, missing
   sources reported) staged as proposals an agent applies; optional quarantine
@@ -42,12 +46,26 @@ placement, metadata and a reviewable deposit report).
   every ext-set derives from it; native extractors (dims, durations, SMF
   text events, SVG dims, ipynb cells) + `formats.d/` drop-ins.
 - **Tag tree** — `ae tag alias …` / `ae tag parent …` management entries.
+- **Discovery** — `ae facets` (browse the vocabulary before you query),
+  `ae sheet` (Pillow contact sheets, `#id + license` per cell), `ae preview`.
+- **Checkout** — `ae checkout <refs…> --to DIR --credits CREDITS.md`: the
+  reverse of import — copies out with the rights trail + work part.
+- **OKF** — `ae export-okf` / `adopt-okf`: description-layer mirror (one
+  `.md` per asset + an `index.md` navigation page); the DB stays truth.
 
 ## Install
 
 ```sh
 uv sync            # Python 3.12 venv (.python-version pins it), Pillow, pytest
 ```
+
+Optional global `ae`: `uv tool install -e .` (or a `~/bin` wrapper). The DB
+is resolved `--db` > `AE_DB` > `~/.config/asset-engine/config` (`db = <path>`)
+> the nearest parent repo root; **only `ae init` creates one** — running
+from a random directory errors instead of silently building an empty
+`./data/assets.db`. `--json` shapes: `search` returns
+`{"rows": [...], "hints": [...]}` (the MCP `search` tool returns the bare
+list); most other commands return their result object directly.
 
 ## Quickstart
 
@@ -106,8 +124,10 @@ Fixture corpus: a generic book tree (source ebook, chapter md + translation,
 fig PNGs, manim render mp4, scripts, hardlink pair, version pair) —
 scan/classify/adopt/relations/search/optimize/MCP/import covered, plus
 committed real audio fixtures (vorbis-in-Ogg + FLAC + Opus) and regression
-suites keyed to nine review rounds (P0-1…P2-20, N1–N11, R3-1…R3-4,
-R4-1…R4-3, R5-1…R5-5, R6-1…R6-7, R7-1, R8-1…R8-2, D-1…D-5), format-registry guards, a write→read-back matrix, a seeded 150-step invariant sequence
+suites keyed to ten review rounds (P0-1…P2-20, N1–N11, R3-1…R3-4,
+R4-1…R4-3, R5-1…R5-5, R6-1…R6-7, R7-1, R8-1…R8-2, D-1…D-5, R9/R10/R11/
+R12/R13), a CJK recall golden set, format-registry
+guards, a write→read-back matrix, a seeded 150-step invariant sequence
 (edit/delete/restore/rollback/import/root-relink), a mixed-ops invariant
 gauntlet, a CLI↔MCP parity test, and query/ref fuzz.
 

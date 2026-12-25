@@ -6,18 +6,27 @@ FTS maintenance (contentless, ``rowid = asset_id``): bodies live in
 ``refresh_fts`` (scan refreshes every file; CLI/MCP tag + relations +
 optimize-apply + import refresh the touched assets).
 
-Free text — per whitespace term:
-- len>=2: FTS5 probe ``"term"*`` (prefix; CJK runs tokenize whole under
-  unicode61). Probe hits AND-combine into one ``MATCH``.
-- Probe misses OR len<2: LIKE fallback (``%term%``, ``ESCAPE '\\'`` against
-  ``locations.path`` and ``texts.body``) as an EXISTS condition — **ANDed**
-  with the FTS terms, never unioned (P0-1: a missing term filters everything
-  out instead of silently degrading to OR).
+Free text — per whitespace term, each its own AND-combined group:
+- len>=2 Latin: FTS5 probe ``"term"*`` (prefix). Probe hits AND-combine
+  into one ``MATCH``; a miss becomes a LIKE fallback (P0-1).
+- **CJK term (or ``--substring`` on any term): `(MATCH expr OR LIKE)`** —
+  unicode61 tokenizes a CJK run whole, so the prefix probe only hits
+  sentence-initial positions; mid-sentence terms were lost entirely
+  (R12-1: 70-90% recall). The LIKE fallback (``%term%`` against
+  ``locations.path`` + ``texts.body``) restores them; ``--substring``
+  extends the always-LIKE behavior to Latin terms too.
+- ``--expand``: each term is also matched (LIKE, incl. tags) against its
+  ``tag_aliases`` targets + ``rules.SYNONYMS`` (bidirectional, editable
+  CN/EN starter table) — the cross-language bridge (R12-2/D2).
 - ``"`` inside a term is doubled for the FTS string; ``%``/``_``/``\\``
   escaped for LIKE (P0-2/P0-3).
-- Ranking: bm25 over FTS hits; LIKE-only rows follow. Snippets are built in
-  Python from ``texts.body`` for the final page only (contentless FTS has no
-  snippet(); SQL carries LIMIT/OFFSET — P2-15).
+- Ranking: weighted ``bm25(assets_fts, 5, 8, 2, 1)`` over path/tags/facets/
+  body (R12-3: long doc bodies no longer drown tag-only media); LIKE-only
+  rows sort last. Snippets are built in Python from ``texts.body`` for the
+  final page only (P2-15).
+- ``--media``: preset ``kind IN`` the visual/audio set; when a query runs
+  unfiltered and returns zero media rows, ``media_hint()`` suggests it
+  (D1; the CLI prints the hint, JSON carries ``hints``).
 """
 
 from __future__ import annotations
@@ -30,7 +39,84 @@ from collections import defaultdict
 
 from . import db as dbmod
 from . import extract as extract_mod
+from . import rules
 from .model import norm_tag, split_tag
+
+# D1/R12-3: the "usable as source material" kind preset + weighted bm25
+# (columns: path, tags_text, facets_text, text_body — long doc bodies no
+# longer drown tag-only media).
+MEDIA_KINDS = ("photo", "plate", "image", "vector", "animation", "video",
+               "font", "music")
+BM25 = "bm25(assets_fts, 5.0, 8.0, 2.0, 1.0)"
+
+
+def _as_list(v) -> list[str]:
+    """--kind/--exclude-kind accept one value, comma-joined, or repeated."""
+    if v is None:
+        return []
+    if isinstance(v, str):
+        return [x.strip() for x in v.split(",") if x.strip()]
+    return [str(x).strip() for x in v if str(x).strip()]
+
+
+_CJK_RANGES = ((0x4E00, 0x9FFF), (0x3400, 0x4DBF), (0xF900, 0xFAFF),
+               (0x3040, 0x30FF), (0xAC00, 0xD7AF))
+
+
+def _has_cjk(term: str) -> bool:
+    return any(lo <= ord(ch) <= hi for ch in term for lo, hi in _CJK_RANGES)
+
+
+def _like_frag(t: str, tags: bool = False) -> tuple[str, list[str]]:
+    """LIKE membership fragment (path/body; +tags when expanding synonyms).
+    Returns (sql, params) — caller embeds it inside one AND-combined group."""
+    pat = "%" + like_escape(t) + "%"
+    frag = ("(EXISTS (SELECT 1 FROM locations l3 WHERE l3.asset_id=a.asset_id "
+            "AND l3.path LIKE ? ESCAPE '\\') "
+            "OR EXISTS (SELECT 1 FROM texts t3 WHERE t3.asset_id=a.asset_id "
+            "AND t3.body LIKE ? ESCAPE '\\'))")
+    params = [pat, pat]
+    if tags:
+        frag = ("(" + frag
+                + " OR EXISTS (SELECT 1 FROM asset_tags at3 JOIN tags t3b "
+                  "ON t3b.tag_id=at3.tag_id WHERE at3.asset_id=a.asset_id "
+                  "AND (t3b.name LIKE ? ESCAPE '\\' OR t3b.norm LIKE ? ESCAPE '\\" + "')))")
+        params += [pat, pat]
+    return frag, params
+
+
+def expand_terms(conn: sqlite3.Connection, term: str) -> list[str]:
+    """--expand (R12-2/D2): alias targets + SYNONYMS, bidirectional,
+    deduped, term itself excluded."""
+    out: list[str] = []
+    n1 = norm_tag(term)
+    for r in conn.execute(
+        "SELECT t.name FROM tag_aliases al JOIN tags t ON t.tag_id=al.tag_id "
+        "WHERE al.alias_norm=? ", (n1,)
+    ):
+        out.append(r["name"])
+    for k, vs in rules.SYNONYMS.items():
+        if term == k or term in vs or norm_tag(term) in vs:
+            out.append(k)
+            out.extend(vs)
+    seen, ded = set(), []
+    for s in out:
+        if s and s != term and s not in seen:
+            seen.add(s)
+            ded.append(s)
+    return ded
+
+
+def media_hint(query, rows, *, category, kind, exclude_kind, media) -> str | None:
+    """D1: a free-text query with no media filter that returned rows but
+    zero visual/audio kinds — nudge toward --media."""
+    if not query or media or category or _as_list(kind) or _as_list(exclude_kind):
+        return None
+    if not rows:
+        return None
+    if any(r.get("kind") in MEDIA_KINDS for r in rows):
+        return None
+    return "0 media hits — try --media or --category photos|plates|svg"
 
 
 # ------------------------------------------------------------------ FTS text helpers
@@ -198,19 +284,31 @@ def _mk_snippet(body: str | None, terms: list[str], width: int = 140) -> str:
 
 
 def _validate_filters(conn: sqlite3.Connection, *, root, category, kind, subtype,
-                      topic, project, status, lifecycle, license) -> None:
-    """Enum-ish filters fail loudly on typos instead of returning empty (P1-11)."""
+                      topic, project, status, lifecycle, license,
+                      exclude_kind=None) -> None:
+    """Enum-ish filters fail loudly on typos instead of returning empty (P1-11).
+    kind/exclude_kind accept lists (D1); a --kind value that names a CATEGORY
+    is accepted as one (R13-3: --kind photos ≡ --category photos)."""
     if root and not conn.execute(
         "SELECT 1 FROM roots WHERE name=? LIMIT 1", (root,)
     ).fetchone():
         raise ValueError(f"unknown root: {root!r} (ae root list)")
-    for col, val in (("category", category), ("kind", kind), ("subtype", subtype),
+    for col, val in (("category", category), ("subtype", subtype),
                      ("topic", topic), ("project", project), ("status", status),
                      ("lifecycle", lifecycle)):
         if val and not conn.execute(
             f"SELECT 1 FROM assets WHERE {col}=? LIMIT 1", (val,)
         ).fetchone():
             raise ValueError(f"unknown {col}: {val!r} (no asset carries it)")
+    for col, val in (("kind", kind), ("kind", exclude_kind)):
+        for v in _as_list(val):
+            ok = conn.execute(
+                "SELECT 1 FROM assets WHERE kind=? LIMIT 1", (v,)
+            ).fetchone() or conn.execute(
+                "SELECT 1 FROM assets WHERE category=? LIMIT 1", (v,)
+            ).fetchone()
+            if not ok:
+                raise ValueError(f"unknown {col}: {v!r} (no asset carries it)")
     if license and not conn.execute(
         "SELECT 1 FROM rights WHERE license=? LIMIT 1", (license,)
     ).fetchone():
@@ -219,24 +317,41 @@ def _validate_filters(conn: sqlite3.Connection, *, root, category, kind, subtype
 
 def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] | None = None,
            tag_ns: str | None = None, tag_not: list[str] | None = None,
-           category: str | None = None, kind: str | None = None,
+           category: str | None = None, kind=None,
            subtype: str | None = None, topic: str | None = None,
            project: str | None = None, root: str | None = None,
            license: str | None = None, status: str | None = None,
            lifecycle: str | None = None, rating_min: float | None = None,
            min_bytes: int | None = None, max_bytes: int | None = None,
            has_dims: bool = False, publishable: bool = False,
+           exclude_kind=None, media: bool = False,
+           substring: bool = False, expand: bool = False,
            limit: int = 20, offset: int = 0) -> list[dict]:
     _validate_filters(conn, root=root, category=category, kind=kind, subtype=subtype,
                       topic=topic, project=project, status=status, lifecycle=lifecycle,
-                      license=license)
+                      license=license, exclude_kind=exclude_kind)
     where, params = [], []
     if category:
         where.append("a.category=?")
         params.append(category)
-    if kind:
-        where.append("a.kind=?")
-        params.append(kind)
+    # D1/R13-3: kind accepts lists; a value naming a CATEGORY filters category
+    kinds = _as_list(kind)
+    kind_vals = [v for v in kinds
+                 if not conn.execute("SELECT 1 FROM assets WHERE category=? LIMIT 1", (v,)).fetchone()]
+    cat_vals = [v for v in kinds if v not in kind_vals]
+    if kind_vals:
+        where.append(f"a.kind IN ({','.join('?' * len(kind_vals))})")
+        params += kind_vals
+    if cat_vals:
+        where.append(f"a.category IN ({','.join('?' * len(cat_vals))})")
+        params += cat_vals
+    excl = _as_list(exclude_kind)
+    if excl:
+        where.append(f"a.kind NOT IN ({','.join('?' * len(excl))})")
+        params += excl
+    if media:
+        where.append(f"a.kind IN ({','.join('?' * len(MEDIA_KINDS))})")
+        params += list(MEDIA_KINDS)
     if subtype:
         where.append("a.subtype=?")
         params.append(subtype)
@@ -320,9 +435,15 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
 
     conds = where + tag_conds
 
-    # ---- query terms: FTS probes AND-combine; misses become LIKE conditions
-    fts_conds: list[str] = []
-    like_terms: list[str] = []
+    # ---- query terms (R12-1): one AND-combined group per term.
+    # Latin len>=2: probe -> MATCH, miss -> LIKE (P0-1 semantics preserved).
+    # CJK (or --substring): (MATCH expr OR LIKE) per term — the probe only
+    # hits sentence-initial CJK (unicode61 tokenizes runs whole), the LIKE
+    # fallback restores mid-sentence recall. --expand adds synonym LIKEs
+    # (path/body/tags) inside the term's group.
+    fts_conds: list[str] = []          # bare Latin probe hits (AND-combined)
+    group_parts: list[tuple[str, list, str | None]] = []  # (sql, params, fts expr|None)
+    like_parts: list[tuple[str, list]] = []
     all_terms: list[str] = []
     if query:
         for term in query.split():
@@ -330,47 +451,90 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
             if not tt:
                 continue
             all_terms.append(tt)
-            if len(tt) >= 2:
-                expr = '"' + tt.replace('"', '""') + '"*'  # P0-2: double inner quotes
+            expr = ('"' + tt.replace('"', '""') + '"*') if len(tt) >= 2 else None  # P0-2
+            probe = None
+            if expr:
                 probe = conn.execute(
                     "SELECT 1 FROM assets_fts WHERE assets_fts MATCH ? LIMIT 1", (expr,)
                 ).fetchone()
-                if probe:
-                    fts_conds.append(expr)
-                    continue
-            like_terms.append(tt)
+            syns = expand_terms(conn, tt) if expand else []
+            if expr and (_has_cjk(tt) or substring):
+                # R12-1 group: FTS probe OR LIKE (OR synonyms). The MATCH
+                # lives in its own subquery — FTS5 rejects "MATCH in the
+                # requested context" inside an OR-branch of a join WHERE.
+                g = ["a.asset_id IN (SELECT rowid FROM assets_fts WHERE assets_fts MATCH ?)"]
+                gp = [expr]
+                frag, fp = _like_frag(tt)
+                g.append(frag); gp += fp
+                for s in syns:
+                    frag, fp = _like_frag(s, tags=True)
+                    g.append(frag); gp += fp
+                group_parts.append(("(" + " OR ".join(g) + ")", gp, expr))
+            elif probe:
+                fts_conds.append(expr)
+            else:
+                frag, fp = _like_frag(tt)
+                if syns:
+                    extra, xp = [], []
+                    for s in syns:
+                        frag2, fp2 = _like_frag(s, tags=True)
+                        extra.append(frag2); xp += fp2
+                    frag = "(" + frag + " OR " + " OR ".join(extra) + ")"
+                    fp = fp + xp
+                like_parts.append((frag, fp))
 
     page: list[dict] = []
-    if fts_conds or like_terms:
-        q_conds, q_params = [], []
-        if fts_conds:
-            # NB: no table alias — FTS5 ``MATCH`` in a join needs the real
-            # table name (``alias MATCH ?`` -> "no such column").
-            q_conds.append("assets_fts MATCH ?")
-            q_params.append(" AND ".join(fts_conds))
-        like_parts = []
-        for t in like_terms:
-            like_parts.append(
-                "(EXISTS (SELECT 1 FROM locations l3 WHERE l3.asset_id=a.asset_id "
-                "AND l3.path LIKE ? ESCAPE '\\')"
-                " OR EXISTS (SELECT 1 FROM texts t3 WHERE t3.asset_id=a.asset_id "
-                "AND t3.body LIKE ? ESCAPE '\\'))"
+    if group_parts or fts_conds or like_parts:
+        # Two assemblies:
+        #  A) bare Latin probes only — the proven join + outer-MATCH + bm25
+        #     fast path (unchanged shape).
+        #  B) any OR-group present — membership via per-term groups, score
+        #     via a correlated scalar bm25 subquery (LIKE-only rows score
+        #     NULL and sort last).
+        use_b = bool(group_parts)
+        if use_b:
+            all_exprs = fts_conds + [e for _, _, e in group_parts if e]
+            conds_sql = ([s for s, _, _ in group_parts]
+                         + [s for s, _ in like_parts] + conds)
+            q_params = ([p for _, ps, _ in group_parts for p in ps]
+                        + [p for _, ps in like_parts for p in ps])
+            if all_exprs:
+                score_sql = (
+                    f"(SELECT {BM25} FROM assets_fts WHERE assets_fts.rowid=a.asset_id "
+                    f"AND assets_fts MATCH ?) AS score"
+                )
+                score_params: list = [" AND ".join(all_exprs)]
+            else:
+                score_sql, score_params = "NULL AS score", []
+            where_sql = " WHERE " + " AND ".join(conds_sql)
+            sql = (
+                f"SELECT a.asset_id, {score_sql} FROM assets a{where_sql}"
+                " ORDER BY score IS NULL, score, a.asset_id LIMIT ? OFFSET ?"
             )
-            esc = like_escape(t)
-            q_params += [f"%{esc}%", f"%{esc}%"]
-        if like_parts:
-            q_conds.append("(" + " OR ".join(like_parts) + ")")
-        all_conds = q_conds + conds
-        where_sql = (" WHERE " + " AND ".join(all_conds)) if all_conds else ""
-        join_sql = " JOIN assets_fts ON assets_fts.rowid=a.asset_id" if fts_conds else ""
-        score_sql = "bm25(assets_fts) AS score" if fts_conds else "NULL AS score"
-        order_sql = " ORDER BY bm25(assets_fts)" if fts_conds else " ORDER BY a.asset_id"
-        sql = (
-            f"SELECT a.asset_id, {score_sql} FROM assets a{join_sql}"
-            f"{where_sql}{order_sql} LIMIT ? OFFSET ?"
-        )
-        for r in conn.execute(sql, q_params + params + [limit, offset]):
-            page.append({"asset_id": r["asset_id"], "score": r["score"], "snippet": ""})
+            for r in conn.execute(sql, score_params + q_params + params
+                                  + [limit, offset]):
+                page.append({"asset_id": r["asset_id"], "score": r["score"], "snippet": ""})
+        else:
+            q_conds, q_params = [], []
+            if fts_conds:
+                # NB: no table alias — FTS5 ``MATCH`` in a join needs the
+                # real table name (``alias MATCH ?`` -> "no such column").
+                q_conds.append("assets_fts MATCH ?")
+                q_params.append(" AND ".join(fts_conds))
+            for frag, fp in like_parts:
+                q_conds.append(frag)
+                q_params += fp
+            all_conds = q_conds + conds
+            where_sql = (" WHERE " + " AND ".join(all_conds)) if all_conds else ""
+            join_sql = " JOIN assets_fts ON assets_fts.rowid=a.asset_id" if fts_conds else ""
+            score_sql = f"{BM25} AS score" if fts_conds else "NULL AS score"
+            order_sql = f" ORDER BY {BM25}" if fts_conds else " ORDER BY a.asset_id"
+            sql = (
+                f"SELECT a.asset_id, {score_sql} FROM assets a{join_sql}"
+                f"{where_sql}{order_sql} LIMIT ? OFFSET ?"
+            )
+            for r in conn.execute(sql, q_params + params + [limit, offset]):
+                page.append({"asset_id": r["asset_id"], "score": r["score"], "snippet": ""})
     else:
         where_sql = (" WHERE " + " AND ".join(conds)) if conds else ""
         sql = (

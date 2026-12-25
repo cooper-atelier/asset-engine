@@ -6,6 +6,7 @@ CLI-level (``cli_mod.main``) where the contract is the CLI surface.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -1037,3 +1038,190 @@ def test_r4_mixed_ops_invariants(env, tmp_path):
     # the verdict survived the whole gauntlet (R4-1 through root churn)
     row = conn.execute("SELECT status, lifecycle FROM assets WHERE asset_id=?", (v1,)).fetchone()
     assert [row["status"], row["lifecycle"]] == ["ok", "superseded"]
+
+
+# ============================== Round 10: search quality + discovery (R12/D1-D7)
+
+def test_r12_1_cjk_recall_golden(env):
+    """R12-1 golden set: every CJK term present in a body must be findable —
+    the probe only hits sentence-initial CJK (unicode61 tokens runs whole),
+    so mid-sentence terms come from the always-on LIKE fallback."""
+    (env.root / "a.md").write_text("大学不是石头砌成的，而是由誓约砌成。\n", encoding="utf-8")
+    (env.root / "b.md").write_text("石头墙与拱顶。\n", encoding="utf-8")
+    scan_mod.scan(env.conn, roots=["corpus"])
+    by_name = {}
+    for r in search_mod.search(env.conn, query=None, limit=500):
+        by_name[os.path.basename(r["path"])] = r["asset_id"]
+    golden = {"石头": {"a.md", "b.md"}, "砌成": {"a.md"}, "大学": {"a.md"},
+              "拱顶": {"b.md"}, "誓约": {"a.md"}, "墙": {"b.md"}}
+    for term, expect in golden.items():
+        hits = {os.path.basename(r["path"])
+                for r in search_mod.search(env.conn, query=term, limit=100)}
+        assert expect <= hits, (term, expect, hits)
+
+
+def test_r12_1_substring_flag(env):
+    """--substring extends the LIKE fallback to Latin terms that probe-hit
+    elsewhere (mid-word substring matches)."""
+    (env.root / "c.md").write_text("a junipered garden\n", encoding="utf-8")
+    (env.root / "d.md").write_text("the university stands\n", encoding="utf-8")
+    scan_mod.scan(env.conn, roots=["corpus"])
+    plain = {os.path.basename(r["path"])
+             for r in search_mod.search(env.conn, query="uni", limit=100)}
+    assert plain == {"d.md"}                      # probe hit -> FTS only
+    sub = {os.path.basename(r["path"])
+           for r in search_mod.search(env.conn, query="uni", substring=True, limit=100)}
+    assert sub == {"c.md", "d.md"}                # LIKE %uni% -> junipered too
+
+
+def test_d1_media_hint_and_flags(env):
+    """D1: --media preset, weighted ranking path, --kind multi/exclude,
+    and the zero-media hint."""
+    (env.root / "e.md").write_text("拱顶与誓约的记述\n", encoding="utf-8")
+    scan_mod.scan(env.conn, roots=["corpus"])
+    rows = search_mod.search(env.conn, query="拱顶", limit=100)
+    hint = search_mod.media_hint("拱顶", rows, category=None, kind=None,
+                                 exclude_kind=None, media=False)
+    assert hint and "0 media hits" in hint
+    mrows = search_mod.search(env.conn, media=True, limit=200)
+    assert mrows and all(r["kind"] in search_mod.MEDIA_KINDS for r in mrows)
+    assert search_mod.media_hint("拱顶", mrows, category=None, kind=None,
+                                 exclude_kind=None, media=False) is None
+    krows = search_mod.search(env.conn, kind="image,doc", limit=200)
+    assert krows and {r["kind"] for r in krows} <= {"image", "doc"}
+    krows2 = search_mod.search(env.conn, kind=["image", "doc"], limit=200)
+    assert len(krows2) == len(krows)
+    erows = search_mod.search(env.conn, exclude_kind="doc", limit=300)
+    assert all(r["kind"] != "doc" for r in erows)
+
+
+def test_d2_expand_synonyms(env):
+    """D2/R12-2: --expand ORs tag_aliases targets + rules.SYNONYMS (with
+    tags), bridging the cross-language gap."""
+    from asset_engine import rules
+    fig = env.asset_at("book/fig/fig01.png")
+    dbmod.add_tag(env.conn, fig, "seal", source="manual")
+    search_mod.refresh_fts(env.conn, [fig])
+    assert "校徽" in rules.SYNONYMS and "seal" in rules.SYNONYMS["校徽"]
+    assert not search_mod.search(env.conn, query="校徽", limit=50)
+    hits = search_mod.search(env.conn, query="校徽", expand=True, limit=50)
+    assert any(h["asset_id"] == fig for h in hits)
+
+
+def test_d1_r13_3_kind_alias_and_errors(env):
+    """R13-3: --kind value naming a category acts as --category; unknown
+    values still fail loudly."""
+    rows = search_mod.search(env.conn, kind="figures", limit=200)
+    assert rows and all(r["category"] == "figures" for r in rows)
+    with pytest.raises(ValueError, match="unknown kind"):
+        search_mod.search(env.conn, kind="nosuchkind", limit=5)
+
+
+def test_r13_1_db_resolution(env, tmp_path, monkeypatch):
+    """R13-1: --db > AE_DB > config > walk-up repo root; nothing found ->
+    clean error, no silent ./data/assets.db."""
+    dbpath = _db(env)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    fakehome = tmp_path / "home"
+    fakehome.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.delenv("AE_DB", raising=False)
+    monkeypatch.setenv("HOME", str(fakehome))
+    with contextlib.redirect_stdout(io.StringIO()):
+        rc = cli_mod.main(["stats", "--json"])
+    assert rc == 2
+    assert not (elsewhere / "data" / "assets.db").exists()   # nothing created
+    monkeypatch.setenv("AE_DB", dbpath)
+    assert cli_mod.main(["stats", "--json"]) == 0
+    monkeypatch.delenv("AE_DB")
+    cfg = fakehome / ".config" / "asset-engine"
+    cfg.mkdir(parents=True)
+    (cfg / "config").write_text(f"db = {dbpath}\n")
+    assert cli_mod.main(["stats", "--json"]) == 0
+
+
+def test_r9_1_missing_file_args_clean_error(env):
+    """R9-1: --dropped/--meta-file pointing at a missing file -> error: …
+    exit 2, not a FileNotFoundError traceback."""
+    rc = cli_mod.main(["import", str(env.root / "book" / "fig" / "fig01.png"),
+                       "--root", "corpus", "--dropped", "/tmp/ae-nope-does-not-exist.json",
+                       "--db", _db(env)])
+    assert rc == 2
+
+
+def test_r9_2_dry_run_shape_symmetry(env, tmp_path):
+    """R9-2: both modes report dropped_count; the list travels in --report."""
+    src = tmp_path / "f.md"
+    src.write_text("deposit shape\n", encoding="utf-8")
+    drops = [{"path": "out/x.mp4", "bytes": 1, "reason": "regenerable"}]
+    r1 = importer_mod.import_paths(env.conn, [str(src)], root="corpus",
+                                   to="imports/shp", dry_run=True, dropped=drops)
+    assert r1["dropped_count"] == 1 and "dropped" not in r1
+    rep = tmp_path / "rep.json"
+    r2 = importer_mod.import_paths(env.conn, [str(src)], root="corpus",
+                                   to="imports/shp", dropped=drops, report=str(rep))
+    assert r2["dropped_count"] == 1
+    payload = json.loads(rep.read_text())
+    assert payload["dropped"] == drops
+
+
+def test_r10_1_near_threshold_bound(env):
+    """R10-1: threshold > 7 rejected (pigeonhole bound); --all keeps every
+    pair; the report echoes the index params."""
+    from asset_engine import near as near_mod
+    with pytest.raises(ValueError, match="pigeonhole"):
+        near_mod.near_duplicates(env.conn, threshold=8)
+    assert cli_mod.main(["report", "duplicates", "--near", "--threshold", "8",
+                         "--db", _db(env)]) == 2
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert cli_mod.main(["report", "duplicates", "--near", "--threshold", "7",
+                             "--all", "--db", _db(env), "--json"]) == 0
+    d = json.loads(out.getvalue())
+    assert d["params"] == {"dhash": 64, "blocks": "8x8bit", "threshold": 7,
+                           "bucket_cap": near_mod.BUCKET_CAP}
+
+
+def test_d6_adopt_manifest_desc_and_badlines(env):
+    """D6/R12-4 + R11-1/R11-2: manifest title/description/suggested_use
+    become searchable text; source_asset_id resolves via meta.manifest_id;
+    non-dict JSONL lines count as bad lines instead of crashing."""
+    fig = env.asset_at("book/fig/fig01.png")
+    cli_mod.main(["annotate", str(fig), "--meta", '{"manifest_id": "gothic-03"}',
+                  "--db", _db(env)])
+    man = env.tmp_path / "manifest.jsonl"
+    man.write_text(
+        json.dumps({"source_asset_id": "gothic-03", "title": "玫瑰窗",
+                    "description": "哥特教堂的玫瑰窗正面",
+                    "suggested_use": "文章第3段配图", "tags": ["rose-window"]})
+        + "\njust a string\n[1,2]\n", encoding="utf-8")
+    r = adopt.adopt_manifest(env.conn, str(man))
+    assert r["rows"] == 1 and r["matched"] == 1 and r["bad_lines"] == 2
+    body = env.conn.execute("SELECT body FROM texts WHERE asset_id=?", (fig,)).fetchone()
+    assert body and "玫瑰窗" in body["body"] and "文章第3段" in body["body"]
+    meta = json.loads(env.conn.execute("SELECT meta FROM assets WHERE asset_id=?",
+                                       (fig,)).fetchone()[0])
+    assert meta["manifest_desc"].startswith("玫瑰窗")
+    hits = search_mod.search(env.conn, query="玫瑰窗", limit=50)
+    assert any(h["asset_id"] == fig for h in hits)
+
+
+def test_adopt_sparse_manifest_keeps_facets(env):
+    """R11-2 follow-up: a description-only manifest (no category/kind
+    fields) must not NULL out the facets a fuller manifest set — COALESCE
+    everywhere. (The real 临时的测试 manifest wiped 32 photos' kind.)"""
+    fig = env.asset_at("book/fig/fig01.png")
+    assert env.conn.execute("SELECT kind FROM assets WHERE asset_id=?",
+                            (fig,)).fetchone()[0]  # classify set it
+    before = env.conn.execute(
+        "SELECT kind, category, topic FROM assets WHERE asset_id=?", (fig,)).fetchone()
+    man = env.tmp_path / "sparse.jsonl"
+    man.write_text(json.dumps({"source_path": "book/fig/fig01.png",
+                               "title": "玫瑰窗", "description": "desc"}) + "\n",
+                   encoding="utf-8")
+    r = adopt.adopt_manifest(env.conn, str(man))
+    assert r["matched"] == 1
+    after = env.conn.execute(
+        "SELECT kind, category, topic FROM assets WHERE asset_id=?", (fig,)).fetchone()
+    assert tuple(after) == tuple(before)  # facets survived the sparse row

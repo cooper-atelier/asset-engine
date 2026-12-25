@@ -22,7 +22,7 @@ ln -s <repo>/skill/asset-engine ~/.agents/skills/asset-engine
 ```text
 asset_engine/        # the library (db, scan, extract, formats, classify+rules,
                      # adopt, relations, search, importer, optimize, sidecars,
-                     # exporting, near, cli, mcp)
+                     # exporting, near, sheet, okf, cli, mcp)
 asset_engine/formats.d/  # L2 drop-in formats (or $AE_FORMATS_D)
 tests/               # fixture corpus + review-round regression suites +
                      # feature tests + write/read-back matrix + invariant
@@ -131,18 +131,20 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 | `classify.py` + `rules.py` | facet NULL-fill; starter TOPIC_RULES/subtype/tag rules kit; ext-sets + `KIND_BY_EXT` derived from the registry |
 | `adopt.py` | manifest + list-scan adoption; works/collections CRUD (`works_add`) |
 | `relations.py` | generated-by / translation-of / version-of / part-of / ocr-hint + `RELATION_TYPES` |
-| `search.py` | search + `resolve_ref` + `reindex_fts`/`refresh_fts` + `asset_bundle` + stats |
-| `importer.py` | `ae import` — dedupe, place, ingest, metadata, deposit report |
+| `search.py` | search + `resolve_ref` + `reindex_fts`/`refresh_fts` + `asset_bundle` + stats. Query: per-term AND groups — Latin probe→MATCH/miss→LIKE; **CJK (or `--substring`): `(MATCH OR LIKE)`** (R12-1; FTS5 rejects MATCH inside an OR-branch of a join WHERE, so the group's MATCH lives in a subquery and scoring is a correlated scalar bm25); weighted `bm25(5,8,2,1)`; `--media`/`--expand`/`--kind` lists + category aliases; `media_hint` |
+| `importer.py` | `ae import` (dedupe, place, ingest, metadata, report; `--dry-run`/`--keep-tree`/`--dropped`) + `checkout_paths` (the reverse: copy out + credits + work part) |
 | `exporting.py` | `ae export` — CSV/JSONL/BibTeX read-only snapshots |
-| `near.py` | dHash near-duplicates (report-only, meta-cached; identical hashes fold into `exact_groups`, bounded heap keeps the closest `limit`, `total_pairs` counted pre-truncation) |
+| `near.py` | dHash near-duplicates (report-only, meta-cached; identical hashes fold into `exact_groups`, bounded heap keeps the closest `limit`, `total_pairs` counted pre-truncation; `--threshold ≤ 7` pigeonhole bound, R10-1; `--all`; `params` echo) |
 | `optimize.py` | report/apply + quarantine |
 | `sidecars.py` | `.ae/` export + `import_sidecars` read-back |
-| `cli.py` / `mcp.py` | surfaces (parity guarded by `test_cli_mcp_parity`) |
+| `sheet.py` | `ae sheet` — Pillow contact sheets (D4); placeholder cells for non-raster sources |
+| `okf.py` | `ae export-okf`/`adopt-okf` — OKF description-layer mirror (frontmatter hand-parsed, no pyyaml; DB stays truth) |
+| `cli.py` / `mcp.py` | surfaces (parity guarded by `test_cli_mcp_parity`). DB resolution (R13-1): `--db` > `AE_DB` > `~/.config/asset-engine/config` > walk-up repo root; only `init` creates |
 
 ## Tests
 
 ```sh
-uv run pytest tests/ -q        # 117 tests, seconds
+uv run pytest tests/ -q        # 133 tests, seconds
 ```
 
 Fixture corpus (`tests/conftest.py`): a generic book tree (source ebook,
@@ -166,6 +168,32 @@ Newline-delimited JSON-RPC 2.0 over stdio, no SDK; 14 tools. Wire semantics
 contract.md §MCP server. CLI↔MCP parity is guarded by
 `tests/test_regressions.py::test_cli_mcp_parity`; the dead-name guard in
 `tests/test_dead_names.py` keeps both surfaces honest (C.1).
+
+## Rejected designs (considered, not built)
+
+- **An algorithm/vector library** (Faiss, numpy, hnswlib): 13.7k images ×
+  64-bit dHash is 110 KB and bucketed multi-index hashing already gives
+  the pigeonhole guarantee; a 384-d float16 vector column would be ~10 MB
+  — SQLite blob + exact scan if it ever matters. No C++/BLAS dep.
+- **In-engine embeddings / semantic search**: stays **L0-external** — a
+  VLM/LLM pass writes captions via `annotate --text-file` (or OKF
+  adopt); the engine stores text, not vectors. (`ae sheet` + `--near`
+  cover "find similar" visually.)
+- **HNSW/graph indexes, IVF/PQ quantization**: overkill below ~100k
+  vectors; revisit only if vectors enter the engine at that scale.
+- **`--near --threshold > 7`**: the 8×8-bit scheme's recall bound is 7;
+  above it, reject instead of silently under-reporting (R10-1). An
+  `nflip`-style widening would need a different bucketing, not a bigger
+  threshold.
+- **Multi-user service / watcher daemon**: one DB, one operator, cron
+  rescans (`scan_state` makes them cheap).
+- **OKF as storage**: mirror shape only — the DB is the source of truth;
+  write-back goes through explicit, idempotent `adopt-okf`.
+- **Query-time tag-parent inheritance**: `tag_parents` stay declarative
+  hints (documented), not search semantics.
+- Discipline notes borrowed from Faiss's AGENTS.md: new index/search
+  behavior gets a test first; a test suite longer than the change is a
+  smell, not a badge.
 
 ## Design provenance
 

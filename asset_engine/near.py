@@ -50,7 +50,19 @@ def _hamming(a: int, b: int) -> int:
 
 
 def near_duplicates(conn: sqlite3.Connection, threshold: int = 5,
-                    limit: int = 200) -> dict:
+                    limit: int | None = 200) -> dict:
+    # R10-1: the 8x8-bit bucket scheme is multi-index hashing — the
+    # pigeonhole bound guarantees every pair with Hamming distance <= 7
+    # shares a block. Above 7 the candidate set is silently incomplete
+    # (Faiss makes this bound an explicit `nflip` parameter); reject it
+    # instead of pretending. `limit=None` = --all (range_search shape).
+    if threshold > 7:
+        raise ValueError(
+            f"--threshold {threshold} > 7: the 8x8-bit bucketing only "
+            f"guarantees recall for distance <= 7 (pigeonhole bound). "
+            f"For wider thresholds use --near --all at 7, or an external "
+            f"vector index."
+        )
     ph = ",".join("?" * len(IMAGE_EXTS))
     rows = conn.execute(
         f"""SELECT a.asset_id, a.meta, l.path FROM assets a
@@ -137,7 +149,7 @@ def near_duplicates(conn: sqlite3.Connection, threshold: int = 5,
                         # heap[0] the FARTHEST kept pair; replace when the
                         # new pair is closer (-d larger) than heap[0].
                         entry = (-d, a, b, groups[h1][0]["path"], groups[h2][0]["path"])
-                        if len(heap) < limit:
+                        if limit is None or len(heap) < limit:
                             heapq.heappush(heap, entry)
                         elif entry > heap[0]:
                             heapq.heapreplace(heap, entry)
@@ -148,6 +160,8 @@ def near_duplicates(conn: sqlite3.Connection, threshold: int = 5,
     return {
         "images": len(rows), "hashed": hashed, "cached": cached,
         "unreadable": unreadable, "threshold": threshold,
+        "params": {"dhash": 64, "blocks": "8x8bit", "threshold": threshold,
+                   "bucket_cap": BUCKET_CAP},  # E.4: index_factory-style echo
         "exact_groups": exact_groups,
         "exact_group_assets": sum(g["count"] for g in exact_groups),
         "candidate_pairs": candidate_pairs,
