@@ -152,7 +152,7 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 ## Tests
 
 ```sh
-uv run pytest tests/ -q        # 157 tests, seconds
+uv run pytest tests/ -q        # 159 tests, seconds
 ```
 
 Fixture corpus (`tests/conftest.py`): a generic book tree (source ebook,
@@ -161,9 +161,11 @@ pair, version pair) + committed real audio fixtures (`tests/fixtures/`:
 2 s stereo vorbis-in-Ogg + FLAC + Opus). Suites: per-module basics,
 review-round regressions keyed to IDs (P0-1…P2-20, N1–N11, R3-1…R3-4,
 R4-1…R4-3, R5-1…R5-5, R6-1…R6-7 + R7-1, R8-1…R8-2, R14-1…R14-6,
-R15-1…R15-3, R16-1…R17-3, D-1…D-5), a real-DB golden ranking set
-(`test_ranking.py`: 12 queries + hero pins + coverage shape, skipped
-without `data/assets.db`), format registry tests (A-1…A-8 coverage +
+R15-1…R15-3, R16-1…R17-3, R18-1…R18-6, D-1…D-5), a SELF-CONTAINED
+golden ranking set (`test_ranking.py`, R18-3: builds its own fixture
+corpus — 12 golden queries + hero pins + the R18-1 curation signal +
+the curated filter + CJK rank/no-leak + coverage shape; runs anywhere),
+format registry tests (A-1…A-8 coverage +
 B.4 guards + drop-in loader + extractor-error
 lifecycle), a write→read-back matrix (every mutating command read back
 through search/get/export), a seeded 150-step invariant sequence, a
@@ -173,7 +175,7 @@ guard (`test_dead_names.py`, REVIEW C.1).
 
 ## MCP server (`ae mcp`)
 
-Newline-delimited JSON-RPC 2.0 over stdio, no SDK; 14 tools. Wire semantics
+Newline-delimited JSON-RPC 2.0 over stdio, no SDK; 15 tools. Wire semantics
 (error codes, unknown-argument rejection, tool list, client registration):
 contract.md §MCP server. CLI↔MCP parity is guarded by
 `tests/test_regressions.py::test_cli_mcp_parity`; the dead-name guard in
@@ -211,8 +213,4 @@ Contracts extracted during development from: Hydrus (sha256 identity,
 namespaced tags, headless API split), TagStudio (folder-library
 sync/reconcile, tag inheritance), Omeka-S (EAV store), TagSpaces (`.ts/`
 sidecars), OpenDam (⚠ day-ahead market MILP — case-keyed staging pattern
-only), czkawka (dHash algorithm), Papis (text export adapters), and the
-author's own curation pipeline (the rules kit, manifest + list-scan
-adoption). The per-system extraction notes lived in `docs/references/`
-during development; `COMPARISON.md` at the repo root carries the full
-open-source landscape comparison and the lightweight roadmap it produced.
+only), czkawka (dHash algorithm), Papis (text export adapters).

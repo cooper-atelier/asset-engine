@@ -1,4 +1,4 @@
-"""``ae export`` — CSV/JSONL/BibTeX interchange (COMPARISON 3.3).
+"""``ae export`` — CSV/JSONL/BibTeX interchange.
 
 Pure-text adapters over one row query: the DB stays the source of truth,
 exports are read-only snapshots for spreadsheets, other pipelines and

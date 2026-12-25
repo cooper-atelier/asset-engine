@@ -10,7 +10,7 @@ Conservative options (P2-17): ``dry_run`` counts without writing;
 ``only_tagged`` skips assets carrying no tags; ``skip_kinds`` drops whole
 kinds (e.g. code/font sidecars with no metadata value).
 
-The inverse direction (COMPARISON 3.3): ``import_sidecars`` reads the
+The inverse direction: ``import_sidecars`` reads the
 mirrors back — an external tool may edit ``.ae/*.json`` (tags/rating/
 rights) and ``ae import-sidecars`` folds the edits into the DB as manual
 tags / rating / rights. Scope is deliberately narrow: relations, work

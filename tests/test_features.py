@@ -1,4 +1,4 @@
-"""Feature tests for the COMPARISON.md roadmap additions (①–④):
+"""Feature tests for the roadmap additions (①–④):
 
 ① tag alias/parent management entries (CLI + MCP)
 ② dHash near-duplicate report (report-only)

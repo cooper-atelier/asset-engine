@@ -1,4 +1,4 @@
-"""Near-duplicate candidates via dHash (COMPARISON 3.1) — report-only.
+"""Near-duplicate candidates via dHash — report-only.
 
 Pillow-only dHash (8x8 grayscale gradient, 64 bits) for raster image
 assets, cached in ``assets.meta.dhash``.

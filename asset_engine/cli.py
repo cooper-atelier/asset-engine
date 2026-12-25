@@ -276,6 +276,7 @@ def _cmd_search(conn, args) -> int:
         exclude_kind=args.exclude_kind,
         media=args.media,
         hero=args.hero,
+        curated=args.curated,
         substring=args.substring,
         expand=args.expand,
         limit=args.limit,
@@ -720,6 +721,37 @@ def _cmd_report(conn, args) -> int:
                     "superseded": superseded_n,
                     "truly_missing": missing - superseded_n,
                     "missing_samples": samples})
+    elif args.report_command == "uncurated":
+        # R18-2: curation coverage — assets nobody has tagged, described,
+        # or rated. Hash-named bulk exports dominate the uncurated set.
+        cur = ("(EXISTS (SELECT 1 FROM asset_tags uc WHERE uc.asset_id=a.asset_id)"
+               " OR a.meta LIKE '%\"manifest_desc\"%'"
+               " OR a.meta LIKE '%\"okf\"%'"
+               " OR a.meta LIKE '%\"caption\"%'"
+               " OR a.rating IS NOT NULL)")
+        total = conn.execute("SELECT COUNT(*) FROM assets a").fetchone()[0]
+        curated = conn.execute(
+            f"SELECT COUNT(*) FROM assets a WHERE {cur}").fetchone()[0]
+        by_kind = [
+            dict(r) for r in conn.execute(
+                f"SELECT COALESCE(a.kind,'?') AS kind, COUNT(*) AS n "
+                f"FROM assets a WHERE NOT {cur} "
+                f"GROUP BY a.kind ORDER BY n DESC LIMIT 10")
+        ]
+        samples = [
+            dict(r) for r in conn.execute(
+                f"""SELECT a.asset_id, a.ext, a.kind,
+                           (SELECT l.path FROM locations l
+                             WHERE l.asset_id=a.asset_id AND l.is_primary=1) AS path
+                      FROM assets a WHERE NOT {cur}
+                     ORDER BY a.asset_id LIMIT ?""",
+                (args.limit,))
+        ]
+        _out(args, {"total": total, "curated": curated,
+                    "uncurated": total - curated,
+                    "coverage_pct": (round(100.0 * curated / total, 1)
+                                     if total else None),
+                    "uncurated_by_kind": by_kind, "samples": samples})
     return 0
 
 
@@ -1107,6 +1139,9 @@ lifecycle, rating, width, height, duration_ms, tags, score, snippet.""")
     sp.add_argument("--has-dims", action="store_true")
     sp.add_argument("--publishable", action="store_true",
                     help="only assets with rights.publishable=1")
+    sp.add_argument("--curated", action="store_true",
+                    help="only curated assets: has a tag, a description "
+                         "(manifest/OKF/caption), or a rating (R18-2)")
     sp.add_argument("--kind", action="append",
                     help="repeatable/comma-joined (D1); a value naming a "
                          "category acts as --category (R13-3)")
@@ -1114,8 +1149,8 @@ lifecycle, rating, width, height, duration_ms, tags, score, snippet.""")
     sp.add_argument("--media", action="store_true",
                     help="preset: visual/audio kinds only (D1) — photo, "
                          "plate, image, vector, animation, video, font, "
-                         "music; hero kinds (photo/plate/vector) get the "
-                         "x2 prior (R17-1)")
+                         "music; curated hero kinds (photo/plate/vector) "
+                         "get the x2 prior (R17-1/R18-1)")
     sp.add_argument("--hero", action="store_true",
                     help="preset: hero kinds only — photo/plate/vector "
                          "(R17-1; the media preset with the prior)")
@@ -1274,9 +1309,10 @@ lifecycle, rating, width, height, duration_ms, tags, score, snippet.""")
     opa.add_argument("--yes", action="store_true")
     opa.add_argument("--json", action="store_true")
 
-    rpp = sub.add_parser("report", parents=[common], help="duplicates|orphans|missing")
+    rpp = sub.add_parser("report", parents=[common],
+                         help="duplicates|orphans|missing|uncurated")
     rpsub = rpp.add_subparsers(dest="report_command", required=True)
-    for name in ("duplicates", "orphans", "missing"):
+    for name in ("duplicates", "orphans", "missing", "uncurated"):
         r = rpsub.add_parser(name, parents=[common])
         r.add_argument("--json", action="store_true")
         if name == "duplicates":
@@ -1289,6 +1325,9 @@ lifecycle, rating, width, height, duration_ms, tags, score, snippet.""")
                                 "(range_search shape; no --limit truncation)")
             r.add_argument("--threshold", type=int, default=5,
                            help="max Hamming distance for --near (default 5)")
+        if name == "uncurated":
+            r.add_argument("--limit", type=int, default=20,
+                           help="sample rows to show (default 20)")
 
     sp = sub.add_parser("stats", parents=[common], help="counts + bytes")
     sp.add_argument("--json", action="store_true")

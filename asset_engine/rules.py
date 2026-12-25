@@ -27,15 +27,15 @@ from . import formats
 
 TOPIC_RULES = [
     ("astronomy", r"astronom|ptolemy|almagest|行间读天|astrolog|天遇|kepler|tycho|galileo|copernic|天文"),
-    ("theology_mysticism", r"theolog|神学|mystic|神秘|kabbal|hermetic|circles of power|miracles|theology_arithmetic|religio|gnostic|alchem|aquinas|augustine|divine|angel|the eye of the master|eye-of-the-master|共济会|freemason"),
-    ("sacred_geometry", r"sacred|神圣几何|starcut|timaeus|蒂迈欧|golden_ratio|golden ratio|seed_of_life|seed to yinyang|yinyang|vesica|形式的宇宙|Book_形体与图|sacred_geometry"),
+    ("theology_mysticism", r"theolog|神学|mystic|神秘|kabbal|hermetic|circles of power|miracles|religio|gnostic|alchem|aquinas|augustine|divine|angel|the eye of the master|eye-of-the-master|共济会|freemason"),
+    ("sacred_geometry", r"sacred|神圣几何|starcut|timaeus|蒂迈欧|golden_ratio|golden ratio|seed_of_life|seed to yinyang|yinyang|vesica|形式的宇宙|形体与图|sacred_geometry"),
     ("probability_stats", r"probabilit|statistic|chance|clt|central.limit|pearson|quetelet|lutzen|distribution|stochastic|随机|概率|统计"),
-    ("physics", r"qed|quantum|effective theories|renormal|重整化|wick|stein_equation|hamilton|哈密尔顿|虚功|virtual.work|statics|mechanic|可畏的对称|einstein|thermo|heat|singular_limit|normal_ordering|hypercube_bell|field theory|gauge|relativity|cosmolog|maxwell|electromagnet|physics|物理|场论|力学|Dim Paradise"),
+    ("physics", r"qed|quantum|effective theories|renormal|重整化|wick|hamilton|哈密尔顿|虚功|virtual.work|statics|mechanic|可畏的对称|einstein|thermo|heat|normal_ordering|field theory|gauge|relativity|cosmolog|maxwell|electromagnet|physics|物理|场论|力学|Dim Paradise"),
     ("computing", r"metainterface|galloway|protocol|network|computation|algorithm|turing|cyber|计算|算法"),
-    ("analysis_dynamics", r"complex.analysis|complex.dynamics|functional.analysis|asymptotic|calculus|differential|dynamics|laplace|fourier|hypergeom|超几何|gamma|liouville|special.functions|wallis|de bruijn|approx|variation|算子|operator|infinite_determinant|green_|fredholm|rkhs|kernel|boundary|elliptic|riemann|analytic|分析|微积分|变分|When Least Is Best|Goldstine|鞍点|analyst_berkeley|higher-calc"),
-    ("geometry", r"geometry|polytope|polyhedr|coxeter|hilbert|fourth.dimension|fourth_dimension|第四维|topolog|lattice|torus|spherical|triangulation|graph.theory|graphtheory|euler.s.gem|eulers.gem|形体与图|椭圆|ellipse|conic|projective|isometric|几何|拓扑|多面体|synergetics|fuller|symmetry|对称|loom|Connections-Geometric|Impossibility-of-Squaring|Klein|imaginary-tale|мнимости|trees|8/fig|7/fig|5/fig|5/anime|7/figs|9/figs|Klein-Icosahedron|circle_to_square"),
-    ("history_culture", r"history|polity|france|flatland|平面国|book_v2|book_v3|book_|Cube|kircher|文化|历史"),
-    ("math", r"is maths real|euler|prime|素数|galois|abel|algebra|group|number.theory|mathemat|math|symmetry|theoretical|数论|代数|数学|hidden-harmony|equation_unsolved|Platos-Ghost|Leibniz-in-Paris|Hoene_Wronski|book_v2|book_v3|2/fig"),
+    ("analysis_dynamics", r"complex.analysis|complex.dynamics|functional.analysis|asymptotic|calculus|differential|dynamics|laplace|fourier|hypergeom|超几何|gamma|liouville|special.functions|wallis|de bruijn|approx|variation|算子|operator|infinite_determinant|green_|fredholm|rkhs|kernel|boundary|elliptic|riemann|analytic|分析|微积分|变分|When Least Is Best|Goldstine|鞍点"),
+    ("geometry", r"geometry|polytope|polyhedr|coxeter|hilbert|fourth.dimension|fourth_dimension|第四维|topolog|lattice|torus|spherical|triangulation|graph.theory|graphtheory|euler.s.gem|eulers.gem|形体与图|椭圆|ellipse|conic|projective|isometric|几何|拓扑|多面体|synergetics|fuller|symmetry|对称|loom|Klein|trees"),
+    ("history_culture", r"history|polity|france|flatland|平面国|Cube|kircher|文化|历史"),
+    ("math", r"is maths real|euler|prime|素数|galois|abel|algebra|group|number.theory|mathemat|math|symmetry|theoretical|数论|代数|数学|hidden-harmony|equation_unsolved|Platos-Ghost|Leibniz-in-Paris|Hoene_Wronski"),
     ("art_architecture", r"architect|art|painting|gothic|eye.of.the.master|image|视觉|艺术|建筑"),
 ]
 TOPIC_RULES = [(t, re.compile(p, re.I)) for t, p in TOPIC_RULES]
@@ -43,7 +43,7 @@ TOPIC_RULES = [(t, re.compile(p, re.I)) for t, p in TOPIC_RULES]
 BOOK_RE = re.compile(
     r"(?ix)(fig|figure|plate|^img[_-]?\d|^image[_-]?\d|^i_\d|_epub_|^p\d+|[-_/]p\d+"
     r"|^pg\d+|^art_p|^[ef]\d{3,}|^iv\d+|^chap|_p\d+_fig|^\d{2}_p\d+|^\d{3,}"
-    r"|^hilbert-fig|^polyhedrists-|^livi_|^cover|^-fig\d|_fig\d|^gt-fig|^eg-fig"
+    r"|^hilbert-fig|^polyhedrists-|^cover|^-fig\d|_fig\d"
     r"|^figure[-_]|^plate[-_]|^chart[-_]|^graph[-_]|^ch\d+[-_])"
 )
 PREVIEW_RE = re.compile(
@@ -114,9 +114,9 @@ SYNONYMS: dict[str, list[str]] = {
     "拱顶": ["vault", "arch"],
     "羊皮纸": ["parchment", "vellum"],
     "泥金装饰": ["illuminated", "illumination"],
-    # agent feedback round 2 (③): the terms that came back empty on the
-    # 大学起源 episodes — the starter is a floor, extend via
-    # ~/.config/asset-engine/synonyms.json or `ae tag alias add`
+    # The starter is a floor, not a ceiling: terms that come back empty
+    # are coverage gaps to bridge here or via
+    # ~/.config/asset-engine/synonyms.json / `ae tag alias add`
     "七艺": ["seven arts", "liberal arts", "trivium", "quadrivium"],
     "universitas": ["university", "studium", "college"],
     "lecture": ["classroom", "lecturer", "teaching", "school"],
@@ -125,6 +125,9 @@ SYNONYMS: dict[str, list[str]] = {
     "地图": ["map", "plan", "mappa"],
     "Abelard": ["阿贝拉尔", "eloise", "sic et non"],
     "bull": ["bulla", "seal", "papal"],
+    "school": ["scola", "schola", "academy"],
+    "student": ["scolastic", "scholar", "studentes"],
+    "巴黎圣母院": ["notre dame", "cathedral"],
 }
 
 

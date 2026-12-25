@@ -1,155 +1,198 @@
-## asset-engine
+# asset-engine
 
-Headless local **data-asset management engine** for agents. No UI: one core
-Python library + the `ae` CLI + a hand-rolled MCP stdio server.
+[![CI](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.12%2B-blue)
+![License](https://img.shields.io/badge/license-MITNC--1.1-orange)
+![Tests](https://img.shields.io/badge/tests-159-brightgreen)
+![Deps](https://img.shields.io/badge/deps-Pillow%20%2B%20SQLite-lightgrey)
 
-Roots are **any directories you register** (`ae root add <name> <path>`) —
-the engine imposes no corpus layout; classification ships a starter rule kit
-you edit to fit your corpus.
+**A local, headless asset library that AI agents can actually search — and
+use safely.**
 
-Built for the two agent directions: **fetch** (search/get/path — find the
-right asset, check rights/lifecycle, copy from its primary location) and
-**deposit** (`works add` a project, `import` its new assets with dedupe,
-placement, metadata and a reviewable deposit report).
+Point it at any folders. Every file gets a sha256 identity (hardlinked
+mirrors collapse into one asset), the engine extracts what it can
+(dimensions, durations, text, near-duplicate hashes), keeps rights,
+provenance and lifecycle next to the asset, and exposes one CLI plus an
+MCP server so an agent can find, preview, check out and deposit material
+with a credits trail. No Docker, no database server, no model weights —
+Python 3.12 + SQLite + Pillow.
 
-- **Identity** — sha256; hardlinked mirrors across roots collapse to one
-  asset with N locations.
-- **Ingest** — root walk with a resumable `scan_state` cache, gitignore-style
-  `.aeignore`, zero-byte + dangling-symlink guards.
-- **Extract** — Pillow dims, MP4/M4A duration via stdlib box walk, MP3 frame
-  walk, WAV RIFF parse, code + text bodies → `texts.body` → FTS5 (with
-  camelCase/snake_case identifier splits for code).
-- **Classify** — book-dir conventions (figures / animations / renders /
-  translations / source-books / code) + a starter TOPIC_RULES kit.
-- **Adopt** — a `manifest.jsonl` (facets, rights, tags, provenance) and
-  list-scan snapshots (works model + conventional part roles).
-- **Relations** — `generated-by`, `translation-of`, `version-of`, `part-of`,
-  OCR hints; manual relations win over rule-inferred ones.
-- **Search** — facets + tags (AND/NOT, namespaces) + FTS5 with per-term AND
-  groups: **CJK terms match FTS-prefix OR path/body LIKE** (mid-sentence
-  recall — unicode61 tokens CJK runs whole), `--expand` bridges languages
-  via tag aliases + an editable synonym table, `--media` presets
-  visual/audio kinds with a hero ×2 prior (book figures stop burying
-  real material), weighted bm25 + a description-layer bigram index keep
-  photos from drowning in doc bodies, and hints cover every zero-media
-  shape (buried / none / stale index / missing coverage).
-- **Optimize** — rule-proposed keep/demote decisions (renders demoted,
-  generators protected, version chains superseded, OCR noise flagged, missing
-  sources reported) staged as proposals an agent applies; optional quarantine
-  (moves, never deletes).
-- **Sidecars** — `ae export-sidecars` writes `.ae/<relpath>.json` mirrors
-  (TagSpaces-style allowlist); `ae import-sidecars` folds externally edited
-  mirrors back (tags/rating/rights).
-- **Interop** — `ae export --format csv|jsonl|bibtex` read-only snapshots.
-- **Near-duplicates** — `ae report duplicates --near` (Pillow dHash;
-  identical hashes fold into exact groups, bounded heap, report-only
-  candidates, never decisions).
-- **Format registry** — `asset_engine/formats.py`: one line per format,
-  every ext-set derives from it; native extractors (dims, durations, SMF
-  text events, SVG dims, ipynb cells) + `formats.d/` drop-ins.
-- **Tag tree** — `ae tag alias …` / `ae tag parent …` management entries.
-- **Discovery** — `ae facets` (browse the vocabulary before you query),
-  `ae sheet` (Pillow contact sheets, `#id + license` per cell), `ae preview`.
-- **Checkout** — `ae checkout <refs…> --to DIR --credits CREDITS.md`: the
-  reverse of import — copies out with the rights trail + work part.
-- **OKF** — `ae export-okf` / `adopt-okf`: description-layer mirror (one
-  `.md` per asset + an `index.md` navigation page); the DB stays truth.
+```console
+$ ae search --media --query "rose window" --limit 3
+  #32   photo  03_rose-window-of-saint-roch…jpg   CC0   score -17.0
+  #151  plate  nave_preview.png                   CC0
+  #33   photo  04_an-introduction…1861.jpg        PD
+  hint: 20 media hits in the full result set — try --media
 
-## Install
-
-```sh
-uv sync            # Python 3.12 venv (.python-version pins it), Pillow, pytest
+$ ae sheet --category photos --out sheet.jpg        # contact sheet, #id + license per cell
+$ ae checkout 32 151 --to assets/historical --credits CREDITS.md
+                                                    # copy out + rights table
 ```
 
-Optional global `ae`: `uv tool install -e .` (or a `~/bin` wrapper). The DB
-is resolved `--db` > `AE_DB` > `~/.config/asset-engine/config` (`db = <path>`)
-> the nearest parent repo root; **only `ae init` creates one** — running
-from a random directory errors instead of silently building an empty
-`./data/assets.db`. `--json` shapes: `search` returns
-`{"rows": [...], "hints": [...]}` (the MCP `search` tool returns the bare
-list); most other commands return their result object directly.
+## Why
 
-## Quickstart
+- **Agents can find things.** Weighted bm25 over path/tags/facets/body, a
+  description-layer bigram index, CJK terms that match mid-sentence (not
+  just sentence-initial), `--expand` cross-language bridging, `--media`/
+  `--hero` presets that stop book figures and render caches from burying
+  real material — and a hint after every search that tells the agent
+  *why* the results look the way they do (media buried, subject missing
+  from the corpus, stale index, or a coverage gap to bridge).
+- **Agents can use things safely.** Rights and provenance live next to
+  every asset; `optimize` stages keep/demote decisions as *proposals* an
+  agent applies; quarantine moves files, never deletes; `checkout` copies
+  material out **with its license/credit/sha256 trail** written to a
+  CREDITS file; `import` brings a project's new assets back with dedupe,
+  placement and a reviewable deposit report.
+- **Zero infrastructure.** One Python package, one dependency (Pillow),
+  one SQLite file. The whole engine is ~8k lines you can read in an
+  afternoon.
+
+## Quickstart (60 seconds)
 
 ```sh
+uv sync                                     # Python 3.12+, Pillow, pytest
 uv run ae init --db data/assets.db
-uv run ae root add corpus /path/to/your/asset-dir     # any directory
-uv run ae scan --all                                   # resumable, minutes-scale
-uv run ae adopt-manifest corpus/manifest.jsonl         # optional adoption rows
-uv run ae infer-relations
-uv run ae search --query ellipse --category figures --limit 5
-uv run ae get "<primary path from the results>"        # any ref form
-uv run ae optimize report                               # → proposals
-uv run ae optimize apply <run-id> --rule render-generated --yes
-uv run ae stats
+uv run ae root add corpus /path/to/your/asset-dir    # any directory
+uv run ae scan --all                        # resumable; minutes at 60k files
+uv run ae search --media --query your-subject --limit 5
+uv run ae sheet --category photos --out sheet.jpg
+uv run ae checkout <ids…> --to assets/picked --credits CREDITS.md
 ```
 
-Agent contract (commands, ref forms, query surface, optimize workflow,
-sidecar format, pitfalls): the bundled **skill** —
-[`skill/asset-engine/`](skill/asset-engine/SKILL.md). Install it for
-cross-directory agent use:
+Classification ships a **starter rule kit** (topic regexes, directory
+conventions, a CN/EN synonym table) tuned on a large mixed corpus — a
+floor, not a ceiling: extend it via `synonyms.json`, `ae tag alias add`,
+`ae tag parent add`, and `formats.d/` drop-ins (see
+[Extending](#extending)).
+
+## Agent integration
+
+**MCP** (15 tools: scan / search / similar / get / tag / rate / relate /
+annotate / works / import / optimize_report / optimize_apply / stats /
+export_sidecars / db):
+
+```json
+{
+  "mcpServers": {
+    "asset-engine": {
+      "command": "uv",
+      "args": ["run", "--directory", "/path/to/asset-engine", "ae", "mcp"]
+    }
+  }
+}
+```
+
+**Skill** — the operator contract (command shapes, ref forms, query
+surface, optimize + deposit workflows, pitfalls) as an agent skill:
 
 ```sh
 ln -s <repo>/skill/asset-engine ~/.agents/skills/asset-engine
 ```
 
-Contributor guide (schema, scan invariants, module map):
-**[AGENTS.md](AGENTS.md)**.
-
-## Agent workflow
+Two workflows it standardizes:
 
 ```sh
-# fetch: find assets for a project
-uv run ae search --query ellipse --category figures --limit 10
-uv run ae get "<path>" --json              # rights/lifecycle/locations
-uv run ae path "<path>"                    # just the primary path
-uv run ae works add "my-project" --kind project
-uv run ae works part add <work-id> <ref> --role reference   # what it used
+# fetch — the agent needs material for a project
+ae search --media --query subject --limit 10   →  ae sheet  →  ae checkout --credits
 
-# deposit: after the user reviews the project's asset report
-uv run ae import out/fig_*.png out/render.mp4 --root corpus \
-    --work <work-id> --topic geometry --tag myproject \
-    --report deposit-report.json
-# sha256 dedupe (already-present -> reported, and deposit metadata still
-# applies), hardlink into <root>/imports/<work-slug> (or --to), scan-ingest,
-# tags/work/rights, report. Use --link copy for artifacts you will edit —
-# the default hardlink shares the inode with the source.
+# deposit — after the user reviews what the project produced
+ae import out/*.png out/*.mp4 --root corpus --work <id> \
+    --dry-run            # plan: what would land where, what dedupes
+ae import out/ ... --to <work>/<origdir> --keep-tree --report deposit.json
 ```
 
-## Tests
+## What it does
+
+| Problem | Answer |
+|---|---|
+| "Do I already have this?" | sha256 identity; hardlinked mirrors collapse to one asset with N locations; `report duplicates --near` (dHash, report-only) |
+| Search drowns in docs; CJK recall is 10–30% | Weighted bm25 + description bigram index + per-term CJK fallback + `--media`/`--hero` prior + zero-media hints |
+| "Is this usable?" | Rights (license/credit/publishable), provenance (source root, adopter, timestamps), lifecycle (active/superseded/generated/quarantined) |
+| Bulk exports pollute the library | `optimize report` proposes keep/demote per rule; apply stages them; quarantine moves, never deletes; `--curated` filters to tagged/described/rated |
+| Browsing without a UI | `facets` (vocabulary + counts), `sheet` (contact sheets with #id + license per cell), `preview` (one asset, everything) |
+| Taking material out | `checkout <refs> --to DIR --credits CREDITS.md` — copy/hardlink out with the rights trail |
+| Bringing material back | `import` — dedupe, placement, tags/work/rights, dry-run plan, `--keep-tree`, deposit report, `--dropped` list |
+| The agent needs a contract | 15 MCP tools + one CLI + a bundled skill; CLI↔MCP parity is tested |
+| Formats keep growing | One format registry drives every ext-set; `formats.d/` drop-ins add formats without touching the core |
+| Descriptions written elsewhere | `export-okf` / `adopt-okf` — a description-layer mirror (one `.md` per asset + navigation index); the DB stays truth |
+
+## Compared with
+
+| | local-first | headless / agent | CJK + full-text | contact sheets | rights & provenance | deps |
+|---|---|---|---|---|---|---|
+| **asset-engine** | ✅ | ✅ (CLI + MCP + skill) | ✅ (LIKE fallback + bigram desc index) | ✅ | ✅ (license/credit/lifecycle/credits trail) | Pillow + SQLite |
+| Hydrus | ✅ | ✅ (HTTP API) | partial | ✅ | partial (tags, not rights) | heavy client |
+| TagStudio | ✅ | partial | ✅ | partial | partial | Electron/UI |
+| TagSpaces | ✅ | partial (sidecars) | ✅ | partial | partial | Electron/UI |
+| Immich / PhotoPrism | ✅ | partial | partial | ✅ (UI) | partial (faces/EXIF) | Docker + services |
+| czkawka | ✅ | partial | — | — | — | GUI/CLI tool |
+| DVC | ✅ | ✅ | — | — | ✅ (git-tracked) | git + remote |
+
+Honest gaps: **no semantic/vector search** (no embeddings, no ANN index),
+**no thumbnail server or browser UI**, single-user, and the LIKE fallback
+grows linearly with corpus size. For a human-facing photo browser,
+Immich/PhotoPrism win; for an agent's working memory with a credits
+trail, this is the shape.
+
+## Boundaries — what it doesn't do
+
+- **No semantic search.** The backfill recipe is in the skill: an agent
+  writes descriptions (`ae annotate <ref> --text-file desc.md` or a
+  manifest/OKF adoption), they land in the description index, and CJK +
+  cross-language queries reach them.
+- **No UI.** `sheet` renders contact sheets to a file; `preview` dumps
+  one asset's full bundle.
+- **No daemon.** Watcher-shaped workflows are a cron recipe in the skill
+  (`scan --all` is a 2-second no-op when nothing changed).
+- **No deletes.** Optimize quarantines (moves); `root remove` unlinks
+  locations; assets go `missing`, never vanish.
+
+## Extending
+
+- **Formats** — `asset_engine/formats.py`: one line per extension
+  (kind/category/subtype/extractor); every ext-set in the engine derives
+  from it. `formats.d/` (or `$AE_FORMATS_D`) drops in new formats without
+  touching the core; broken drop-ins are isolated at load.
+- **Vocabulary** — `~/.config/asset-engine/synonyms.json` (extends the
+  built-in CN/EN starter), `ae tag alias add`, `ae tag parent add`.
+- **Descriptions** — OKF bundles (`export-okf`/`adopt-okf`, `--overwrite`
+  for re-sync) or per-asset `annotate --text-file`.
+
+## Status
+
+v0.1.0. 159 tests (fixture-corpus golden ranking set, write→read-back
+matrix, format-registry guards, invariant sequences, CLI↔MCP parity,
+fuzz). Built and re-reviewed over fifteen adversarial rounds — the
+ledger is [`REVIEW.md`](REVIEW.md). Known limits: LIKE fallback is
+linear, the hero prior wants curated signals to shine, no embeddings.
+
+## Install
 
 ```sh
-uv run pytest tests/ -q        # 157 tests, seconds
+git clone https://github.com/cooper-atelier/asset-engine
+cd asset-engine && uv sync
 ```
 
-Fixture corpus: a generic book tree (source ebook, chapter md + translation,
-fig PNGs, manim render mp4, scripts, hardlink pair, version pair) —
-scan/classify/adopt/relations/search/optimize/MCP/import covered, plus
-committed real audio fixtures (vorbis-in-Ogg + FLAC + Opus) and regression
-suites keyed to ten review rounds (P0-1…P2-20, N1–N11, R3-1…R3-4,
-R4-1…R4-3, R5-1…R5-5, R6-1…R6-7, R7-1, R8-1…R8-2, D-1…D-5, R9/R10/R11/
-R12/R13), a CJK recall golden set, format-registry
-guards, a write→read-back matrix, a seeded 150-step invariant sequence
-(edit/delete/restore/rollback/import/root-relink), a mixed-ops invariant
-gauntlet, a CLI↔MCP parity test, and query/ref fuzz.
+Optional global `ae`: `uv tool install -e .`, or use `bin/ae` — the shim
+defaults `AE_DB` to the checkout's `data/assets.db` so it works from any
+directory. The DB resolves `--db` > `AE_DB` > `~/.config/asset-engine/config`
+(`db = <path>`) > the nearest parent repo root; only `ae init` creates one
+(a random directory errors instead of silently building an empty DB).
+`ae init` persists the chosen path to the config file.
 
-## MCP
+Tests: `uv run pytest tests/ -q` — seconds, no network, no real DB
+required (the golden ranking set builds its own fixture corpus).
 
-`uv run ae mcp` — newline-delimited JSON-RPC 2.0 stdio, 14 tools
-(scan/search/get/tag/rate/relate/annotate/works/import/optimize_report/
-optimize_apply/stats/export_sidecars/db). Client registration in AGENTS.md.
+Contributor guide (schema, scan invariants, module map, rejected
+designs): [AGENTS.md](AGENTS.md). Agent contract:
+[skill/asset-engine/](skill/asset-engine/SKILL.md).
 
 ## License
 
-[MITNC-1.1](LICENSE) — MIT + No Capture. Source-available (not OSI): use,
-modify, and redistribute freely, with text-and-data-mining rights reserved
-against Excluded Parties (Section 2 of the license text). SPDX:
-`LicenseRef-MITNC-1.1`.
-
-## Design provenance
-
-Contracts extracted during development from: Hydrus (sha256 identity,
-namespaced tags, headless API split), TagStudio (folder-library
-sync/reconcile), Omeka-S (EAV store), TagSpaces (`.ts/` sidecars), and the
-author's own curation pipeline (the rules kit, manifest + list-scan
-adoption).
+[MITNC-1.1](LICENSE) — MIT plus a No Capture clause. Source-available,
+**not OSI-approved**: use, modify and redistribute freely, with
+text-and-data-mining rights reserved against Excluded Parties (Section 2
+of the license text) — the clause exists so a future training-capture
+system can't swallow a corpus through this engine's own extraction API.
+SPDX: `LicenseRef-MITNC-1.1`.

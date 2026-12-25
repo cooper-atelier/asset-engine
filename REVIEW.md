@@ -5,8 +5,13 @@
 > carries the current scoring and the standing appendices:
 > A format coverage · B extensibility registry · C slimming · D deposit
 > triage · E FAISS comparison (+R10-1) · F asset-pack triage (+R11) ·
-> G search quality (+R12/OKF) · H agent-feedback directions (+R13/D1-D8).
-> New rounds append below the scoring section. **第十一～十四轮（`b777b1d` / `5188dc3` / `1707804` / 无新提交）的复审与评分见下；第十三轮含 bm25 专题实测，第十四轮核对 agent 第二轮反馈。**
+> G search quality (+R12/OKF) · H agent-feedback directions (+R13/D1-D8) ·
+> I README guidance (+R15).
+> New rounds append below the scoring section. **第十一～十五轮（`b777b1d` / `5188dc3` / `1707804` / 无新提交 / `a290afd`）见下；第十三轮含 bm25 专题，第十五轮含发布前检查、语料中立化（taxonomy profile）与 README 建议（附录 I）。**
+>
+> **发布前脱敏（R18-5）**：两份账本里的绝对路径已中性化为 `<corpus>` / `<lib>` /
+> `<project>` / `<tools>` 占位符；裸词 DLM / anime-hack / 公司概念anime / 大学起源
+> 是 QA 账本里的 root/项目标签，仅存于本文件与归档（代码、skill、测试已无引用）。
 # 评分
 
 ## 总评：**8.5 / 10**（第十轮 · 检索质量专项）
@@ -238,7 +243,7 @@ CJK 词始终 OR LIKE，所以中文描述即使没进 FTS 也搜得到（`玫�
 | R15-3 `similar` | 0.17 s（3.8 s → 0.17 s），`candidate_pairs 275`（只枚举 seed 的 8 个桶），asset 32 在 t=5 内 pairs 0（与全量模式一致） | ✅ |
 | agent ③ 同义词扩展 | `~/.config/asset-engine/synonyms.json` 生效：`liberal arts --expand` → 3 行（trivium/quadrivium 桥）；`阿贝拉尔 --expand` → 3 行；**坏文件优雅降级**（`校徽` 仍 2 行） | ✅ |
 | agent ⑥ help 示例 | `search --help` epilog 给出三条示例 + 完整 row 字段清单 | ✅ |
-| agent ① 报错 | `error: no database found — …` + `hint: uv run --directory /Users/dino/Documents/Tools/asset-engine ae <args>`（或 `uv tool install -e …`） | ✅ |
+| agent ① 报错 | `error: no database found — …` + `hint: uv run --directory asset-engine/ ae <args>`（或 `uv tool install -e …`） | ✅ |
 | R15-2 hint | 有行但全量 0 media 时按提交说明会点名两类原因；**但 0 行时（`--query oxford --tag cathedral` → rows 0）`media_hits: null`、hints 空**——恰恰是最需要指引的情况没有 hint | ⚠️ 小缺口（R16-1，P3） |
 
 ## 2. bm25 是不是架构瓶颈？（实测）
@@ -362,6 +367,140 @@ CJK 词始终 OR LIKE，所以中文描述即使没进 FTS 也搜得到（`玫�
 ## 4. 第十四轮评分：**9.0 / 10**（不变）
 
 代码未变；agent 剩下的 4 个卡点里，**2 个是外部/覆盖限制**（Commons 429、库里没有 students/lecture/Notre-Dame/Paris map），**2 个是小 UX**（`sheet --refs`、配置持久化），外加 1 个我上轮已提的**意图先验**（R17-1，原型已证明有效）。检索质量仍 8.5（hero 先验与 LIKE-only 打分未做），其余维度与第十三轮相同。
+
+
+---
+
+# 第十五轮复审（提交 `a290afd`，Round 13）+ 发布前检查 + 语料中立化
+
+## 1. Round 13 复测（rank score / bigram 描述层 / hero prior / zero-row hints / 同义词）
+
+| 项 | 实测 | 结论 |
+|---|---|---|
+| schema v3 + `assets_desc_fts` | `DB_VERSION 3`，描述层索引 **11,850 行** | ✅ |
+| LIKE-only 行合成分数（R13 §2.3） | `大学` 有分行 149 → **163**，前 5 = photo 56/57/145/63/92（不再按 asset_id）；`砌成` 首条 = photo 32 + plate 151；`玫瑰窗` = 32/33/151 | ✅ |
+| hero prior（R17-1） | `Paris` 首个 hero 名次 **1**（`hero_hits 1`）、`king` **1**（7） | ✅ |
+| zero-row hint（R16-1/R17-4） | `students` → `0 media hits … the corpus likely lacks this subject; broaden, --expand, or fetch externally (curl + ae import --license --credit)` | ✅（`hero_hits` 此时为 `null`，小瑕疵） |
+| 同义词补充（agent ③） | `SYNONYMS` 增加 七艺/universitas/lecture/课堂/map/地图/Abelard/bull 等 | ✅ |
+| **性能回归** | `大学` 0.39 s → **0.87 s**（合成分数逐行查 tag/body 证据） | ⚠️ **R18-6【P2】**：把证据查询改成按候选集批量（一次 `IN (...)` 取 tags/body），应能回到 ~0.4 s |
+| tests | 157 passed | ✅ |
+
+## 2. agent 新反馈「book 返回大量无标签 SVG」—— 复核
+
+```
+ae search --query book --media --limit 20
+→ 20/20 vector，**全部无 tag**，文件名是 hash：
+  <corpus>/3/Book_形式的宇宙/VE_Animation/media/texts/015f6582a5e98511.svg
+→ 库里 100 个 vector 的 **路径**含 "book"（body 命中 0）→ 靠路径命中，hero ×2 把它们顶到照片前面
+全库：1,116 个 SVG 里只有 **23 个有 tag**（全部有 body = SVG 源码）
+```
+
+**R18-1【P2】hero 应要求「已策展」信号**：`vector` 只有在「有 tag 或有描述（`manifest_desc`/OKF/caption）或非 hash 文件名」时才算 hero；否则退回普通 media。否则任何路径里带 "book"/"texts" 的批量产物都会压过真正的素材。
+**R18-2【P2】「未策展批量」是一类问题**：hash 名 + 无 tag + 只有 body 的资产（SVG、缓存、导出物）会污染任何命中其路径的查询。建议加 `--curated`（有 tag ∨ 有描述 ∨ 有评分）与 `ae report uncurated`（列出无 tag/描述的资产数与样例）——这也是「策展覆盖率」指标（1,116 SVG → 23 已策展）。
+
+## 3. 语料中立化：把「我们的标签」变成「用户的 taxonomy profile」
+
+**现状盘点（写死的语料知识）**
+
+| 位置 | 内容 | 对新用户 |
+|---|---|---|
+| `rules.py`（315 行） | `TOPIC_RULES` 11 个主题的正则（数学/神秘主义/物理/天文…）、`TOPIC_STYLES`、`BOOK_RE`/`PREVIEW_RE`（书图命名）、`ZH_DIRS`/翻译后缀、`MANIM_RE`、目录惯例（`fig/`、`figs/`、`media/videos/`、`partial_movie_files/`、`fonts/`、`soundfonts/`、`music/`、`anime*`、`fig-`/`anime-` 前缀）、`project_for`=顶层目录、`SYNONYMS` 30 条中英词 | 别人的素材没有这些目录/命名 → 主题=other、风格空、书图/渲染/翻译规则不触发；同义词是**我们领域**的词 |
+| `adopt.py`（542 行） | assets_lib `manifest.jsonl` + DLM `.list-scan-*.json` 两个**语料专用**导入器 | 通用 manifest 仍可用；list-scan 对别人无意义 |
+| `optimize.py` | `render-orphan` 依赖 manim 路径、`ocr-noise` 依赖 DLM 的 `ocr-candidate` 标签 | 规则不触发（安全），但也等于没有 |
+| `formats.py` / `search.py` / `near.py` / `okf.py` / `sheet` / `checkout` | 通用 | ✅ 这些是真正可移植的部分 |
+
+**结论**：引擎的**机制**是通用的（sha256 身份、扫描、提取、搜索、导入/导出、sheet、checkout、OKF、近似重复），但**分类知识**（主题/风格/目录惯例/同义词/hero 集合）是 DLM + anime-hack 语料调出来的。R18-1（hash 名 SVG 被当成 hero）就是这种错配的现成例子。README 现在写「classification ships a starter rule kit you edit」，但代码里是**写死**的，外部用户改不动（要改 Python 源码）。
+
+**建议：taxonomy profile（可编辑的分类包）**
+
+1. **默认中性**：不带 profile 时只按扩展名（`formats.py`）给 `kind/category/subtype`；不猜主题/书图/翻译/渲染；`SYNONYMS` 为空；`hero_kinds` 由 profile 定义（默认 `photo,plate`，或默认空）。
+2. **`taxonomy.json`**（stdlib `json`，或 TOML + `tomllib`）：`topics`（name → 正则列表）、`conventions`（目录/文件名模式 → category/role）、`synonyms`、`hero_kinds`、`tag_namespaces`、`aliases`。
+3. **加载顺序**：`--taxonomy` > `AE_TAXONOMY` > `<repo>/taxonomy.json` > `~/.config/asset-engine/taxonomy.json` > 内置中性默认。现有的 DLM 套件搬成 `profiles/dlm-math.json` 作为**示例**（`ae taxonomy use profiles/dlm-math.json`）。
+4. **`ae taxonomy init [--root R]`**：从本地语料**推导**起始 taxonomy（目录名 → 候选 topic/project；扩展名分布 → kind；高频路径词 → 候选同义词；已有 tag → 命名空间），写成 `taxonomy.json` 供人/agent 修改；`ae taxonomy show` 打印生效规则与来源。
+5. **agent 配方（写进 `SKILL.md`）**：`ae facets` + `ae taxonomy init` → 读样例路径 → 提出 topics/synonyms/hero_kinds → 写 `taxonomy.json` → `ae scan --reextract` → `ae sheet` 抽查。这样**标签由本地素材定义**，不是我们写死。
+6. **语料专用导入器**：`adopt-manifest` 保持通用（JSONL：sha256/path/tags/license/credit/description…）；`adopt-listscan` 移到 `profiles/dlm-math/` 或做成 `formats.d/` 风格插件，核心只留 works/parts 的通用 API。
+7. **optimize 规则**由 profile 声明（`render_globs`、`ocr_tag`），默认空 → 不产出提案（中性）。
+
+**收益**：新用户 `uv sync → ae init → ae root add → ae scan → ae taxonomy init` 就能得到贴合自己素材的分类与检索；DLM/anime-hack 套件变成可选示例；同时解决 R18-1（hero 由 profile + 已策展信号决定）。
+**成本**：`rules.py` 数据外置 + 加载器 + `taxonomy init`（~250 行）、`adopt-listscan` 搬家（~80 行）、两套测试（中性默认 / 示例 profile）。**这是发布前最值得做的一次重构**；若来不及，README 必须明确「分类规则是 DLM 示例，通用机制见 X/Y/Z」。
+
+## 4. 发布前检查（GitHub）—— 实测
+
+| 项 | 结果 |
+|---|---|
+| 工作区 / tracked | 54 个 tracked；`data/`、`dist/`、`.venv/`、`.DS_Store`、`__pycache__` **均未跟踪** ✓（只有 `REVIEW.md` 是我改的） |
+| 历史 | 273 objects，无 `assets.db`/大 blob ✓；14 commits；无 tag |
+| 密钥扫描 | 无（命中的都是 `tokenizer`/`token` 词）✓ |
+| **干净克隆** | `git clone` → `uv sync` → **153 passed, 4 skipped**；4 个 skip 全是 `tests/test_ranking.py`（"real DB (data/assets.db) absent"）→ **排序黄金集在别人的机器上不会跑**。**R18-3【P2】**：改成自建 fixture 语料 + 期望 id，让它在任何环境都跑 |
+| **打包** | `uv build` 成功；wheel 只含 `asset_engine`（28 项，无 tests/skill/data ✓）；**sdist 与 wheel 都没有 LICENSE 文件**（wheel dist-info 只有 WHEEL/entry_points/METADATA/RECORD）→ 违反 MITNC §1「license must travel with copies」。**R18-4【P2】**：让 uv_build 打包 `LICENSE`（sdist 也应带 `tests/`、`skill/`） |
+| pyproject | 缺 `urls`（repository/docs/issues）、`classifiers`、`keywords`、`authors`；`license = "LicenseRef-MITNC-1.1"`（PEP 639 允许，**PyPI 会拒绝自定义 LicenseRef**；GitHub-only 无妨） |
+| **许可证** | MITNC-1.1 = source-available、**非 OSI**、含 No-Capture / Excluded Parties → 对开源社区是**最大的采用障碍**。发布前请决定：换 MIT / Apache-2.0，或在 README 顶部一句话解释「为什么不是 OSI」 |
+| 社区物料 | 缺 `CONTRIBUTING.md`、`CODE_OF_CONDUCT.md`、`SECURITY.md`、`CHANGELOG.md`、issue/PR 模板、git tag（`v0.1.0`） |
+| CI | `uv sync` + `pytest` + `uv build` ✓（建议加 3.12/3.13 matrix） |
+| **文档里的本地信息** | `REVIEW.md`（106 KB）与 `docs/reviews/rounds-1-9.md`（83 KB）含 `<root>/…`、`公司概念anime`、`anime-hack`、`DLM` → 公开发布前**脱敏或移出**（**R18-5【P2】**） |
+| 冒烟 | 全新目录 `ae init --db ./x.db` OK（`init` 不支持 `--json`，README quickstart 未用到）；`bin/ae --version` OK |
+| skill | 只在仓库里（wheel 不含）→ README 要写清「skill 需 clone 后 symlink」 |
+
+## 5. 第十五轮评分：**9.0 / 10**（不变）+ 发布前必须处理 5 项
+
+1. **R18-4** LICENSE 进 wheel/sdist（合规）
+2. **R18-3** 排序黄金集自包含（否则别人跑不到）
+3. **R18-5** `REVIEW.md` / `docs/reviews` 脱敏或移出
+4. **许可证决策**（MITNC vs MIT/Apache-2.0）
+5. **语料中立化**（taxonomy profile）——可排在首次发布之后，但 README 必须诚实说明「分类规则是 DLM 示例套件」
+
+其余新增：R18-1（hero 需已策展信号）、R18-2（`--curated` / `report uncurated`）、R18-6（合成分数批量查询，把 `大学` 0.87 s 拉回 ~0.4 s）。
+
+---
+
+# 附录 I：README 怎么写更吸引人（含草稿）
+
+**现状问题**：现在的 README 是**功能清单**（20 个 bullet，夹着 `R12-1`、`hero ×2`、`bigram` 等内部代号），没有「为什么用它」「给谁用」「60 秒看到结果」「和同类比」「不做什么」；许可证段落放在最后但 MITNC 非 OSI 这一点只在末尾出现。
+
+**建议结构**（英文为主，可配 `README.zh.md`）
+
+1. **一句话 + 真实会话片段**（第一屏就要让人知道它是什么、给谁）
+2. **Why（3 条）**：agent 找得到（描述层 + CJK 召回 + hero 先验 + hints）；agent 用得放心（rights/provenance/lifecycle、提案式 optimize、只移不删）；零基础设施（Python + SQLite + Pillow，无 Docker/服务/模型权重）
+3. **Quickstart（60 秒）**：`uv sync` → `ae init` → `ae root add` → `ae scan` → `ae search --media` → `ae sheet` → `ae checkout --credits`，每步一行 + 期望输出
+4. **Agent 集成**：MCP 配置片段（Claude Code / Desktop）+ skill 安装（symlink）+ fetch/deposit 两条工作流
+5. **能力矩阵**（表，每行「解决什么问题」，不写内部代号）
+6. **和同类比**（客观表）：Hydrus / TagStudio / TagSpaces / Immich / PhotoPrism / Karakeep / czkawka / DVC / papis × 维度（本地优先、agent/MCP、语义检索、缩略图/UI、规模、依赖），并**诚实标注我们没有语义检索/缩略图/UI**
+7. **边界（不做什么）** + L0 回填配方（`annotate --text-file`、`import`、`relate`）
+8. **可扩展**：格式注册表 + `formats.d/`、taxonomy profile、OKF 描述层
+9. **状态与已知限制**：v0.1、157 tests、LIKE 兜底随语料线性增长、排序黄金集、hero 需要已策展信号
+10. **License**（说清 MITNC 不是 OSI）
+11. 顶部 badges：CI、Python、license、tests
+
+**草稿（第一屏，可直接改用）**
+
+```markdown
+# asset-engine
+
+**A local, headless asset library that AI agents can actually search — and use safely.**
+
+Point it at any folders. Every file gets a sha256 identity (hardlinked mirrors collapse into
+one asset), the engine extracts what it can (dimensions, durations, text), keeps
+rights/provenance next to the asset, and exposes one CLI + an MCP server so an agent can
+find, preview and check out material with a credits trail. No Docker, no database server,
+no model weights — Python 3.12 + SQLite + Pillow.
+
+$ ae search --media --query "rose window" --limit 3
+  #32   photo  03_rose-window-of-saint-roch…jpg   CC0   score -17.0
+  #151  plate  nave_preview.png                  CC0
+  #33   photo  04_an-introduction…1861.jpg       PD
+  hint: 20 media hits in the full result set — try --media or --category photos|plates|svg
+
+$ ae sheet --category photos --out sheet.jpg      # contact sheet, #id + license per cell
+$ ae checkout 32 151 --to assets/historical --credits CREDITS.md   # copy out + rights table
+```
+
+**写作要点**
+
+- 用**结果**而不是特性说话：每条能力配一句「agent 因此能做什么」。
+- 内部代号（R12-1、hero ×2、bigram）不进 README，放 `AGENTS.md`/`contract.md`。
+- 把「分类规则是示例套件（DLM）」写在 Why 之后、Quickstart 之前，避免用户误以为开箱即智能。
+- 放一张 `ae sheet` 生成的联系表截图（比任何 bullet 都有说服力）。
+- 明确「谁不适合」：要语义检索/缩略图/多用户/UI 的人 → 指向 Immich/PhotoPrism/Hydrus。
 
 ---
 
@@ -612,7 +751,7 @@ def midi_frames(path):            # 纯函数：只读文件，返回 dict
 
 > 问题：让 agent 把 repo 里的「数据资产」放进 asset-engine，agent 怎么识别哪些可复用？需不需要 prompt？
 > 答案：**需要 prompt**。引擎不提供「挑」的能力 —— `ae import` 只收显式路径，`--recursive` 是整目录全收（还会拍平）；`SKILL.md` 的 Deposit recipe 只有操作步骤（`works add` → `import` → `--report`），判据靠一句含糊的 "the project's own report lists used + new assets"。
-> 实测对象：`/Users/dino/Downloads/公司概念anime`（701 个文件 / 1.4 GiB），两个独立库 `/tmp/aetest/depo2a.db`（A 无 prompt）、`depo2b2.db`（B 有 prompt）。
+> 实测对象：`~/Downloads/公司概念anime`（701 个文件 / 1.4 GiB），两个独立库 `/tmp/aetest/depo2a.db`（A 无 prompt）、`depo2b2.db`（B 有 prompt）。
 
 ## D.1 被测目录画像
 
@@ -724,7 +863,7 @@ Q3 它是中间/缓存/锁/重复吗？
 
 # 附录 E：FAISS 架构对照 —— 能借什么，不能借什么（+ R10-1）
 
-> 对象：`/Users/dino/Downloads/faiss-main`（Faiss：C++ 稠密向量相似检索/聚类库，742 个源文件）。
+> 对象：`~/Downloads/faiss-main`（Faiss：C++ 稠密向量相似检索/聚类库，742 个源文件）。
 > 问题：这套（推荐系统召回层常用的）向量检索架构对 asset-engine 有没有帮助、为什么？
 > 结论：**库本身不引**（C++/BLAS/numpy，与「小体积 / 只 Pillow / 语义检索 L0 外置」冲突）；**架构范式有三层 asset-engine 已经同构、四层值得借**；顺着 FAISS 的 `nflip` 参数检查 `near.py` 时发现一个真 bug（**R10-1**）。
 
@@ -801,7 +940,7 @@ h4 = 另一个
 
 # 附录 F：资产包 triage 实测（`anime-hack/临时的测试`）+ R11-1 / R11-2 + 存储语义
 
-> 目录：`/Users/dino/Documents/Tools/anime-hack/临时的测试`（553 个文件 / 217 MB，自带 `README.md` + `assets_manifest.json` 55 条 + `SOURCES.md` + `manifest.jsonl` + 3 个 `metadata.json` —— 本身就是一份「资产报告」）。
+> 目录：`<lib>/临时的测试`（553 个文件 / 217 MB，自带 `README.md` + `assets_manifest.json` 55 条 + `SOURCES.md` + `manifest.jsonl` + 3 个 `metadata.json` —— 本身就是一份「资产报告」）。
 > 方法：对真实库副本 `ae import … --recursive --dry-run`；按《附录 D》三问挑出一份清单实际 `ae import` 到独立库 `/tmp/aetest/r15b.db`（未动真实库）。
 
 ## F.1 dry-run 对真实库（roots = `assets_lib` + `dlm`）
@@ -1033,7 +1172,7 @@ uv run ae tags --query company --json       # company-concept-asset (96)  ← �
 
 # 附录 H：结合一线 agent 实操反馈的改进方向
 
-> 反馈来源：`/Users/dino/Documents/Animation视频/大学起源/asset-engine使用反馈.md`（2026-12-25，做完第 01 集后写的，7 条摩擦 + 1 张优先级清单 + 自我批评）。
+> 反馈来源：`<project>/asset-engine使用反馈.md`（2026-12-25，做完第 01 集后写的，7 条摩擦 + 1 张优先级清单 + 自我批评）。
 > 我把每条都在真实库副本上核对了一遍，结论：**方向基本正确，但有两条诊断被「表格输出截断」误导了**；再与附录 G 的实测合并成 8 个改进方向。
 
 ## H.1 反馈逐条核对

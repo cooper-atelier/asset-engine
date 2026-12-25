@@ -444,7 +444,7 @@ def check_fts(conn: sqlite3.Connection) -> dict:
 def add_tag_alias(conn: sqlite3.Connection, alias: str, target: str) -> int:
     """Intern an alias resolving to an existing tag (target: display name or
     another alias). The read paths (resolve_tag_ids/remove_tag/search) already
-    honour aliases — this is the missing management entry (COMPARISON 3.2)."""
+    honour aliases — this is the missing management entry."""
     ids = resolve_tag_ids(conn, target)
     if not ids:
         raise ValueError(

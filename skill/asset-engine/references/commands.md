@@ -19,11 +19,12 @@ ae infer-relations [--rule NAME] [--dry-run] [--json]
 ae search [--query T] [--tag T]… [--tag-ns NS] [--tag-not T]… [--category C] [--kind K]
           [--subtype S] [--topic T] [--project P] [--root R] [--license L] [--status S]
           [--lifecycle L] [--rating-min R] [--min-bytes N] [--max-bytes N] [--has-dims]
-          [--publishable] [--exclude-kind K] [--media] [--hero] [--substring] [--expand]
-          [--limit N] [--offset N] [--json]
+          [--publishable] [--curated] [--exclude-kind K] [--media] [--hero]
+          [--substring] [--expand] [--limit N] [--offset N] [--json]
           # --media: photo/plate/image/vector/animation/video/font/music with the
-          # hero x2 prior (R17-1); --hero: photo/plate/vector only; --json ->
-          # {rows, hints, media_hits, hero_hits}
+          # x2 prior on CURATED hero rows (R17-1/R18-1); --hero: photo/plate/
+          # vector only; --curated: tag ∨ description ∨ rating (R18-2);
+          # --json -> {rows, hints, media_hits, hero_hits}
 ae get <ref> [--json]
 ae path <ref> [--json]
 ae tags [--namespace NS] [--query T] [--asset <ref>] [--json]
@@ -39,7 +40,8 @@ ae works merge <keep-id> <into-id> [--json]
 ae collections list|add|remove | collections asset add|rm <coll-id-or-name> <ref> [--json]
 ae optimize report [--rule NAME]… [--json]
 ae optimize apply <run-id> [--rule NAME]… [--action A]… [--quarantine-dir D] [--yes] [--json]
-ae report duplicates [--limit N|--count-only|--near [--threshold N ≤7] [--all]] | orphans | missing [--json]
+ae report duplicates [--limit N|--count-only|--near [--threshold N ≤7] [--all]]
+          | orphans | missing | uncurated [--limit N] [--json]
 ae stats [--json]
 ae export [--format csv|jsonl|bibtex] [--root R] [--limit N] [--out FILE] [--json]
 ae facets [--field category|kind|subtype|topic|project|tag] [--limit N] [--json]
@@ -91,3 +93,10 @@ Notes:
   `{collected, dry_run, days, rows (per-table pre-check counts), asset_ids}`
   (asset_ids dry-run only).
 - `report missing` splits `superseded` vs `truly_missing`.
+- `report uncurated` is the curation coverage metric: total/curated/
+  uncurated + coverage % + the uncurated mass by kind + samples. Curated =
+  tag ∨ description (manifest/OKF/caption) ∨ rating (R18-2); hash-named
+  bulk exports dominate the uncurated set.
+- `bin/ae` (repo shim): defaults `AE_DB` to the checkout's
+  `data/assets.db` when nothing else is configured — `ae` works from any
+  directory without `cd` or `ae init` having run here.

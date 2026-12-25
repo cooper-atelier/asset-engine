@@ -46,7 +46,7 @@ _TOOLS = [
     },
     {
         "name": "search",
-        "description": "Facet + FTS5 + tag search. tags = AND; tag_not = exclusion; tag_ns constrains bare-tag namespaces. Free text: CJK terms (or --substring) match FTS-prefix OR description-bigram OR path/body LIKE (R12-1/R13); --expand ORs synonym/alias targets; --media presets visual/audio kinds with the hero x2 prior (R17-1), --hero narrows to photo/plate/vector; kind accepts a list or comma string and category aliases (R13-3). Response: {rows, hints, media_hits, hero_hits}.",
+        "description": "Facet + FTS5 + tag search. tags = AND; tag_not = exclusion; tag_ns constrains bare-tag namespaces. Free text: CJK terms (or --substring) match FTS-prefix OR description-bigram OR path/body LIKE (R12-1/R13); --expand ORs synonym/alias targets; --media presets visual/audio kinds with the hero x2 prior on CURATED hero rows (R17-1/R18-1), --hero narrows to photo/plate/vector; curated filters to tagged/described/rated assets (R18-2); kind accepts a list or comma string and category aliases (R13-3). Response: {rows, hints, media_hits, hero_hits}.",
         "inputSchema": _schema({
             "query": {"type": "string"},
             "tags": {"type": "array", "items": {"type": "string"}},
@@ -56,6 +56,7 @@ _TOOLS = [
             "kind": {"type": ["string", "array"], "items": {"type": "string"}},
             "exclude_kind": {"type": ["string", "array"], "items": {"type": "string"}},
             "media": {"type": "boolean"}, "hero": {"type": "boolean"},
+            "curated": {"type": "boolean"},
             "substring": {"type": "boolean"}, "expand": {"type": "boolean"},
             "subtype": {"type": "string"}, "topic": {"type": "string"},
             "project": {"type": "string"}, "root": {"type": "string"},
@@ -211,7 +212,7 @@ def _tool_scan(conn, args):
 
 def _tool_search(conn, args):
     keys = ("query", "tags", "tag_ns", "tag_not", "category", "kind", "exclude_kind",
-            "media", "hero", "substring", "expand", "subtype", "topic",
+            "media", "hero", "curated", "substring", "expand", "subtype", "topic",
             "project", "root", "license", "status", "lifecycle", "rating_min", "min_bytes",
             "max_bytes", "has_dims", "publishable", "limit", "offset")
     # R14-5: one shape for CLI --json and MCP — {rows, hints, media_hits,

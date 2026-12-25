@@ -43,16 +43,20 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
 - Ranking: score = `bm25(assets_fts, 5, 8, 2, 1)` + `bm25(assets_desc_fts,
   8)`, NULL only when neither index matched (R12-3: long doc bodies no
   longer drown tag-only media). The LIKE-only tier ranks by a synthetic
-  score — per-term idf × binary field evidence (tag name 8 > path 5 >
-  body 1) — instead of `asset_id` (R13 §2.3: 86–91% of CJK hits carry no
-  bm25 score). `--media`/`--hero` multiply hero kinds (photo/plate/
-  vector) by 2 (R17-1: Paris photo #33 → #1). Rows carry `name`
-  (basename) alongside `path`. Snippets from `texts.body`, final page
-  only.
+  score — per-term idf × field evidence (tag name 8 > path 5 > body 1),
+  the evidence batched into a temp table once per term instead of three
+  per-row EXISTS scans (R18-6) — instead of `asset_id` (R13 §2.3:
+  86–91% of CJK hits carry no bm25 score). `--media`/`--hero` multiply
+  **curated** hero rows by 2 (R17-1/R18-1: photo/plate/vector AND a
+  curation signal — a tag, a description, or a non-hash file name;
+  hash-named bulk exports stop outranking real material. Paris photo
+  #33 → #1). Rows carry `name` (basename) alongside `path`. Snippets
+  from `texts.body`, final page only.
 - `--media`: preset `kind IN (photo, plate, image, vector, animation,
   video, font, music)`; `--hero`: the same narrowed to photo/plate/
-  vector. `--kind` accepts repeated/comma values, and a value naming a
-  **category** acts as `--category` (R13-3);
+  vector. `--curated` (R18-2): tag ∨ description ∨ rating — the
+  "someone looked at this" set. `--kind` accepts repeated/comma values,
+  and a value naming a **category** acts as `--category` (R13-3);
   `--exclude-kind` subtracts; commas split inside list elements too
   (`--kind photo,plate`, R14-6). When a free-text query with no media
   filter returns rows whose PAGE shows no media kind, the hint counts the
@@ -67,8 +71,8 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
 - Response shape (CLI `--json` **and** MCP `search` — R14-5):
   `{"rows": [...], "hints": [...], "media_hits": N|null,
   "hero_hits": N|null}` — both counts are full-set (a media/hero preset
-  computes them even at zero rows; `hero_hits` needs the preset), else
-  `null`. Hints cover every zero-media shape (R16-1/R17-4): zero rows
+  computes them even at zero rows; `hero_hits` needs the preset and
+  counts only CURATED hero rows, R18-1), else `null`. Hints cover every zero-media shape (R16-1/R17-4): zero rows
   (--tag guidance / coverage / external fetch), `media_hits == 0`
   (corpus lacks the subject → fetch externally), `hero_hits == 0`
   (book figures dominate → `--hero`), hero buried (→ `--hero`),

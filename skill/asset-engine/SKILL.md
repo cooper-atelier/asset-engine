@@ -58,10 +58,13 @@ checkout, and `uv tool install -e <engine-path>` gives a global `ae`.
 1. `ae facets --json` — what category/kind/topic/project/tag values exist
    (don't guess filter strings).
 2. Look for material: `ae search --media --query <terms> --limit 20 --json`
-   (`--media` = visual/audio kinds; hero kinds photo/plate/vector get the
-   ×2 prior so book figures stop burying real material — R17-1; `--hero`
-   narrows to hero kinds; `media_hits`/`hero_hits` in the JSON count the
-   FULL hit set, and the hint says which way to go: buried media →
+   (`--media` = visual/audio kinds; photo/plate/vector rows with a
+   curation signal — tag, description, or non-hash name — get the ×2
+   prior so book figures and hash-named export caches stop burying real
+   material, R17-1/R18-1; `--hero` narrows to hero kinds; `--curated`
+   filters to tag ∨ description ∨ rating — the "someone looked at this"
+   set, R18-2; `media_hits`/`hero_hits` in the JSON count the FULL hit
+   set, and the hint says which way to go: buried media →
    `--media`/`--hero`, zero media → the corpus lacks the subject, fetch
    externally). Chinese queries work (R12-1 recall fix); cross-language
    gaps: `--expand` ORs `rules.SYNONYMS` + tag aliases — extend via

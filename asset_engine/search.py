@@ -24,15 +24,19 @@ Free text — per whitespace term, each its own AND-combined group:
   ``bm25(assets_desc_fts, 8)``, NULL only when neither index matched
   (R12-3: long doc bodies no longer drown tag-only media); the LIKE-only
   tier ranks by ``_rank_score`` (per-term idf × field evidence: tag >
-  path > body) instead of ``asset_id``. CJK terms also probe the
-  description-layer bigram index (``bigram_tokens``/``bigram_phrase``,
-  schema v3) so mid-run CJK matches score via bm25. Snippets are built
-  in Python from ``texts.body`` for the final page only (P2-15).
-- ``--media``/``--hero``: kind presets; hero kinds (photo/plate/vector)
-  get the ×2 prior under either (R17-1). ``media_hint()`` covers every
-  zero-media shape — buried media, zero media (fetch externally), stale
-  index, missing coverage, zero rows (D1/R14-1/R16-1/R17-4; the CLI
-  prints the hint, JSON carries ``hints``/``media_hits``/``hero_hits``).
+  path > body, batched into a temp table — R18-6) instead of
+  ``asset_id``. CJK terms also probe the description-layer bigram index
+  (``bigram_tokens``/``bigram_phrase``, schema v3) so mid-run CJK
+  matches score via bm25. Snippets are built in Python from
+  ``texts.body`` for the final page only (P2-15).
+- ``--media``/``--hero``: kind presets; CURATED hero rows (photo/plate/
+  vector with a tag, description, or non-hash name — R18-1) get the ×2
+  prior under either. ``media_hint()`` covers every zero-media shape —
+  buried media, zero media (fetch externally), stale index, missing
+  coverage, zero rows (D1/R14-1/R16-1/R17-4; the CLI prints the hint,
+  JSON carries ``hints``/``media_hits``/``hero_hits``).
+- ``--curated`` (R18-2): tag ∨ description ∨ rating — the "someone
+  looked at this" set; bulk exports and unexamined caches fall out.
 """
 
 from __future__ import annotations
@@ -59,6 +63,32 @@ MEDIA_KINDS = ("photo", "plate", "image", "vector", "animation", "video",
 # 33rd of 340 media hits). The media/hero preset multiplies hero rows'
 # scores by 2 (negative bm25 -> more negative -> ranked higher).
 HERO_KINDS = ("photo", "plate", "vector")
+
+# R18-1: a hero row must also carry a curation signal — a tag, a
+# description (manifest/OKF/caption), or a non-hash file name. Hash-named
+# bulk exports (manim SVG caches, preview dumps) match any query whose
+# term appears in their PATH and would otherwise out-rank real material.
+_HASH_RUN = "".join("[0-9a-fA-F]" for _ in range(10))
+
+
+def _hero_curated_sql() -> str:
+    return (
+        "(a.kind IN ('photo','plate','vector') AND ("
+        "EXISTS (SELECT 1 FROM asset_tags hc WHERE hc.asset_id=a.asset_id)"
+        " OR a.meta LIKE '%\"manifest_desc\"%'"
+        " OR a.meta LIKE '%\"okf\"%'"
+        " OR a.meta LIKE '%\"caption\"%'"
+        f" OR NOT EXISTS (SELECT 1 FROM locations hl WHERE hl.asset_id=a.asset_id"
+        f" AND hl.path GLOB '*{_HASH_RUN}*')))")
+
+
+# R18-2: the curation filter — tag, description, or rating.
+_CURATED_COND = ("(EXISTS (SELECT 1 FROM asset_tags cc WHERE cc.asset_id=a.asset_id)"
+                 " OR a.meta LIKE '%\"manifest_desc\"%'"
+                 " OR a.meta LIKE '%\"okf\"%'"
+                 " OR a.meta LIKE '%\"caption\"%'"
+                 " OR a.rating IS NOT NULL)")
+
 BM25 = "bm25(assets_fts, 5.0, 8.0, 2.0, 1.0)"
 BM25_DESC = "bm25(assets_desc_fts, 8.0)"
 # Evidence weights for the LIKE-only rank score (R13 §2.3): mirror the
@@ -213,13 +243,18 @@ _HIT_FILTER_KEYS = ("category", "kind", "exclude_kind", "media", "hero",
                     "subtype", "topic", "project", "status", "lifecycle",
                     "rating_min", "min_bytes", "max_bytes", "has_dims",
                     "root", "license", "publishable", "tags", "tag_not",
-                    "tag_ns")
+                    "tag_ns", "curated")
 
 
 def _hit_count(conn: sqlite3.Connection, kinds, *, query=None,
-               substring=False, expand=False, **filters) -> int:
+               substring=False, expand=False, curated=False,
+               hero_curated=False, **filters) -> int:
     """Count of `kinds` over the FULL hit set (same filters + query terms,
-    no pagination) — media_hits (R14-1) and hero_hits (R17-1) share this."""
+    no pagination) — media_hits (R14-1) and hero_hits (R17-1) share this.
+    ``curated`` adds the R18-2 filter (tag/description/rating);
+    ``hero_curated`` swaps the kind test for the R18-1 hero signal
+    (kind + curation signal incl. the non-hash name) — hero_hits counts
+    the rows the x2 prior would actually lift."""
     conds, params = _filter_where(conn, **{
         k: v for k, v in filters.items() if k in _HIT_FILTER_KEYS})
     fts_conds, group_parts, like_parts, _, _ = _query_groups(
@@ -240,8 +275,13 @@ def _hit_count(conn: sqlite3.Connection, kinds, *, query=None,
         ps += [p for _, fp in like_parts for p in fp]
         cond_sql += conds
         ps += params
-    cond_sql.append(f"a.kind IN ({','.join('?' * len(kinds))})")
-    ps += list(kinds)
+    if hero_curated:
+        cond_sql.append(_hero_curated_sql())
+    else:
+        cond_sql.append(f"a.kind IN ({','.join('?' * len(kinds))})")
+        ps += list(kinds)
+        if curated:
+            cond_sql.append(_CURATED_COND)
     join = (" JOIN assets_fts ON assets_fts.rowid=a.asset_id"
             if fts_conds and not group_parts else "")
     return conn.execute(
@@ -260,10 +300,13 @@ def media_hits(conn: sqlite3.Connection, *, query=None, substring=False,
 
 def hero_hits(conn: sqlite3.Connection, *, query=None, substring=False,
               expand=False, **filters) -> int:
-    """R17-1/R17-4: count of HERO_KINDS over the full set — 'of 340 media
-    hits only 1 is real material'."""
+    """R17-1/R17-4: count of CURATED hero rows over the full set — 'of 340
+    media hits only 1 is real material'. R18-1: the count carries the
+    curation signal, so hash-named SVG caches stop inflating it (a query
+    whose terms only match bulk-export paths reports 0 heroes, which is
+    exactly the hint that tells the agent to fetch externally)."""
     return _hit_count(conn, HERO_KINDS, query=query, substring=substring,
-                      expand=expand, **filters)
+                      expand=expand, hero_curated=True, **filters)
 
 
 def search_response(conn: sqlite3.Connection, **filters) -> dict:
@@ -600,7 +643,7 @@ def _filter_where(conn: sqlite3.Connection, *, category=None, kind=None,
                   project=None, status=None, lifecycle=None, rating_min=None,
                   min_bytes=None, max_bytes=None, has_dims=False, root=None,
                   license=None, publishable=False, tags=None, tag_not=None,
-                  tag_ns=None) -> tuple[list[str], list]:
+                  tag_ns=None, curated=False) -> tuple[list[str], list]:
     """The static filter + tag conditions (R10 refactor: shared by search(),
     media_hits(), and search_response() so the hint counts the FULL hit set,
     not the page — R14-1)."""
@@ -676,6 +719,10 @@ def _filter_where(conn: sqlite3.Connection, *, category=None, kind=None,
         where.append(
             "EXISTS (SELECT 1 FROM rights rt2 WHERE rt2.asset_id=a.asset_id AND rt2.publishable=1)"
         )
+    if curated:
+        # R18-2: tag, description, or rating — the "someone looked at this"
+        # set; bulk exports and unexamined caches fall out.
+        where.append(_CURATED_COND)
 
     def tag_frag(name: str):
         ns, local = split_tag(name)
@@ -777,14 +824,23 @@ def _query_groups(conn: sqlite3.Connection, query, substring: bool,
 
 def _rank_score(conn: sqlite3.Connection, terms: list[str],
                 hero_preset: bool) -> tuple[str, list]:
-    """R13 §2.3: synthetic score for the LIKE-only tier — idf x binary
-    field evidence (tag name > path > body, weights mirroring the bm25
-    columns), so the 86-91% of CJK hits that carry no bm25 score rank by
-    evidence instead of asset_id. idf via a per-term MATCH COUNT
-    (fts5vocab is not compiled into the bundled sqlite)."""
+    """R13 §2.3: synthetic score for the LIKE-only tier — idf x field
+    evidence (tag name > path > body, weights mirroring the bm25 columns),
+    so the 86-91% of CJK hits that carry no bm25 score rank by evidence
+    instead of asset_id. idf via a per-term MATCH COUNT (fts5vocab is not
+    compiled into the bundled sqlite).
+
+    R18-6: the evidence is fetched ONCE per term into a temp table
+    (INSERT..SELECT with the idf x weight baked in) instead of three
+    per-row EXISTS LIKE scans — the per-row version cost 0.4 s on top of
+    a 1,100-row CJK query; this version turns those scans into one
+    indexed SUM lookup per row. The caller drops the table after the
+    page query; a leaked table self-heals on the next call."""
     n_all = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
-    parts: list[str] = []
-    params: list = []
+    conn.execute("DROP TABLE IF EXISTS _rank_ev")
+    conn.execute("CREATE TEMP TABLE _rank_ev "
+                 "(asset_id INTEGER NOT NULL, ev REAL NOT NULL)")
+    conn.execute("CREATE INDEX _rank_ev_ix ON _rank_ev(asset_id)")
     for tt in terms:
         expr = ('"' + tt.replace('"', '""') + '"*') if len(tt) >= 2 else None
         n = 0
@@ -797,24 +853,25 @@ def _rank_score(conn: sqlite3.Connection, terms: list[str],
                 n = 0
         idf = math.log(1.0 + (n_all - n + 0.5) / (n + 0.5))
         pat = "%" + like_escape(tt) + "%"
-        ev = (
-            f"(CASE WHEN EXISTS (SELECT 1 FROM asset_tags at4 JOIN tags t4 "
-            f"ON t4.tag_id=at4.tag_id WHERE at4.asset_id=a.asset_id "
-            f"AND (t4.name LIKE ? ESCAPE '\\' OR t4.norm LIKE ? ESCAPE '\\')) "
-            f"THEN {EV_TAG} ELSE 0 END)"
-            f" + (CASE WHEN EXISTS (SELECT 1 FROM locations l4 "
-            f"WHERE l4.asset_id=a.asset_id AND l4.path LIKE ? ESCAPE '\\') "
-            f"THEN {EV_PATH} ELSE 0 END)"
-            f" + (CASE WHEN EXISTS (SELECT 1 FROM texts t4 "
-            f"WHERE t4.asset_id=a.asset_id AND t4.body LIKE ? ESCAPE '\\') "
-            f"THEN {EV_BODY} ELSE 0 END)")
-        parts.append(f"({idf!r}) * {ev}")
-        params += [pat, pat, pat, pat]
-    sql = " + ".join(parts)
+        conn.execute(
+            "INSERT INTO _rank_ev SELECT at4.asset_id, ? "
+            "FROM asset_tags at4 JOIN tags t4 ON t4.tag_id=at4.tag_id "
+            "WHERE t4.name LIKE ? ESCAPE '\\' OR t4.norm LIKE ? ESCAPE '\\' "
+            "GROUP BY at4.asset_id", (idf * EV_TAG, pat, pat))
+        conn.execute(
+            "INSERT INTO _rank_ev SELECT l4.asset_id, ? FROM locations l4 "
+            "WHERE l4.path LIKE ? ESCAPE '\\' GROUP BY l4.asset_id",
+            (idf * EV_PATH, pat))
+        conn.execute(
+            "INSERT INTO _rank_ev SELECT t4.asset_id, ? FROM texts t4 "
+            "WHERE t4.body LIKE ? ESCAPE '\\' GROUP BY t4.asset_id",
+            (idf * EV_BODY, pat))
+    sql = ("(SELECT COALESCE(SUM(ev), 0) FROM _rank_ev "
+           "WHERE _rank_ev.asset_id = a.asset_id)")
     if hero_preset:
-        sql = ("(CASE WHEN a.kind IN ('photo','plate','vector') "
-               "THEN 2.0 ELSE 1.0 END) * (" + sql + ")")
-    return sql, params
+        # R18-1: the prior applies to curated hero rows only
+        sql = f"(CASE WHEN {_hero_curated_sql()} THEN 2.0 ELSE 1.0 END) * ({sql})"
+    return sql, []
 
 
 def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] | None = None,
@@ -827,6 +884,7 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
            min_bytes: int | None = None, max_bytes: int | None = None,
            has_dims: bool = False, publishable: bool = False,
            exclude_kind=None, media: bool = False, hero: bool = False,
+           curated: bool = False,
            substring: bool = False, expand: bool = False,
            limit: int = 20, offset: int = 0) -> list[dict]:
     _validate_filters(conn, root=root, category=category, kind=kind, subtype=subtype,
@@ -834,7 +892,7 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
                       license=license, exclude_kind=exclude_kind)
     conds, params = _filter_where(
         conn, category=category, kind=kind, exclude_kind=exclude_kind, media=media,
-        hero=hero,
+        hero=hero, curated=curated,
         subtype=subtype, topic=topic, project=project, status=status,
         lifecycle=lifecycle, rating_min=rating_min, min_bytes=min_bytes,
         max_bytes=max_bytes, has_dims=has_dims, root=root, license=license,
@@ -847,7 +905,9 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
     # negative bm25 -> more negative -> ranked higher (Paris: photo 54
     # 33rd -> 1st among 340 media hits, no regression elsewhere).
     hero_preset = bool(media or hero)
-    hero_mult = ("(CASE WHEN a.kind IN ('photo','plate','vector') "
+    # R18-1: the x2 prior applies to CURATED hero rows only — a tag, a
+    # description, or a non-hash name.
+    hero_mult = (f"(CASE WHEN {_hero_curated_sql()} "
                  "THEN 2.0 ELSE 1.0 END) * " if hero_preset else "")
 
     page: list[dict] = []
@@ -902,6 +962,9 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
             for r in conn.execute(sql, score_params + q_params + params
                                   + rank_params + [limit, offset]):
                 page.append({"asset_id": r["asset_id"], "score": r["score"], "snippet": ""})
+            if rank_sql:
+                # R18-6: the evidence table served its ORDER BY — drop it
+                conn.execute("DROP TABLE IF EXISTS _rank_ev")
         else:
             q_conds, q_params = [], []
             if fts_conds:

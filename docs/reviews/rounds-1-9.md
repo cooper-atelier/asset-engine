@@ -4,7 +4,7 @@
 - 被测版本：`asset-engine 0.1.0`；tests 34 → … → 111 → **117**；`asset_engine/` **6,260 行**；schema v2；新增 `ae import --dry-run / --keep-tree / --dropped`、`SKILL.md` Deposit triage、真 opus fixture；许可证 MIT → **MITNC-1.1**
 - 结果：R5-1…R5-5 → 附录 C → R6/R7 + `--reextract` → R8-1/R8-2 + 附录 D（D-1…D-6）→ **第十轮（检索专项）：新发现 R12-1【P1】CJK 召回只到 10–30%、R12-2【P1】中英跨语言缺口、R12-3…R12-6【P2】；评估 Google OKF v0.3 → 建议只作「描述层」的进出口形状，不作存储**
 - 总评：**8.5 / 10**（第十轮：代码未变（HEAD `67408ff`，117 tests），新增「检索质量」维度后下调；详见文末《评分》、**附录 G：为什么 agent 找不到素材 + CJK 召回 P1 + OKF 评估**、**附录 H：结合一线 agent 实操反馈的改进方向**）
-- 测试语料：[`pdoom-video-main`](/Users/dino/Documents/Tools/pdoom-video-main)（23 MB / 157 个文件：58 `.ts`、42 `.ttf`、14 `.jpg`、11 `.py`、8 `.svg`、8 `.json`、6 `.md`、2 `.mp3` 等）
+- 测试语料：[`pdoom-video-main`](<tools>/pdoom-video-main)（23 MB / 157 个文件：58 `.ts`、42 `.ttf`、14 `.jpg`、11 `.py`、8 `.svg`、8 `.json`、6 `.md`、2 `.mp3` 等）
 - 测试方式：独立临时库（`/tmp/aetest/`）或真实库副本，**未改动**项目自带的 `data/assets.db`（现 513 MB，32,476 assets / 62,973 locations）
 - 复现命令均假设 `export AE_DB=/tmp/aetest/test.db`（原因见 P1-7）
 

@@ -1,11 +1,30 @@
 [project]
 name = "asset-engine"
 version = "0.1.0"
-description = "Headless data-asset management engine for agents"
+description = "A local, headless asset library that AI agents can actually search — and use safely"
 readme = "README.md"
 license = "LicenseRef-MITNC-1.1"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = ["pillow"]
+keywords = ["asset-management", "media-library", "sqlite", "fts5", "mcp", "ai-agents", "provenance", "rights", "contact-sheet"]
+authors = [{ name = "cooper-atelier" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Database",
+    "Topic :: Multimedia :: Graphics",
+    "Topic :: Utilities",
+]
+
+[project.urls]
+Repository = "https://github.com/cooper-atelier/asset-engine"
+Issues = "https://github.com/cooper-atelier/asset-engine/issues"
 
 [project.scripts]
 ae = "asset_engine.cli:main"
@@ -20,6 +39,9 @@ build-backend = "uv_build"
 [tool.uv.build-backend]
 module-root = ""
 module-name = "asset_engine"
+# R18-4: the sdist travels with the source tree — tests, the agent skill,
+# the shim, and the contributor guide (the wheel is the module alone).
+source-include = ["tests/**", "skill/**", "bin/**", "AGENTS.md", "LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,5 +1,14 @@
 #!/bin/sh
-# Global shim (R17-3): run `ae` from any directory against this checkout.
-# The DB resolves via the walk-up rule (or ~/.config/asset-engine/config
-# after `ae init`). For a truly global `ae`: uv tool install -e <repo>.
-exec uv run --directory "$(cd "$(dirname "$0")/.." && pwd)" ae "$@"
+# Global shim: run `ae` from any directory against this checkout.
+# DB resolution: --db > AE_DB > ~/.config/asset-engine/config > walk-up.
+# The shim defaults AE_DB to this checkout's data/assets.db when nothing
+# else is configured, so `bin/ae` works from any cwd without `ae init`
+# having been run here (R18: cross-directory friction). For a truly
+# global `ae`: uv tool install -e <repo>.
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+if [ -z "$AE_DB" ] && [ ! -f "$HOME/.config/asset-engine/config" ] \
+        && [ -f "$REPO/data/assets.db" ]; then
+    AE_DB="$REPO/data/assets.db"
+    export AE_DB
+fi
+exec uv run --directory "$REPO" ae "$@"
