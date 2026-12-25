@@ -18,10 +18,34 @@ PLACEHOLDER = (58, 58, 62)
 
 def _label_font():
     from PIL import ImageFont
+    override = os.environ.get("AE_SHEET_FONT")
+    if override:
+        try:
+            return ImageFont.truetype(os.path.expanduser(override), 13)
+        except OSError as exc:
+            raise ValueError(f"Cannot load AE_SHEET_FONT: {override}") from exc
+    if os.name == "nt":
+        for name in ("msyh.ttc", "simsun.ttc", "msgothic.ttc"):
+            try:
+                return ImageFont.truetype(os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
+                                                       "Fonts", name), 13)
+            except OSError:
+                continue
     try:
         return ImageFont.load_default(size=13)
     except TypeError:  # older Pillow: no size kwarg
         return ImageFont.load_default()
+
+
+def _fit_label(text, font, width):
+    """Keep the filename suffix visible without crossing the cell boundary."""
+    if font.getlength(text) <= width:
+        return text
+    for n in range(min(64, len(text) - 1), 0, -1):
+        label = text[:n // 3] + "..." + text[-(n - n // 3):]
+        if font.getlength(label) <= width:
+            return label
+    return ""
 
 
 def make_sheet(items: list[dict], out_path: str, cols: int = 5,
@@ -61,9 +85,9 @@ def make_sheet(items: list[dict], out_path: str, cols: int = 5,
         # labels: line 1 = #id + license, line 2 = title (basename)
         lic = (it.get("license") or "").strip()
         line1 = f"#{it['asset_id']}" + (f"  {lic}" if lic else "")
-        line2 = (it.get("title") or os.path.basename(path) or "")[:34]
-        draw.text((cx + 6, cy + thumb + 4), line1[:30], fill=(235, 235, 238), font=font)
-        draw.text((cx + 6, cy + thumb + 21), line2, fill=(160, 160, 168), font=font)
+        line2 = (it.get("title") or os.path.basename(path) or "")
+        draw.text((cx + 6, cy + thumb + 4), _fit_label(line1, font, thumb - 12), fill=(235, 235, 238), font=font)
+        draw.text((cx + 6, cy + thumb + 21), _fit_label(line2, font, thumb - 12), fill=(160, 160, 168), font=font)
     out_path = os.path.abspath(os.path.expanduser(out_path))
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     if os.path.splitext(out_path)[1].lower() in (".jpg", ".jpeg"):

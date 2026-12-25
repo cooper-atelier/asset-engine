@@ -234,6 +234,9 @@ def _cmd_scan(conn, args) -> int:
         progress_cb=None if args.json else progress,
         reextract=args.reextract,
     )
+    if summary.get("incomplete_roots") and not args.json:
+        print("scan: missing checks skipped for " + ", ".join(summary["incomplete_roots"]),
+              file=sys.stderr)
     _out(args, summary,
          _table([summary], ["scanned", "hashed", "new", "updated", "unchanged",
                             "missing", "unreadable", "superseded", "roots"]))
@@ -425,15 +428,10 @@ def _cmd_tag(conn, args) -> int:
         return 0
     aid = _require_ref(conn, args.ref)
     if args.tag_command == "add":
-        for name in args.tags:
-            dbmod.add_tag(conn, aid, name, source="manual", note=args.note, namespace=args.ns)
-        search_mod.refresh_fts(conn, [aid])  # P0-6: tags_text mirror
-        conn.commit()
+        search_mod.edit_tags(conn, aid, "add", args.tags, note=args.note, namespace=args.ns)
         _out(args, {"asset_id": aid, "added": args.tags, "ns": args.ns})
     else:
-        removed = sum(dbmod.remove_tag(conn, aid, name) for name in args.tags)
-        search_mod.refresh_fts(conn, [aid])
-        conn.commit()
+        removed = search_mod.edit_tags(conn, aid, "remove", args.tags)
         _out(args, {"asset_id": aid, "removed": removed, "tags": args.tags})
     return 0
 

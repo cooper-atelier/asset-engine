@@ -6,9 +6,12 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
     strategy:
       matrix:
+        os: [ubuntu-latest, windows-latest]
         python: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
@@ -17,5 +20,8 @@ jobs:
           enable-cache: true
       - run: uv python install ${{ matrix.python }}
       - run: uv sync --python ${{ matrix.python }}
+      - name: Expose Git Bash for the bin/ae shim tests
+        if: runner.os == 'Windows'
+        run: '"C:\Program Files\Git\bin" >> $env:GITHUB_PATH'
       - run: uv run pytest tests/ -q
       - run: uv build

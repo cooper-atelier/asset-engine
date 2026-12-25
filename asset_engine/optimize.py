@@ -64,13 +64,14 @@ def _rule_render_generated(conn, run_id):
 
 
 def _rule_render_orphan(conn, run_id):
+    path = "replace(l.path, char(92), '/')" if os.name == "nt" else "l.path"
     cands = []
     qmarks = ",".join("?" * len(RENDER_EXTS))
     for r in conn.execute(
         f"""SELECT a.asset_id, a.bytes FROM assets a
              JOIN locations l ON l.asset_id=a.asset_id AND l.is_primary=1
              WHERE a.ext IN ({qmarks})
-               AND (l.path LIKE '%/media/videos/%' OR l.path LIKE '%partial_movie_files/%')
+               AND ({path} LIKE '%/media/videos/%' OR {path} LIKE '%partial_movie_files/%')
                AND NOT EXISTS (SELECT 1 FROM relations r2
                                 WHERE r2.src_id=a.asset_id AND r2.type='generated-by')""",
         RENDER_EXTS,
