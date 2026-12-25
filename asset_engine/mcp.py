@@ -181,9 +181,10 @@ _TOOLS = [
     },
     {
         "name": "db",
-        "description": "db info | reindex_fts | gc — collect superseded-missing assets older than days days (dry_run previews with the same output shape).",
+        "description": "db info | reindex_fts | check_fts | gc — check_fts audits DB<->FTS drift per tag (R15-1); gc collects superseded-missing assets older than days days (dry_run previews with the same output shape).",
         "inputSchema": _schema({
-            "action": {"type": "string", "enum": ["info", "reindex_fts", "gc"]},
+            "action": {"type": "string",
+                       "enum": ["info", "reindex_fts", "check_fts", "gc"]},
             "days": {"type": "integer"}, "dry_run": {"type": "boolean"},
         }, ["action"]),
     },
@@ -419,6 +420,8 @@ def _tool_db(conn, args):
         }
     if action == "reindex_fts":
         return {"fts_rows": search_mod.reindex_fts(conn)}
+    if action == "check_fts":
+        return dbmod.check_fts(conn)
     if action == "gc":
         return dbmod.gc_assets(conn, days=int(args.get("days", 30)),
                                dry_run=bool(args.get("dry_run", False)))

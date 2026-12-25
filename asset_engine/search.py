@@ -101,7 +101,7 @@ def expand_terms(conn: sqlite3.Connection, term: str) -> list[str]:
         "WHERE al.alias_norm=? ", (n1,)
     ):
         out.append(r["name"])
-    for k, vs in rules.SYNONYMS.items():
+    for k, vs in rules.synonyms().items():
         if term == k or term in vs or norm_tag(term) in vs:
             out.append(k)
             out.extend(vs)
@@ -169,16 +169,21 @@ def search_response(conn: sqlite3.Connection, **filters) -> dict:
     hint = (media_hint(filters.get("query"), rows, mh or 0,
                        category=filters.get("category"), kind=filters.get("kind"),
                        exclude_kind=filters.get("exclude_kind"),
-                       media=bool(filters.get("media")))
+                       media=bool(filters.get("media")),
+                       tags=filters.get("tags"))
             if mh is not None else None)
     return {"rows": rows, "hints": [hint] if hint else [], "media_hits": mh}
 
 
 def media_hint(query, rows, media_hits: int, *, category, kind, exclude_kind,
-               media) -> str | None:
+               media, tags=None) -> str | None:
     """D1/R14-1: an unfiltered free-text query whose PAGE has no media —
     counts the full hit set (media_hits) so the hint says how many are
-    buried below the page (or honestly zero)."""
+    buried below the page (or honestly zero). R15-2: with a --tag filter
+    active and zero media in the full set, the message also names the two
+    ways that happens — a stale FTS index (English terms have no LIKE
+    fallback, so drift is invisible for them while CJK still matches via
+    texts.body) or a term with no coverage."""
     if not query or media or category or _as_list(kind) or _as_list(exclude_kind):
         return None
     if not rows:
@@ -188,6 +193,12 @@ def media_hint(query, rows, media_hits: int, *, category, kind, exclude_kind,
     if media_hits:
         return (f"{media_hits} media hits in the full result set — try --media "
                 f"or --category photos|plates|svg")
+    if tags:
+        tl = ",".join(_as_list(tags))
+        return (f"0 media hits among the {len(rows)} row(s) for --tag {tl!r} — "
+                f"if you expected media here, the FTS index may be stale "
+                f"(ae db check-fts) or the term lacks coverage "
+                f"(ae tag alias add / synonyms.json)")
     return "0 media hits in the full result set — try --media or --category photos|plates|svg"
 
 

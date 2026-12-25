@@ -305,6 +305,8 @@ def adopt_okf(conn: sqlite3.Connection, bundle: str, overwrite: bool = False) ->
     if touched:
         from . import search as search_mod
         search_mod.refresh_fts(conn, touched)
+        conn.commit()  # R15-1: post-refresh FTS writes need their own
+        # commit (same rollback-on-close bug as adopt.py)
     return {"bundle": bundle, "descriptions_written": read,
             "tags_added": tagged, "skipped_nonempty": skipped_nonempty,
             "skipped": skipped}

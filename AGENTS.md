@@ -56,7 +56,11 @@ data/assets.db       # the engine DB (gitignored)
   on the touched assets. Code-file bodies are indexed with camelCase/
   snake_case identifier splits (`getTimeline` → `get timeline`). Search
   semantics + tokenizer: contract.md §Query surface; rebuild via
-  `ae db reindex-fts` (from `texts.body`).
+  `ae db reindex-fts` (from `texts.body`). Drift is auditable with
+  `db.check_fts()` (CLI `ae db check-fts`, MCP `db` action `check_fts`):
+  per-tag `asset_tags` vs FTS `tags_text` counts + row delta. Every
+  refresh call site must COMMIT after refreshing — adopt/okf once
+  refreshed-then-closed and the index silently drifted (R15-1).
 - `db.gc_assets()` (shared by CLI `db gc` and the MCP `db` tool): collects
   `status='missing' ∧ lifecycle='superseded'` assets older than `--days`.
   Invariants: a live (non-gone) location blocks collection; the `<=`
@@ -123,7 +127,7 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 
 | module | role |
 |---|---|
-| `db.py` | connect/migrate (v2), tag helpers (`ensure_tag`/`add_tag`/`remove_tag`/`tags_of`/alias+parent tree), `set_rating`, `gc_assets`, `primary_path` |
+| `db.py` | connect/migrate (v2), tag helpers (`ensure_tag`/`add_tag`/`remove_tag`/`tags_of`/alias+parent tree), `set_rating`, `gc_assets`, `check_fts`, `primary_path` |
 | `model.py` | `norm_tag` (NFC)/`split_tag`/`tag_display` + `SOURCE_RANK` |
 | `scan.py` | walk + scan_state + sha256 + hardlink merge + supersede + missing pass + `.aeignore` |
 | `formats.py` | the format registry (REVIEW appendix B): one `Format` per ext; every ext-set in the engine derives from it; `EXTRACTORS` + `MIME_OVERRIDES` + `load_dropins` (`formats.d/` / `$AE_FORMATS_D`, broken modules isolated) |
@@ -144,7 +148,7 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 ## Tests
 
 ```sh
-uv run pytest tests/ -q        # 137 tests, seconds
+uv run pytest tests/ -q        # 144 tests, seconds
 ```
 
 Fixture corpus (`tests/conftest.py`): a generic book tree (source ebook,
@@ -153,9 +157,8 @@ pair, version pair) + committed real audio fixtures (`tests/fixtures/`:
 2 s stereo vorbis-in-Ogg + FLAC + Opus). Suites: per-module basics,
 review-round regressions keyed to IDs (P0-1…P2-20, N1–N11, R3-1…R3-4,
 R4-1…R4-3, R5-1…R5-5, R6-1…R6-7 + R7-1, R8-1…R8-2, R14-1…R14-6,
-D-1…D-5), format
-registry tests
-(A-1…A-8 coverage + B.4 guards + drop-in loader + extractor-error
+R15-1…R15-3, D-1…D-5), format registry tests (A-1…A-8 coverage +
+B.4 guards + drop-in loader + extractor-error
 lifecycle), a write→read-back matrix (every mutating command read back
 through search/get/export), a seeded 150-step invariant sequence, a
 mixed-ops gauntlet (optimize verdict / import / quarantine / root churn),

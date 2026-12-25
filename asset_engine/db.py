@@ -371,6 +371,46 @@ def gc_assets(conn: sqlite3.Connection, days: int = 30, dry_run: bool = False) -
     return result
 
 
+def check_fts(conn: sqlite3.Connection) -> dict:
+    """R15-1: DB<->FTS drift audit — per tag, compare the asset_tags count
+    against the FTS tags_text hit count, plus the row-count delta. The two
+    adopt paths refreshed FTS AFTER their commit; the CLI's connection
+    close rolled those refreshes back, leaving 82 tags / 118 rows (and 32
+    descriptions) unsearchable for English terms — CJK still matched via
+    the texts.body LIKE fallback, so the drift was invisible in queries.
+    ~0.5 s on 131k pairs / 3.5k tags. Remediation: `ae db reindex-fts`."""
+    drift = []
+    overmatched = 0
+    tags_total = 0
+    for r in conn.execute(
+        """SELECT t.name, COUNT(*) AS n FROM asset_tags at
+             JOIN tags t ON t.tag_id=at.tag_id GROUP BY t.tag_id"""
+    ):
+        tags_total += 1
+        hit = conn.execute(
+            "SELECT COUNT(*) FROM assets_fts WHERE assets_fts MATCH ?",
+            (f'tags_text:"{r["name"].replace(chr(34), chr(34) * 2)}"',),
+        ).fetchone()[0]
+        if hit < r["n"]:
+            # missing pairs — the drift the audit exists for
+            drift.append({"tag": r["name"], "asset_tags": r["n"], "fts": hit})
+        elif hit > r["n"]:
+            # token over-match, not drift: a tag like "plate" phrase-matches
+            # every "plate-preview" tag once tokenized — counted, not alarmed
+            overmatched += 1
+    assets_n = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+    fts_rows = conn.execute("SELECT COUNT(*) FROM assets_fts").fetchone()[0]
+    out = {"tags_total": tags_total, "tags_drifted": len(drift),
+           "rows_drifted": sum(d["asset_tags"] - d["fts"] for d in drift),
+           "tags_overmatched": overmatched,
+           "assets": assets_n, "fts_rows": fts_rows,
+           "row_delta": assets_n - fts_rows}
+    if drift or out["row_delta"]:
+        out["drift"] = sorted(drift, key=lambda d: -(d["asset_tags"] - d["fts"]))[:50]
+        out["hint"] = "ae db reindex-fts"
+    return out
+
+
 def add_tag_alias(conn: sqlite3.Connection, alias: str, target: str) -> int:
     """Intern an alias resolving to an existing tag (target: display name or
     another alias). The read paths (resolve_tag_ids/remove_tag/search) already

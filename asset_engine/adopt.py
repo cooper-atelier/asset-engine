@@ -111,6 +111,10 @@ def adopt_manifest(conn: sqlite3.Connection, path: str) -> dict:
         from . import search as search_mod
 
         search_mod.refresh_fts(conn, touched)  # P0-6
+        # R15-1: refresh runs AFTER the commit above, so the FTS writes
+        # need their own commit — without it the CLI's connection close
+        # rolled them back and the index drifted from asset_tags/texts.
+        conn.commit()
     result = {
         "rows": rows,
         "matched": matched,

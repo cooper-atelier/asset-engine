@@ -25,6 +25,7 @@ from asset_engine import near as near_mod
 from asset_engine import okf as okf_mod
 from asset_engine import optimize as optimize_mod
 from asset_engine import relations as rel_mod
+from asset_engine import rules as rules_mod
 from asset_engine import scan as scan_mod
 from asset_engine import search as search_mod
 from asset_engine import sidecars as sidecars_mod
@@ -1413,3 +1414,139 @@ def test_r14_6_kind_comma_and_similar(env, capsys):
     mrep = mcp_mod.TOOL_FUNCS["similar"](env.conn, {"ref": b})
     assert mrep["seed"]["asset_id"] == b
     assert any({p["a"], p["b"]} == {a, b} for p in mrep["pairs"])
+
+# ------------------------------------------------------------------ R15 (round 12)
+
+def test_r15_1_adopt_fts_survives_close(env):
+    """R15-1 [P1]: adopt-manifest refreshed FTS AFTER its commit, so the
+    CLI's connection close rolled the refresh back — asset_tags/texts were
+    durable while the index silently drifted (82 tags / 118 rows in the
+    production DB). The regression test must reopen the DB: every existing
+    test queries FTS through the same connection, which is why none caught
+    it."""
+    fig = env.asset_at("book/fig/fig01.png")
+    man = env.tmp_path / "r15.jsonl"
+    man.write_text(json.dumps({"source_path": "book/fig/fig01.png",
+                               "tags": ["cathedral"]}) + "\n", encoding="utf-8")
+    r = adopt.adopt_manifest(env.conn, str(man))
+    assert r["matched"] == 1
+    env.conn.close()                       # the CLI's fate
+    conn2 = dbmod.init_db(_db(env))        # a fresh connection: only
+    hit = conn2.execute(                    # committed FTS writes survive
+        "SELECT COUNT(*) FROM assets_fts WHERE assets_fts MATCH ?",
+        ('tags_text:"cathedral"',)).fetchone()[0]
+    assert hit == 1                        # pre-fix: 0 (rolled back)
+    rep = dbmod.check_fts(conn2)
+    assert rep["tags_drifted"] == 0 and rep["row_delta"] == 0
+    conn2.close()
+
+
+def test_r15_1_check_fts_detects_and_clears_drift(env):
+    """R15-1: check-fts compares per-tag asset_tags counts against FTS
+    tags_text hits; a raw INSERT bypassing refresh_fts is exactly the
+    drift shape, and reindex clears it."""
+    conn = env.conn
+    fig = env.asset_at("book/fig/fig01.png")
+    tid = dbmod.ensure_tag(conn, "drift-tag")
+    conn.execute("INSERT OR IGNORE INTO asset_tags(asset_id, tag_id) VALUES(?, ?)",
+                 (fig, tid))
+    conn.commit()                          # tag pair without an FTS refresh
+    rep = dbmod.check_fts(conn)
+    assert rep["tags_drifted"] >= 1
+    d = next(x for x in rep["drift"] if x["tag"] == "drift-tag")
+    assert d["asset_tags"] == 1 and d["fts"] == 0
+    assert rep["hint"] == "ae db reindex-fts"
+    assert cli_mod.main(["db", "check-fts", "--json", "--db", _db(env)]) == 0
+    search_mod.reindex_fts(conn)
+    rep2 = dbmod.check_fts(conn)
+    assert rep2["tags_drifted"] == 0 and "drift" not in rep2
+    # MCP action
+    mrep = mcp_mod.TOOL_FUNCS["db"](conn, {"action": "check_fts"})
+    assert mrep["tags_drifted"] == 0
+
+
+def test_r15_2_tag_filter_zero_media_hint(env, capsys):
+    """R15-2 [P2]: ASCII terms have no LIKE fallback, so an FTS drift (or
+    a term with no coverage) is invisible in queries — CJK still matches
+    via texts.body. With --tag active and zero media in the full set, the
+    hint names both causes instead of just shrugging."""
+    doc = search_mod.search(env.conn, query="椭圆", kind="doc", limit=1)[0]
+    dbmod.add_tag(env.conn, doc["asset_id"], "cathedral")
+    env.conn.commit()  # the CLI below opens its OWN connection
+    resp = search_mod.search_response(env.conn, query="椭圆", tags=["cathedral"],
+                                      limit=20)
+    assert resp["rows"] and resp["media_hits"] == 0
+    assert len(resp["hints"]) == 1
+    h = resp["hints"][0]
+    assert "check-fts" in h and "synonyms.json" in h and "cathedral" in h
+    # CLI surface carries the same hint
+    assert cli_mod.main(["search", "--query", "椭圆", "--tag", "cathedral",
+                         "--json", "--db", _db(env)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["media_hits"] == 0
+    assert any("check-fts" in x for x in out["hints"])
+
+
+def test_r15_3_similar_seed_mode_equals_full(env):
+    """R15-3 [P3]: seed mode enumerates only the seed's 8 buckets — same
+    pairs as full mode filtered to the seed, millisecond scale instead of
+    5.7M candidate pairs."""
+    (env.root / "sb-a.png").write_bytes(_half_dark_png(False))
+    (env.root / "sb-b.png").write_bytes(_half_dark_png(True))
+    scan_mod.scan(env.conn, roots=["corpus"])
+    a, b = env.asset_at("sb-a.png"), env.asset_at("sb-b.png")
+    full = near_mod.near_duplicates(env.conn, threshold=5, limit=None)
+    seedrep = near_mod.near_duplicates(env.conn, threshold=5, limit=None, seed=a)
+    fp = {(p["a"], p["b"], p["distance"]) for p in full["pairs"]
+          if {p["a"], p["b"]} == {a, b}}
+    sp = {(p["a"], p["b"], p["distance"]) for p in seedrep["pairs"]}
+    assert sp and sp == fp                 # identical pairs, both orderings
+    assert seedrep["seed"]["asset_id"] == a
+
+
+def test_r15_synonyms_json(env, tmp_path, monkeypatch):
+    """Agent feedback ③: ~/.config/asset-engine/synonyms.json extends the
+    built-in SYNONYMS (same shape, extend-not-replace); broken files
+    degrade to the built-ins."""
+    fakehome = tmp_path / "home15"
+    (fakehome / ".config" / "asset-engine").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(fakehome))
+    base = rules_mod.synonyms()
+    assert "大学" in base and "liberal arts" not in base
+    syn = fakehome / ".config" / "asset-engine" / "synonyms.json"
+    syn.write_text(json.dumps({"liberal arts": ["university", "college"],
+                               "阿贝拉尔": ["Abelard"]}), encoding="utf-8")
+    merged = rules_mod.synonyms()
+    assert "liberal arts" in merged and "university" in merged["liberal arts"]
+    assert merged["大学"] == base["大学"]   # built-ins preserved
+    exp = search_mod.expand_terms(env.conn, "liberal arts")
+    assert "university" in exp and "college" in exp
+    syn.write_text("{broken", encoding="utf-8")
+    assert rules_mod.synonyms() == base     # degrade, not crash
+
+
+def test_r15_1_no_db_error_names_the_shim(tmp_path, monkeypatch, capsys):
+    """Agent feedback ①: running `ae` from another project directory is
+    the normal case — the no-database error must name the exact command
+    (uv run --directory <engine> ae …) when the checkout is identifiable."""
+    elsewhere = tmp_path / "proj15"
+    elsewhere.mkdir()
+    fakehome = tmp_path / "home15b"
+    fakehome.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.delenv("AE_DB", raising=False)
+    monkeypatch.setenv("HOME", str(fakehome))
+    rc = cli_mod.main(["stats", "--json"])
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "uv run --directory" in captured.out + captured.err
+    assert "uv tool install" in captured.out + captured.err
+
+
+def test_r15_search_help_examples(capsys):
+    """Agent feedback ⑥: search --help carries the JSON shape + examples."""
+    with pytest.raises(SystemExit) as ei:
+        cli_mod.main(["search", "--help"])
+    assert ei.value.code == 0
+    out = capsys.readouterr().out
+    assert "examples:" in out and "media_hits" in out and "--expand" in out

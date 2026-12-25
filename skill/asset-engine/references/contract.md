@@ -30,8 +30,10 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
   (`%term%`, escaped, against `locations.path` + `texts.body`) restores
   mid-sentence recall (R12-1: without it, CJK recall was 10–30%).
   `--expand` additionally ORs the term's `tag_aliases` targets +
-  `rules.SYNONYMS` (bidirectional, editable CN/EN starter table), LIKE
-  against path/body/**tags** (R12-2 cross-language bridge).
+  `rules.SYNONYMS` (bidirectional, editable CN/EN starter table) merged
+  with `~/.config/asset-engine/synonyms.json` (same shape, extend-not-
+  replace; `ae tag alias add` is the per-tag alternative), LIKE against
+  path/body/**tags** (R12-2 cross-language bridge).
 - Ranking: weighted `bm25(assets_fts, 5, 8, 2, 1)` over path/tags/facets/
   body (R12-3: long doc bodies no longer drown tag-only media); LIKE-only
   rows sort last. Snippets from `texts.body`, final page only.
@@ -43,7 +45,12 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
   filter returns rows whose PAGE shows no media kind, the hint counts the
   FULL hit set (one COUNT): `hint: N media hits in the full result set…`
   (or `0 media hits…` when the set truly has none — R14-1; the page-based
-  hint used to say 0 while media sat below).
+  hint used to say 0 while media sat below). With `--tag` active and
+  zero media, the hint instead names the two causes of that shape — a
+  stale FTS index (`ae db check-fts`; ASCII terms have no LIKE fallback,
+  so drift is invisible for them while CJK still matches via
+  `texts.body`) or a term with no coverage (`ae tag alias add` /
+  `synonyms.json`) — R15-2.
 - Response shape (CLI `--json` **and** MCP `search` — R14-5):
   `{"rows": [...], "hints": [...], "media_hits": N|null}` — `media_hits`
   is the full-set count, computed only when the hint gate applies
@@ -254,8 +261,9 @@ Newline-delimited JSON-RPC 2.0 over stdio, protocolVersion `2024-11-05`.
 CLI), `get`, `tag` (add/remove + alias_/parent_ actions), `rate`, `relate`,
 `annotate` (meta | text_file), `works` (list/show/add/part_add/merge),
 `import`, `optimize_report`, `optimize_apply`, `stats`, `export_sidecars`,
-`db` (info | reindex_fts | gc), `similar` (R12-6 find-similar over the
-cached dHash pairs).
+`db` (info | reindex_fts | check_fts | gc), `similar` (R12-6 find-similar
+over the cached dHash pairs — R15-3: seed mode enumerates only the
+seed's 8 buckets, same pairs as full mode filtered to the seed).
 `tools/call` → `{content:[{type:"text", text:<json>}]}`; tool errors →
 `isError:true`; **unknown argument keys → `isError`**; unknown method →
 `-32601`; bad JSON line → `-32700`. CLI-only commands (no tool): root/init/

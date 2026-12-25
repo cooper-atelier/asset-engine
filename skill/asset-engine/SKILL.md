@@ -15,7 +15,9 @@ truth; `.ae/*.json` sidecars are exported mirrors.
 `references/contract.md` for the semantics (refs, query, priorities,
 sidecars, works, MCP), `references/pitfalls.md` before anything unusual.**
 From a directory other than the engine repo, invoke as
-`uv run --directory <engine-path> ae …` (or connect the MCP server).
+`uv run --directory <engine-path> ae …` (or connect the MCP server) —
+the `no database found` error prints the exact command for your
+checkout, and `uv tool install -e <engine-path>` gives a global `ae`.
 
 ## Hard rules
 
@@ -60,8 +62,11 @@ From a directory other than the engine repo, invoke as
    photos; when the page shows no media, `media_hits` in the JSON counts
    the media in the FULL hit set and the hint says how many are buried
    below — R14-1). Chinese queries work (R12-1 recall fix); cross-language
-   gaps: `--expand` ORs `rules.SYNONYMS` + tag aliases — extend that table
-   for your corpus.
+   gaps: `--expand` ORs `rules.SYNONYMS` + tag aliases — extend via
+   `~/.config/asset-engine/synonyms.json` (term → [synonyms]) or
+   `ae tag alias add <alias> <target>`. `--tag <term>` with 0 media hits
+   means either the index is stale (`ae db check-fts`) or the term has
+   no coverage at all.
 3. Look at them: `ae sheet --query … --category photos --out /tmp/sheet.jpg
    --cols 6` — contact sheet with `#asset_id + license` per cell; ids go
    straight back into `get`/`checkout`. `ae preview <ref>` for one asset;

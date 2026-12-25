@@ -60,10 +60,18 @@ def _resolve_db(creating: bool) -> str:
         d = parent
     if creating:
         return DEFAULT_DB
+    # agent feedback ①: running `ae` from another project directory is the
+    # normal case — name the exact command when the engine checkout is
+    # identifiable (uv run --directory, or uv tool install for a global ae)
+    hint = ""
+    checkout = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if os.path.exists(os.path.join(checkout, "pyproject.toml")):
+        hint = (f"\nhint: uv run --directory {checkout} ae <args> "
+                f"(or `uv tool install -e {checkout}` for a global `ae`)")
     raise ValueError(
         "no database found — pass --db, set AE_DB, write "
         "~/.config/asset-engine/config (db = <path>), run from the engine "
-        "repo, or `ae init --db <path>`"
+        "repo, or `ae init --db <path>`" + hint
     )
 
 
@@ -878,6 +886,10 @@ def _cmd_db(conn, args) -> int:
         # live-location guard (R3-3), uniform pre-check output (R3-4),
         # negative-days rejection.
         _out(args, dbmod.gc_assets(conn, days=args.days, dry_run=args.dry_run))
+    elif args.db_command == "check-fts":
+        # R15-1: per-tag asset_tags vs FTS tags_text drift audit; a clean
+        # report has no "drift"/"hint" keys.
+        _out(args, dbmod.check_fts(conn))
     else:
         n = search_mod.reindex_fts(conn)
         _out(args, {"fts_rows": n})
@@ -1022,7 +1034,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--dry-run", action="store_true")
     sp.add_argument("--json", action="store_true")
 
-    sp = sub.add_parser("search", parents=[common], help="facet+FTS+tag search")
+    sp = sub.add_parser(
+        "search", parents=[common], help="facet+FTS+tag search",
+        epilog="""examples:
+  ae search --query cathedral --media
+  ae search --query 玫瑰窗 --expand --media
+  ae search --tag seal --kind photo,plate --rating-min 4
+
+--json (and the MCP search tool) return one shape:
+  {"rows": [{"asset_id": 1, "path": "...", "kind": "photo",
+             "category": "photos", "tags": ["seal"], "score": -3.2,
+             "snippet": "...", "sha256": "...", "bytes": 123, ...}],
+   "hints": ["20 media hits in the full result set -- try --media ..."],
+   "media_hits": 20}
+Row fields: asset_id, path, sha256, bytes, ext, category, kind, subtype,
+topic, project, status, lifecycle, rating, width, height, duration_ms,
+tags, score, snippet.""")
     sp.add_argument("--query")
     sp.add_argument("--tag", action="append", dest="tags")
     sp.add_argument("--tag-ns")
@@ -1245,12 +1272,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--dry-run", action="store_true")
     sp.add_argument("--json", action="store_true")
 
-    dp = sub.add_parser("db", parents=[common], help="db info|reindex-fts|gc")
+    dp = sub.add_parser("db", parents=[common],
+                        help="db info|reindex-fts|check-fts|gc")
     dsub = dp.add_subparsers(dest="db_command", required=True)
     di = dsub.add_parser("info", parents=[common])
     di.add_argument("--json", action="store_true")
     dr = dsub.add_parser("reindex-fts", parents=[common])
     dr.add_argument("--json", action="store_true")
+    dcf = dsub.add_parser("check-fts", parents=[common],
+                          help="DB<->FTS drift audit (R15-1)")
+    dcf.add_argument("--json", action="store_true")
     dg = dsub.add_parser("gc", parents=[common],
                          help="collect superseded missing assets older than --days")
     dg.add_argument("--days", type=int, default=30)

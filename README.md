@@ -117,7 +117,7 @@ uv run ae import out/fig_*.png out/render.mp4 --root corpus \
 ## Tests
 
 ```sh
-uv run pytest tests/ -q        # 137 tests, seconds
+uv run pytest tests/ -q        # 144 tests, seconds
 ```
 
 Fixture corpus: a generic book tree (source ebook, chapter md + translation,

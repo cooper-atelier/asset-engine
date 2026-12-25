@@ -17,6 +17,7 @@ NULL-fills, so adopted facets always win.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 
@@ -114,6 +115,27 @@ SYNONYMS: dict[str, list[str]] = {
     "羊皮纸": ["parchment", "vellum"],
     "泥金装饰": ["illuminated", "illumination"],
 }
+
+
+def synonyms() -> dict[str, list[str]]:
+    """SYNONYMS merged with ~/.config/asset-engine/synonyms.json (agent
+    feedback ③: the 22-pair starter is a floor, not a ceiling). Same
+    shape — term -> [synonyms]; user entries extend (never replace) the
+    built-ins. `ae tag alias add` is the per-tag alternative. Broken or
+    missing files degrade to the built-ins."""
+    merged = {k: list(v) for k, v in SYNONYMS.items()}
+    path = os.path.expanduser("~/.config/asset-engine/synonyms.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            user = json.load(f)
+    except (OSError, ValueError):
+        return merged
+    if isinstance(user, dict):
+        for k, vs in user.items():
+            if isinstance(k, str) and isinstance(vs, list):
+                merged.setdefault(k, []).extend(
+                    str(v) for v in vs if isinstance(v, str))
+    return merged
 
 
 # ------------------------------------------------------------------ engine extension maps
