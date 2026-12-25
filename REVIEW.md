@@ -6,7 +6,7 @@
 > A format coverage · B extensibility registry · C slimming · D deposit
 > triage · E FAISS comparison (+R10-1) · F asset-pack triage (+R11) ·
 > G search quality (+R12/OKF) · H agent-feedback directions (+R13/D1-D8).
-> New rounds append below the scoring section. **第十一轮（提交 `b777b1d`）的复审与评分见下。**
+> New rounds append below the scoring section. **第十一轮（`b777b1d`）与第十二轮（`5188dc3`）的复审与评分见下。**
 # 评分
 
 ## 总评：**8.5 / 10**（第十轮 · 检索质量专项）
@@ -131,6 +131,95 @@ CLI `--json` → `{"rows": [...], "hints": [...]}`；MCP `search` → 裸数组�
 3. **media-first 的默认策略**：有 media 命中时也提示 `--media`，或把 `--media` 做成 `--query` 存在时的默认（需回归）。
 4. R14-4（`tags_added` 只计新增）、R14-5（MCP 包 `{rows,hints}`）、R14-6（`--kind` 逗号或改 help）。
 5. R12-6：hero caption（L0）+ 「找相似」入口。
+
+
+---
+
+# 第十二轮复审（提交 `5188dc3`，Round 11 · R14 修复 + similar）
+
+`git show --stat`：14 个路径；`asset_engine/` 7,130 → **7,395 行**；tests 134 → **137**；新增 `ae similar`；工作区干净；本轮验证都在 DB 副本上做（`/tmp/aetest/real20*.db`），生产库 mtime 仍是 12-25 14:32。
+
+## 1. 上一轮 R14-1…R14-6 复测
+
+| 项 | 实测 | 结论 |
+|---|---|---|
+| R14-1 media hint | `--query 大学` limit 1/5/50 → `media_hits: 20`、`hints: ["20 media hits in the full result set — try --media …"]` | ✅ |
+| R14-2 `adopt-okf --overwrite` | 无 `--overwrite`：有 body 的资产 `skipped_nonempty: 2`；加 `--overwrite` → `descriptions_written: 3` 且新描述可搜 | ✅ |
+| R14-3 递归 + 块标量 | `sub/b.md` 被读取；`description: |` → body 保留两行且可搜 | ✅ |
+| R14-4 `tags_added` | 只计新增（2 个新 tag 报 2） | ✅ |
+| R14-5 MCP 形状 | `search` → `{rows, hints, media_hits}`；15 tools（新增 `similar`） | ✅ |
+| R14-6 `--kind` 逗号 | `--kind photo,plate` 正常 | ✅ |
+| 新命令 `ae similar <ref>` | seed dict（asset_id/path/dhash）+ params；asset 32 在 t=5 内无近似（pairs 0）；全库 13,693 图 3.8 s | ✅ |
+
+## 2. 本轮新发现
+
+### R15-1【P1】`adopt-manifest` / `adopt-okf` 的 FTS 刷新在 CLI 路径上被回滚 —— 生产库索引已与 DB 脱节（118 行）
+
+**根因（已用 A/B 证明）**：两处都是「先 `conn.commit()`，再 `refresh_fts()`，之后不再 commit」（`adopt.py:109→113`、`okf.py:304→307`）。CLI 在命令结束后关闭连接 → 未提交的 FTS 写入被回滚；而 tags / `texts.body` 在 commit 之前已落盘。
+
+```
+A) adopt_manifest(conn) → conn.close()            → fts tags_text:cathedral = 0
+B) adopt_manifest(conn) → conn.commit() → close() → fts tags_text:cathedral = 2
+CLI 实测：ae adopt-manifest 临时的测试/…/manifest.jsonl → rows 32 / matched 32
+         asset_tags cathedral = 2，fts tags_text:cathedral = 0，--query cathedral 仍只回 doc
+         ae db reindex-fts → 2
+```
+
+**生产库现状（`data/assets.db` 副本审计，0.5 s 扫 3,524 个 tag）**：
+
+| | 值 |
+|---|---|
+| `asset_tags` 行数 | 131,207 |
+| **FTS `tags_text` 缺失的 tag 数 / 行数** | **82 个 tag / 118 行**（`illuminated-manuscript` 7→0、`3d-render` 5→0、`canon-law` 8→5、`seal` 7→5、`cathedral` 2→0、`establishing-shot` 3→0、`bologna` 5→2 …） |
+| 描述（32 条 `texts.body`） | 同样没进 FTS（只靠 LIKE 兜底才搜得到） |
+| `ae db reindex-fts` 之后 | **0 个偏差**（7.7 s） |
+
+这正是 agent 反馈的 ②：`--query cathedral` → 0 media（`media_hits 0`），`--tag cathedral` → photo 32 + plate 151。**第 10–11 轮「描述层」的核心收益（中文描述/主题 tag 可检索）在生产库里对英文词是失效的**，直到 reindex。
+
+**建议**
+1. 两处各加一次 `conn.commit()`（refresh 之后）；加一条**关闭连接后**再查 FTS 的回归测试（现有测试都在同一连接里查，所以没抓到）。
+2. 加 `ae db check-fts`（我这段审计逻辑：逐 tag 比 `asset_tags` 计数 vs `tags_text:"tag"` 命中数，0.5 s；超阈值就提示 `db reindex-fts`），或把「FTS 行数 / tags 哈希」写进 `meta` 供 `db info` 报告漂移。
+3. 现在就在生产库跑一次 `ae db reindex-fts`（幂等，7.7 s）。
+4. 排查其它「commit 之后才 refresh」的调用点：`sidecars`/`optimize`/`relations`/`importer`/`cli`/`mcp` 都是 refresh→commit（正确）；只有 `adopt_manifest` 与 `adopt_okf` 两处反了。
+
+### R15-2【P2】ASCII 词没有 LIKE 兜底，索引漂移对英文词完全不可见
+CJK 词始终 OR LIKE，所以中文描述即使没进 FTS 也搜得到（`玫瑰窗` → photo 32 靠的是 `texts.body` 的 LIKE）；英文词只有 FTS 探针未命中才走 LIKE（`--substring` 可强制）。设计如此，但叠加 R15-1 就变成「中文能搜到、英文搜不到」的诡异现象。建议：探针命中但 `--tag <词>` 存在而 query 无 media 命中时给 hint；或把 `check-fts` 的漂移计数放进 `search` 的 `hints`。
+
+### R15-3【P3】`ae similar` 对单个 seed 仍全量分桶（5.7M 候选对 / 3.8 s）
+可只枚举 seed 所在的 8 个桶（与 `--near` 同一套桶，seed-only 过滤），降到毫秒级；现在正确但浪费。
+
+### agent 反馈 6 条的核对
+
+| # | 反馈 | 实测 | 处置 |
+|---|---|---|---|
+| ① | 在项目目录直接跑 `ae` 仍 `no database found` | 属实（R13-1 的设计）；但 **`uv run --directory <engine> ae …` 在 `/tmp` 下可用**（返回 32,476 assets），`SKILL.md:17-18` 已写 | 文档/UX：给全局 shim（`uv tool install -e .`）或在报错里直接给出这条命令；也可用 `~/.config/asset-engine/config` |
+| ② | `--query cathedral` 0、`--tag cathedral` 命中 | **属实，根因 = R15-1**（FTS 缺 118 行） | 修 R15-1 + reindex |
+| ③ | `--expand` 对 liberal arts / Abelard / lecture 仍空白 | 属实：`rules.SYNONYMS` 是 22 条硬编码中英词表（校徽/印章/玫瑰窗/手抄本/大学/教堂/修道院/巴黎/博洛尼亚/国王/学位/公司/法人/行会/哥特/中世纪/蜡封/契约/石头/拱顶/羊皮纸/泥金装饰） | 让词表可扩展（`~/.config/asset-engine/synonyms.json`，stdlib json；或文档写明用 `ae tag alias add` 扩），并把「库里没有该题材」与「同义词没覆盖」区分开（`media_hits 0` + `--tag` 也没有 → 多半是库覆盖问题） |
+| ④ | Commons API 429 | 外部限流；`ae fetch` 仍不存在（`ae --help` 无 fetch） | 走 skill 的 web-fetch 配方（curl + `ae import --license --credit`）+ 退避/缓存；`ae fetch` 仍是可选的 P2 |
+| ⑤ | plates 预览全是暗色 nocturne | 属实：21 个 plate 的 tag 全是 `style:nocturne, style:gothic, style:manuscript`（`plate-preview`/`plate-npz`/`plate-blend`） | **内容缺口，不是引擎缺陷**：重渲浅色版（L0，Blender 脚本已在 `公司概念anime/blender/`）→ `ae import` + `ae relate <新> <旧> variant-of`；引擎侧只需保证 `variant-of`/`sheet` 够用 |
+| ⑥ | `--json` 行字段在帮助里没示例 | 属实：`search --help` 无 epilog；`contract.md:43-50` 有形状说明 | 在 `search --help` 加 6 行 epilog 示例（`{rows:[{asset_id,path,kind,category,tags,…}], hints, media_hits}`） |
+
+## 3. 第十二轮评分：**8.5 / 10**（加权 8.78，因 R15-1 为 P1 且打在第 10–11 轮的核心收益上，暂不回到 9.0）
+
+| 维度 | 权重 | 本轮 | 依据 |
+|---|---|---|---|
+| 架构与设计 | 15% | 9.5 | `search` 拆成 `_filter_where`/`_query_groups`/`search_response`；`similar` 复用 `--near` 的桶与 params；OKF 递归 + 块标量 + `--overwrite` |
+| 数据正确性 | 20% | **8.5** | R14-1…R14-6 全修并实测；**扣 R15-1**：DB↔FTS 脱节 118 行（CLI 关闭连接回滚），属静默数据不一致 |
+| 检索质量 | 20% | **8.0** | hint/`media_hits`、`--overwrite`、递归、块标量、`similar` 都生效；扣 R15-1（adopt 的 tag/描述对英文词不可检索）+ media-first 仍非默认 + 无语义检索 |
+| 性能与规模 | 10% | 8.5 | `the` 0.18 s、CJK 0.39 s；`similar` 3.8 s（全量分桶，可优化） |
+| 文档与契约 | 15% | 9.0 | contract 写了响应形状/OKF 契约/15 tools；扣：`--help` 无 JSON 示例（⑥）、`SYNONYMS` 扩展方式未写（③） |
+| 测试 | 10% | 9.0 | 137 tests；扣：**没有「关闭连接后再查」的测试**（R15-1 因此漏网），也没有索引漂移测试 |
+| 工程与演进 | 10% | 9.5 | R14 六项一次修完且都带测试；本轮按我的流程提醒改用 DB 副本验证（生产库未被触碰） |
+
+加权：`0.15×9.5 + 0.20×8.5 + 0.20×8.0 + 0.10×8.5 + 0.15×9.0 + 0.10×9.0 + 0.10×9.5 = 8.78` → **8.5**（R15-1 修掉 + reindex 后回到 9.0）。
+
+## 4. 拿到 9.5 的最短路径
+
+1. **R15-1**：`adopt.py:113` / `okf.py:307` 之后各加 `conn.commit()`；加「关闭连接后查 FTS」的回归测试；加 `ae db check-fts`（0.5 s 漂移审计）；生产库跑一次 `db reindex-fts`。
+2. **R15-2**：`--tag <词>` 存在而 query 无 media 命中时给 hint（把「索引漂移/词不匹配」显式化）。
+3. agent ③：`SYNONYMS` 支持用户扩展（`~/.config/asset-engine/synonyms.json`）并在 `SKILL.md` 写明 `ae tag alias add` 这条扩展路径；⑥ `search --help` 加 JSON 示例；① 全局 shim 或在报错里给出 `uv run --directory` 命令。
+4. **R15-3**：`similar` 只枚举 seed 桶。
+5. ⑤ 属于内容侧：重渲浅色 plate → `import` + `relate variant-of`（引擎无需改动）。
 
 ---
 
