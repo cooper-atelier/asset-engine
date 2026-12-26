@@ -34,7 +34,8 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
   comma-joined multi-value), `rating_min`/`min_bytes`/`max_bytes`
   (range), `min_width`/`max_width`/`min_height`/`max_height` + `orient`
   portrait|landscape|square (R18 P1: the dims columns, pure SQL),
-  `has_dims`, `publishable`.
+  `has_dims`, `publishable`, `era`/`medium` (R18: meta JSON via
+  `json_extract`, free-form — `annotate --meta '{"era": …}'` writes).
 - Tags: repeated `--tag` = AND; `--tag-not` = NOT EXISTS; `--tag-ns NS`
   constrains bare tags to NS. Namespaced tags (`style:gothic`) match on
   namespace+norm; a bare tag matches any namespace. `tag_aliases` resolve.

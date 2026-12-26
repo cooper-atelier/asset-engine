@@ -2317,3 +2317,27 @@ def test_r18_search_commons_busy_fallback(monkeypatch):
     assert items[0]["title"] == "File:Test.png"
     assert items[0]["license"] == "CC0"
     assert items[0]["credit"] == "Someone"     # HTML stripped
+
+
+def test_r18_era_medium_filters(env, capsys):
+    """R18 P1 (agent feedback ⑤): era/medium facets — meta JSON via
+    json_extract; annotate writes, search filters."""
+    fig = env.asset_at("book/fig/fig01.png")
+    assert cli_mod.main(["annotate", "book/fig/fig01.png", "--meta",
+                         '{"era": "13th", "medium": "tempera"}',
+                         "--db", _db(env)]) == 0
+    capsys.readouterr()          # drain the annotate JSON
+    ids = {r["asset_id"] for r in
+           search_mod.search(env.conn, era="13th", limit=200)}
+    assert fig in ids
+    ids = {r["asset_id"] for r in
+           search_mod.search(env.conn, medium="tempera", limit=200)}
+    assert fig in ids
+    ids = {r["asset_id"] for r in
+           search_mod.search(env.conn, era="12th", limit=200)}
+    assert fig not in ids
+    # the CLI surface carries the same filters
+    assert cli_mod.main(["search", "--era", "13th", "--json",
+                         "--db", _db(env)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert any(r["asset_id"] == fig for r in out["rows"])

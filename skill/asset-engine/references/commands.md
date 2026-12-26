@@ -22,7 +22,7 @@ ae search [--query T] [--tag T]… [--tag-ns NS] [--tag-not T]… [--category C]
           [--publishable] [--curated] [--exclude-kind K] [--media] [--hero]
           [--substring] [--expand] [--exact] [--diverse] [--subject T]…
           [--min-width N] [--max-width N] [--min-height N] [--max-height N]
-          [--orient portrait|landscape|square]
+          [--orient portrait|landscape|square] [--era E] [--medium M]
           [--sheet FILE] [--cols N] [--thumb PX] [--limit N] [--offset N] [--json]
           # --media: photo/plate/image/vector/animation/video/font/music with the
           # x2 prior on CURATED hero rows (R17-1/R18-1); --hero: photo/plate/

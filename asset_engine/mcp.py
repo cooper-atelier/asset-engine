@@ -70,6 +70,7 @@ _TOOLS = [
             "min_height": {"type": "integer"}, "max_height": {"type": "integer"},
             "orient": {"type": "string",
                        "enum": ["portrait", "landscape", "square"]},
+            "era": {"type": "string"}, "medium": {"type": "string"},
             "subject": {"type": ["string", "array"], "items": {"type": "string"}},
             "limit": {"type": "integer"}, "offset": {"type": "integer"},
         }),
@@ -243,7 +244,8 @@ def _tool_search(conn, args):
             "subtype", "topic",
             "project", "root", "license", "status", "lifecycle", "rating_min", "min_bytes",
             "max_bytes", "has_dims", "publishable", "min_width", "max_width",
-            "min_height", "max_height", "orient", "limit", "offset")
+            "min_height", "max_height", "orient", "era", "medium",
+            "limit", "offset")
     kw = {k: args[k] for k in keys if k in args}
     # R18 P2: subject = --tag subject:X convenience (same merge as the CLI)
     subj = args.get("subject")

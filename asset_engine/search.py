@@ -246,7 +246,7 @@ _HIT_FILTER_KEYS = ("category", "kind", "exclude_kind", "media", "hero",
                     "root", "license", "publishable", "tags", "tag_not",
                     "tag_ns", "curated",
                     "min_width", "max_width", "min_height", "max_height",
-                    "orient")
+                    "orient", "era", "medium")
 
 
 def _hit_count(conn: sqlite3.Connection, kinds, *, query=None,
@@ -803,7 +803,8 @@ def _filter_where(conn: sqlite3.Connection, *, category=None, kind=None,
                   license=None, publishable=False, tags=None, tag_not=None,
                   tag_ns=None, curated=False,
                   min_width=None, max_width=None,
-                  min_height=None, max_height=None, orient=None) -> tuple[list[str], list]:
+                  min_height=None, max_height=None, orient=None,
+                  era=None, medium=None) -> tuple[list[str], list]:
     """The static filter + tag conditions (R10 refactor: shared by search(),
     media_hits(), and search_response() so the hint counts the FULL hit set,
     not the page — R14-1)."""
@@ -884,6 +885,14 @@ def _filter_where(conn: sqlite3.Connection, *, category=None, kind=None,
         where.append("a.width IS NOT NULL AND a.height IS NOT NULL AND a.width>a.height")
     elif orient == "square":
         where.append("a.width IS NOT NULL AND a.height IS NOT NULL AND a.width=a.height")
+    # R18 P1 (agent feedback ⑤): era/medium live in meta JSON (annotate
+    # --meta '{"era": …, "medium": …}'); json_extract, free-form values
+    if era:
+        where.append("json_extract(a.meta, '$.era')=?")
+        params.append(era)
+    if medium:
+        where.append("json_extract(a.meta, '$.medium')=?")
+        params.append(medium)
     if root:
         where.append(
             """EXISTS (SELECT 1 FROM locations l2 JOIN roots r2 ON r2.root_id=l2.root_id
@@ -1079,6 +1088,7 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
            min_width: int | None = None, max_width: int | None = None,
            min_height: int | None = None, max_height: int | None = None,
            orient: str | None = None,
+           era: str | None = None, medium: str | None = None,
            limit: int = 20, offset: int = 0) -> list[dict]:
     _validate_filters(conn, root=root, category=category, kind=kind, subtype=subtype,
                       topic=topic, project=project, status=status, lifecycle=lifecycle,
@@ -1091,7 +1101,8 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
         max_bytes=max_bytes, has_dims=has_dims, root=root, license=license,
         publishable=publishable, tags=tags, tag_not=tag_not, tag_ns=tag_ns,
         min_width=min_width, max_width=max_width,
-        min_height=min_height, max_height=max_height, orient=orient)
+        min_height=min_height, max_height=max_height, orient=orient,
+        era=era, medium=medium)
 
     fts_conds, group_parts, like_parts, all_terms, desc_phrases = _query_groups(
         conn, query, substring, expand, exact)

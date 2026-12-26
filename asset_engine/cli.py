@@ -409,6 +409,7 @@ def _cmd_search(conn, args) -> int:
         min_height=args.min_height,
         max_height=args.max_height,
         orient=args.orient,
+        era=args.era, medium=args.medium,
         limit=args.limit,
         offset=args.offset,
     )
@@ -1408,6 +1409,9 @@ synonym hit), curated, score, snippet.""")
     sp.add_argument("--min-height", type=int)
     sp.add_argument("--max-height", type=int)
     sp.add_argument("--orient", choices=["portrait", "landscape", "square"])
+    sp.add_argument("--era", help="meta.era filter (annotate --meta "
+                                  '{"era": "13th"}); free-form')
+    sp.add_argument("--medium", help="meta.medium filter; free-form")
     sp.add_argument("--subject", action="append",
                     help="subject-namespace tag filter (convenience for "
                          "--tag subject:X; repeatable)")
