@@ -1326,7 +1326,7 @@ def test_d6_adopt_manifest_desc_and_badlines(env):
 def test_adopt_sparse_manifest_keeps_facets(env):
     """R11-2 follow-up: a description-only manifest (no category/kind
     fields) must not NULL out the facets a fuller manifest set — COALESCE
-    everywhere. (The real 临时的测试 manifest wiped 32 photos' kind.)"""
+    everywhere. (A real description-only manifest wiped 32 photos' kind.)"""
     fig = env.asset_at("book/fig/fig01.png")
     assert env.conn.execute("SELECT kind FROM assets WHERE asset_id=?",
                             (fig,)).fetchone()[0]  # classify set it

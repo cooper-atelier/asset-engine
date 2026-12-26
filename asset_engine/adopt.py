@@ -149,8 +149,8 @@ def _adopt_row(conn: sqlite3.Connection, asset_id: int, row: dict) -> None:
     # COALESCE everywhere (R11-2 follow-up): a SPARSE manifest (description
     # layer only, no facet fields) must not NULL out the facets a fuller
     # manifest/classify had set — manifest wins where present, existing
-    # value survives where the row is silent. (The 临时的测试 manifest
-    # matched 32 photos and wiped their kind/category before this.)
+    # value survives where the row is silent. (A real description-only
+    # manifest matched 32 photos and wiped their kind/category before this.)
     conn.execute(
         """UPDATE assets SET category=COALESCE(?, category),
                 kind=COALESCE(?, kind), subtype=COALESCE(?, subtype),
