@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import signal
 import sqlite3
 import sys
@@ -19,11 +20,13 @@ from . import __version__
 from . import adopt
 from . import db as dbmod
 from . import exporting as exporting_mod
+from . import fetch as fetch_mod
 from . import importer as importer_mod
 from . import near as near_mod
 from . import okf as okf_mod
 from . import optimize as optimize_mod
 from . import relations as relations_mod
+from . import rules as rules_mod
 from . import scan as scan_mod
 from . import search as search_mod
 from . import sheet as sheet_mod
@@ -31,17 +34,24 @@ from . import sidecars as sidecars_mod
 
 DEFAULT_DB = "data/assets.db"
 
+# R18 P0-4: every --json payload carries the db identity — "the environment
+# is the first filter" (a round of agent feedback was two rounds of 0-row
+# searches against a silently wrong default db).
+_IDENTITY: dict = {}
+_DB_SOURCE = "?"
 
-def _resolve_db(creating: bool) -> str:
-    """R13-1: --db > AE_DB > ~/.config/asset-engine/config (`db = path`) >
-    walk-up repo root (pyproject.toml + data/assets.db). Without any of
-    those, only `ae init` creates a DB (cwd-relative) — every other command
-    errors instead of silently building an empty ./data/assets.db."""
-    env = os.environ.get("AE_DB")
-    if env:
-        return env
-    cfg = os.path.expanduser("~/.config/asset-engine/config")
-    if os.path.exists(cfg):
+
+def _config_path() -> str:
+    """R18 P0-1: XDG_CONFIG_HOME-aware config location (rules.config_dir)."""
+    return os.path.join(rules_mod.config_dir(), "config")
+
+
+def _read_config_db() -> tuple[str | None, str]:
+    """(absolute db path, config path) from the config file."""
+    cfg = _config_path()
+    if not os.path.exists(cfg):
+        return None, cfg
+    try:
         with open(cfg, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
@@ -51,17 +61,83 @@ def _resolve_db(creating: bool) -> str:
                         # R19-4: hand-written (or older) configs may hold a
                         # relative path — it is cwd-dependent, so normalise
                         # at read time as well as at save time.
-                        return os.path.abspath(os.path.expanduser(v))
+                        return os.path.abspath(os.path.expanduser(v)), cfg
+    except OSError:
+        pass
+    return None, cfg
+
+
+def _config_db_problem(path: str) -> tuple[str | None, bool, int]:
+    """R18 P0-2: a config db that exists but is WRONG is the trust
+    incident — a manual `init --db ./t.db` from /tmp persisted a temp path
+    and every command on the machine searched an empty db for two rounds.
+    Returns (problem, hard, asset_count): hard = fall back to walk-up
+    (missing, not our schema, or a temp db with 0 assets — the incident
+    shape); soft = warn and keep (a temp db WITH assets is a real
+    workspace; a non-temp empty db is a legitimate fresh init)."""
+    if not os.path.exists(path):
+        return "does not exist", True, 0
+    real = os.path.realpath(path)
+    in_tmp = False
+    for t in [t for t in (os.environ.get("TMPDIR"), "/tmp", "/private/tmp",
+                          "/var/tmp", "/var/folders") if t]:
+        rt = os.path.realpath(t)
+        if real == rt or real.startswith(rt + os.sep):
+            in_tmp = True
+            break
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                "AND name='roots'").fetchone():
+                return "no roots table (not an asset-engine db)", True, 0
+            n = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return "not readable as sqlite", True, 0
+    if in_tmp and n == 0:
+        return "inside a temp directory with 0 assets", True, 0
+    if in_tmp:
+        return "inside a temp directory", False, n
+    if n == 0:
+        return "0 assets", False, 0
+    return None, False, n
+
+
+def _resolve_db(creating: bool) -> str:
+    """R13-1: --db > AE_DB > config (`db = path`, XDG-aware, validated) >
+    walk-up repo root (pyproject.toml + data/assets.db). Without any of
+    those, only `ae init` creates a DB (cwd-relative) — every other command
+    errors instead of silently building an empty ./data/assets.db."""
+    global _DB_SOURCE
+    env = os.environ.get("AE_DB")
+    if env:
+        _DB_SOURCE = "AE_DB"
+        return env
+    cdb, cfg = _read_config_db()
+    if cdb:
+        problem, hard, n = _config_db_problem(cdb)
+        if problem is None or not hard:
+            if problem:
+                print(f"ae: config db {cdb} — {problem} — if that is not the "
+                      f"db you meant, run `ae doctor`", file=sys.stderr)
+            _DB_SOURCE = "config"
+            return cdb
+        print(f"ae: config db {cdb} — {problem}; falling back to walk-up",
+              file=sys.stderr)
     d = os.path.abspath(os.getcwd())
     while True:
         if (os.path.exists(os.path.join(d, "pyproject.toml"))
                 and os.path.exists(os.path.join(d, "data", "assets.db"))):
+            _DB_SOURCE = "walk-up"
             return os.path.join(d, "data", "assets.db")
         parent = os.path.dirname(d)
         if parent == d:
             break
         d = parent
     if creating:
+        _DB_SOURCE = "default"
         return DEFAULT_DB
     # agent feedback ①: running `ae` from another project directory is the
     # normal case — name the exact command when the engine checkout is
@@ -73,17 +149,25 @@ def _resolve_db(creating: bool) -> str:
                 f"(or `uv tool install -e {checkout}` for a global `ae`)")
     raise ValueError(
         "no database found — pass --db, set AE_DB, write "
-        "~/.config/asset-engine/config (db = <path>), run from the engine "
-        "repo, or `ae init --db <path>`" + hint
-    )
+        f"{cfg} (db = <path>), run from the engine "
+        "repo, or `ae init --db <path>`" + hint)
 
 
 def _db_path(args, creating: bool = False) -> str:
-    return getattr(args, "db", None) or _resolve_db(creating)
+    if getattr(args, "db", None):
+        global _DB_SOURCE
+        _DB_SOURCE = "flag"
+        return args.db
+    return _resolve_db(creating)
 
 
 def _open_db(args) -> dbmod.sqlite3.Connection:
-    return dbmod.init_db(_db_path(args, creating=getattr(args, "command", None) == "init"))
+    path = _db_path(args, creating=getattr(args, "command", None) == "init")
+    _IDENTITY["db_path"] = path
+    _IDENTITY["db_source"] = _DB_SOURCE
+    conn = dbmod.init_db(path)
+    _IDENTITY["conn"] = conn
+    return conn
 
 
 # ------------------------------------------------------------------ output helpers
@@ -109,6 +193,17 @@ def _short_path(path: str, width: int = 68) -> str:
 
 
 def _out(args, obj, table: str | None = None) -> None:
+    if getattr(args, "json", False) and isinstance(obj, dict):
+        # R18 P0-4: db identity on every --json payload
+        obj.setdefault("db_path", _IDENTITY.get("db_path"))
+        if "assets" not in obj:
+            conn = _IDENTITY.get("conn")
+            if conn is not None:
+                try:
+                    obj["assets"] = conn.execute(
+                        "SELECT COUNT(*) FROM assets").fetchone()[0]
+                except sqlite3.Error:
+                    pass
     if getattr(args, "json", False):
         print(json.dumps(obj, ensure_ascii=False, indent=1, default=str))
     else:
@@ -124,11 +219,14 @@ def _require_ref(conn, ref) -> int:
 
 # ------------------------------------------------------------------ dispatch
 
-def _save_db_config(dbp: str) -> str | None:
+def _save_db_config(dbp: str) -> tuple[str | None, str | None]:
     """R17-3: persist the DB path so any directory resolves it (the
     no-database error names this file). Replaces/adds the `db = …` line,
-    keeps the rest of the config."""
-    cfg = os.path.expanduser("~/.config/asset-engine/config")
+    keeps the rest of the config. Returns (config path, previous db path
+    when it CHANGED — R18 P0-3: a silent overwrite is how the temp-db
+    incident spread; the caller names old → new)."""
+    cfg = _config_path()
+    old, _ = _read_config_db()
     try:
         os.makedirs(os.path.dirname(cfg), exist_ok=True)
         # R19-4: store an ABSOLUTE path — a relative `db = ./x.db` silently
@@ -148,18 +246,26 @@ def _save_db_config(dbp: str) -> str | None:
             lines.append(f"db = {dbp}\n")
         with open(cfg, "w", encoding="utf-8") as f:
             f.writelines(lines)
-        return cfg
+        changed = old if (old and old != dbp) else None
+        return cfg, changed
     except OSError:
-        return None
+        return None, None
 
 
 def _cmd_init(conn, args) -> int:
-    dbp = _db_path(args)
+    # _open_db already resolved with creating=True (a bare `ae init` in an
+    # empty dir must not re-resolve and raise "no database found")
+    dbp = _IDENTITY.get("db_path") or _db_path(args)
     saved = None
+    changed = None
     if not getattr(args, "no_save_config", False):
-        saved = _save_db_config(dbp)
+        saved, changed = _save_db_config(dbp)
+        if changed:
+            # R18 P0-3: name the overwrite — old → new
+            print(f"ae: config db {changed} → {dbp}", file=sys.stderr)
     _out(args, {"db": dbp, "db_version": dbmod.db_version(conn),
-                "schema_version": dbmod.SCHEMA_VERSION, "config_saved": saved})
+                "schema_version": dbmod.SCHEMA_VERSION, "config_saved": saved,
+                "config_changed_from": changed})
     return 0
 
 
@@ -262,10 +368,14 @@ def _cmd_infer_relations(conn, args) -> int:
 
 
 def _cmd_search(conn, args) -> int:
+    tags = list(args.tags or [])
+    # R18 P2 (agent feedback ④): --subject = --tag subject:X convenience
+    for s in (getattr(args, "subject", None) or []):
+        tags.append(f"subject:{s}")
     resp = search_mod.search_response(
         conn,
         query=args.query,
-        tags=args.tags,
+        tags=tags or None,
         tag_ns=args.tag_ns,
         tag_not=args.tag_not,
         category=args.category,
@@ -288,10 +398,23 @@ def _cmd_search(conn, args) -> int:
         curated=args.curated,
         substring=args.substring,
         expand=args.expand,
+        exact=args.exact,
+        diverse=args.diverse,
+        min_width=args.min_width,
+        max_width=args.max_width,
+        min_height=args.min_height,
+        max_height=args.max_height,
+        orient=args.orient,
         limit=args.limit,
         offset=args.offset,
     )
-    rows, hint = resp["rows"], (resp["hints"][0] if resp["hints"] else None)
+    if args.sheet:
+        # R18 P1 (agent feedback ⑦): search + contact sheet in one step
+        sres = sheet_mod.make_sheet(
+            sheet_mod.items_from_rows(resp["rows"], conn), args.sheet,
+            cols=args.cols, thumb=args.thumb)
+        resp["sheet"] = sres
+    rows = resp["rows"]
     if args.json:
         # R14-5: one shape for CLI --json and MCP search — {rows, hints,
         # media_hits} (full field set per row; `ae path <id>` full path)
@@ -301,8 +424,8 @@ def _cmd_search(conn, args) -> int:
     # table made agents misread well-tagged photos as untagged
     table_rows = []
     for r in rows:
-        tags = r.get("tags", [])
-        tstr = ",".join(tags[:3]) + (f"(+{len(tags) - 3})" if len(tags) > 3 else "")
+        tags_ = r.get("tags", [])
+        tstr = ",".join(tags_[:3]) + (f"(+{len(tags_) - 3})" if len(tags_) > 3 else "")
         table_rows.append({
             "id": r["asset_id"],
             "kind": r.get("kind") or "",
@@ -312,9 +435,94 @@ def _cmd_search(conn, args) -> int:
             "score": r.get("score"),
         })
     table = _table(table_rows, ["id", "kind", "category", "name", "tags", "score"])
-    if hint:
-        table += f"\nhint: {hint}"
+    for h in resp.get("hints", []):
+        table += f"\nhint: {h}"
+    if args.sheet:
+        table += (f"\nsheet: {resp['sheet']['out']} "
+                  f"({resp['sheet']['cells']} cells, "
+                  f"{resp['sheet']['placeholder_cells']} placeholders)")
     print(table)
+    return 0
+
+
+def _doctor_payload(conn) -> dict:
+    """The doctor report as a plain dict — shared with the MCP `doctor`
+    tool (R18 P0-5)."""
+    cfgp = _config_path()
+    cfg_text = None
+    if os.path.exists(cfgp):
+        try:
+            with open(cfgp, encoding="utf-8") as f:
+                cfg_text = f.read().strip()
+        except OSError:
+            cfg_text = None
+    roots = []
+    for r in conn.execute(
+            "SELECT root_id, name, path FROM roots ORDER BY root_id"):
+        n = conn.execute("SELECT COUNT(*) FROM locations WHERE root_id=?",
+                         (r["root_id"],)).fetchone()[0]
+        roots.append({"root_id": r["root_id"], "name": r["name"],
+                      "path": r["path"], "locations": n})
+    assets = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+    locations = conn.execute("SELECT COUNT(*) FROM locations").fetchone()[0]
+    curated = conn.execute(
+        f"SELECT COUNT(*) FROM assets a WHERE {search_mod._CURATED_COND}"
+    ).fetchone()[0]
+    checkout = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return {
+        "db_path": _IDENTITY.get("db_path"),
+        "db_source": _IDENTITY.get("db_source"),
+        "schema_version": dbmod.SCHEMA_VERSION,
+        "assets": assets,
+        "locations": locations,
+        "curated": curated,
+        "curated_coverage_pct": round(100.0 * curated / assets, 1) if assets else None,
+        "roots": roots,
+        "fts_drift": dbmod.check_fts(conn),
+        "last_seen": conn.execute(
+            "SELECT MAX(last_seen) FROM assets").fetchone()[0],
+        "config": {"path": cfgp, "exists": os.path.exists(cfgp),
+                   "content": cfg_text},
+        "shim": {"ae_on_path": shutil.which("ae"),
+                 "checkout_bin": os.path.join(checkout, "bin", "ae")},
+    }
+
+
+def _cmd_doctor(conn, args) -> int:
+    """R18 P0-5: one command that answers "which db am I in, is it
+    healthy, and what does the environment look like" — the incident a
+    manual `init --db ./t.db` from /tmp persisted and every command on
+    the machine searched an empty db for two rounds."""
+    out = _doctor_payload(conn)
+    if args.json:
+        _out(args, out)
+        return 0
+    cfgp = out["config"]["path"]
+    print(f"db        {out['db_path']}  (source: {out['db_source']})")
+    print(f"schema    v{out['schema_version']}   assets {out['assets']}   "
+          f"locations {out['locations']}")
+    print(f"curated   {out['curated']}"
+          + (f" ({out['curated_coverage_pct']}%)" if out["assets"] else ""))
+    print(f"roots     {len(out['roots'])}   last_seen {out['last_seen']}")
+    print(f"fts drift {json.dumps(out['fts_drift'], ensure_ascii=False)[:120]}")
+    print(f"config    {cfgp}"
+          + ("  [exists]" if out["config"]["exists"] else "  [missing]"))
+    if out["config"]["content"]:
+        for line in out["config"]["content"].splitlines():
+            print(f"          {line}")
+    print(f"shim      {out['shim']['ae_on_path'] or '(not on PATH)'}")
+    return 0
+
+
+def _cmd_fetch(conn, args) -> int:
+    """R18 §2.8 (agent feedback ⑧): the optional external adapter —
+    Commons search → download (cache) → import with rights/provenance."""
+    result = fetch_mod.fetch(
+        conn, args.query, source=args.source, limit=args.limit,
+        width=args.width, out_dir=args.out, cache_dir=args.cache,
+        license_=args.license, credit=args.credit, role=args.role,
+        work_id=args.work, root=args.root)
+    _out(args, result)
     return 0
 
 
@@ -552,6 +760,18 @@ def _cmd_works(conn, args) -> int:
         if w is None:
             raise SystemExit(f"no such work: {args.work_id}")
         _out(args, w)
+    elif args.works_command == "report":
+        # R18 P2 (agent feedback ⑨): slot coverage — which roles the
+        # work's parts actually fill
+        w = adopt.works_show(conn, args.work_id)
+        if w is None:
+            raise SystemExit(f"no such work: {args.work_id}")
+        by_role: dict[str, int] = {}
+        for p in w["parts"]:
+            by_role[p["role"]] = by_role.get(p["role"], 0) + 1
+        _out(args, {"work_id": w.get("work_id"), "title": w.get("title"),
+                    "kind": w.get("kind"), "status": w.get("status"),
+                    "parts": len(w["parts"]), "by_role": by_role})
     elif args.works_command == "part":
         if args.part_command == "add":
             aid = _require_ref(conn, args.ref)
@@ -1008,6 +1228,10 @@ def _dispatch(conn, args) -> int:
             conn, root=args.root, out=args.out, dry_run=args.dry_run)
         _out(args, result)
         return 0
+    if cmd == "doctor":
+        return _cmd_doctor(conn, args)
+    if cmd == "fetch":
+        return _cmd_fetch(conn, args)
     if cmd == "works":
         return _cmd_works(conn, args)
     if cmd == "collections":
@@ -1119,13 +1343,17 @@ def build_parser() -> argparse.ArgumentParser:
 --json (and the MCP search tool) return one shape:
   {"rows": [{"asset_id": 1, "name": "seal-01.jpg", "path": "...",
              "kind": "photo", "category": "photos", "tags": ["seal"],
-             "score": -3.2, "snippet": "...", "sha256": "...", ...}],
-   "hints": ["20 media hits in the full result set -- try --media ..."],
-   "media_hits": 20, "hero_hits": 3}
+             "score": -3.2, "why": ["tag:seal", "path"], "curated": 1,
+             "snippet": "...", "sha256": "...", ...}],
+   "hints": ["using db /path/assets.db (32476 assets)",
+             "20 media hits in the full result set -- try --media ..."],
+   "media_hits": 20, "hero_hits": 3, "db_path": "...", "assets": 32476}
 media_hits/hero_hits are full-set counts (null when the hint gate is
-off; hero_hits needs --media/--hero). Row fields: asset_id, name, path,
-sha256, bytes, ext, category, kind, subtype, topic, project, status,
-lifecycle, rating, width, height, duration_ms, tags, score, snippet.""")
+off; hero_hits needs --media/--hero). hints[0] is the db identity line
+(R18 P0-4). Row fields: asset_id, name, path, sha256, bytes, ext,
+category, kind, subtype, topic, project, status, lifecycle, rating,
+width, height, duration_ms, tags, why (R18: which field/tag/desc/
+synonym hit), curated, score, snippet.""")
     sp.add_argument("--query")
     sp.add_argument("--tag", action="append", dest="tags")
     sp.add_argument("--tag-ns")
@@ -1164,6 +1392,26 @@ lifecycle, rating, width, height, duration_ms, tags, score, snippet.""")
     sp.add_argument("--expand", action="store_true",
                     help="OR synonyms: tag_aliases targets + rules.SYNONYMS "
                          "(R12-2 cross-language bridge)")
+    sp.add_argument("--exact", action="store_true",
+                    help="FTS token/phrase match without the prefix wildcard "
+                         "(Francis must not rank francisco-rizi first); "
+                         "suppresses the LIKE-only tier for Latin terms")
+    sp.add_argument("--diverse", action="store_true",
+                    help="fold near-duplicate rows out in rank order "
+                         "(dHash distance <= 5, the `ae similar` metric)")
+    sp.add_argument("--min-width", type=int)
+    sp.add_argument("--max-width", type=int)
+    sp.add_argument("--min-height", type=int)
+    sp.add_argument("--max-height", type=int)
+    sp.add_argument("--orient", choices=["portrait", "landscape", "square"])
+    sp.add_argument("--subject", action="append",
+                    help="subject-namespace tag filter (convenience for "
+                         "--tag subject:X; repeatable)")
+    sp.add_argument("--sheet", metavar="PATH",
+                    help="also render a contact sheet of the result page "
+                         "(cells: #id, license, dims, why)")
+    sp.add_argument("--cols", type=int, default=5)
+    sp.add_argument("--thumb", type=int, default=256)
     sp.add_argument("--limit", type=int, default=20)
     sp.add_argument("--offset", type=int, default=0)
     sp.add_argument("--json", action="store_true")
@@ -1261,6 +1509,10 @@ lifecycle, rating, width, height, duration_ms, tags, score, snippet.""")
     ws = wsub.add_parser("show", parents=[common])
     ws.add_argument("work_id", type=int)
     ws.add_argument("--json", action="store_true")
+    wr = wsub.add_parser("report", parents=[common],
+                         help="slot coverage: which roles the parts fill")
+    wr.add_argument("work_id", type=int)
+    wr.add_argument("--json", action="store_true")
     wpa = wsub.add_parser("part", parents=[common])
     psub = wpa.add_subparsers(dest="part_command", required=True)
     wadd = psub.add_parser("add", parents=[common])
@@ -1424,6 +1676,30 @@ lifecycle, rating, width, height, duration_ms, tags, score, snippet.""")
                                         "project", "tag"))
     fp.add_argument("--limit", type=int, default=40)
     fp.add_argument("--json", action="store_true")
+
+    dc = sub.add_parser("doctor", parents=[common],
+                        help="environment + db health report (R18 P0-5)")
+    dc.add_argument("--json", action="store_true")
+
+    fc = sub.add_parser("fetch", parents=[common],
+                        help="Wikimedia Commons search -> download -> import "
+                             "with rights/provenance (R18 §2.8; not a crawler)")
+    fc.add_argument("--query", required=True)
+    fc.add_argument("--source", default="commons", choices=["commons"])
+    fc.add_argument("--limit", type=int, default=10)
+    fc.add_argument("--width", type=int, default=1280,
+                    help="standard width (1280/960/500/330; nearest used)")
+    fc.add_argument("--out", default="fetch-out",
+                    help="deposit directory (default ./fetch-out)")
+    fc.add_argument("--cache",
+                    help="download cache (default $XDG_CACHE_HOME/"
+                         "asset-engine/fetch)")
+    fc.add_argument("--license")
+    fc.add_argument("--credit")
+    fc.add_argument("--role", default="source")
+    fc.add_argument("--work", type=int)
+    fc.add_argument("--root", help="target root (out_dir must live under it)")
+    fc.add_argument("--json", action="store_true")
 
     shp = sub.add_parser("sheet", parents=[common],
                          help="Pillow contact sheet (D4): refs or a filtered selection")

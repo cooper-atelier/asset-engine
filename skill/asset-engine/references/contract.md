@@ -30,11 +30,28 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
 ## Query surface (`ae search`)
 
 - Facet filters: `category/kind/subtype/topic/project/status/lifecycle`
-  (equality), `root` (has a location under), `license` (rights),
-  `rating_min`/`min_bytes`/`max_bytes` (range), `has_dims`, `publishable`.
+  (equality), `root` (has a location under), `license` (rights; R18:
+  comma-joined multi-value), `rating_min`/`min_bytes`/`max_bytes`
+  (range), `min_width`/`max_width`/`min_height`/`max_height` + `orient`
+  portrait|landscape|square (R18 P1: the dims columns, pure SQL),
+  `has_dims`, `publishable`.
 - Tags: repeated `--tag` = AND; `--tag-not` = NOT EXISTS; `--tag-ns NS`
   constrains bare tags to NS. Namespaced tags (`style:gothic`) match on
   namespace+norm; a bare tag matches any namespace. `tag_aliases` resolve.
+  `--subject X` is the `--tag subject:X` convenience (R18 P2).
+- R18 response anatomy: `hints[0]` is the db identity line
+  (`using db <path> (N assets)` — "the environment is the first
+  filter"); every `--json` payload on both surfaces carries `db_path` +
+  `assets`. Rows carry `why` (which field hit: `tag:<name>`,
+  `synonym:<a>→<b>`, `path`, `body`, `desc`, `like`) and `curated`
+  (the R18-2 signal). `--exact` matches FTS tokens without the prefix
+  wildcard and suppresses the LIKE tier for Latin (Francis ≠
+  francisco); `--diverse` folds dHash-near-dup rows out in rank order
+  (threshold 5, the `ae similar` metric; on-demand dhash); `--sheet
+  PATH` (+ `--cols`/`--thumb`) renders the result page as a contact
+  sheet with a dims+why third label line (CLI-only — MCP agents read
+  rows). Zero-row queries additionally get top-tags/categories/
+  `--expand` guidance (agent feedback ⑩).
 - Free text (`--query`): one AND-combined group per term. len≥2 Latin:
   FTS5 probe (`"term"*` prefix); probe hits AND-combine into one `MATCH`,
   a miss becomes a LIKE condition. **CJK terms (or `--substring` on any
@@ -167,10 +184,13 @@ work/lifecycle stay engine-written.
 
 ## Works + roles
 
-`works` kinds: book | topic | project | series (`dir` unique). `work_parts`
+`works` kinds: book | topic | project | series | episode (R18: episode
+works for slot-based projects) (`dir` unique). `work_parts`
 roles: `source` (ebook) · `original_md` · `translation` · `figure` ·
 `render` · `draft` · `supplement` (book-dir conventions fill these at
 `adopt-listscan`); project consumption uses free-text roles like `reference`.
+`works report <id>` shows the per-role part coverage (the slots);
+`checkout --work <id>` writes a `used_for <date> -> <dir>` note.
 Relation types: `generated-by` · `version-of` (src newer → dst older) ·
 `translation-of` (zh → original) · `part-of` (part → work representative) ·
 `duplicate-of` (manual only) · `variant-of` · `source-of`.
@@ -226,10 +246,20 @@ the report echoes `params: {dhash, blocks, threshold, bucket_cap}`
   edits, never truncating bodies (quoted scalars round-trip through
   `_unquote`); non-empty skips are counted (`skipped_nonempty`); tags →
   manual tags, counted NEW-only with the split-aware norm (R14-4).
-- DB resolution (R13-1): `--db` > `AE_DB` > `~/.config/asset-engine/config`
-  (`db = <path>`) > walk-up repo root (`pyproject.toml` + `data/assets.db`).
-  None found → clean error; **only `ae init` creates a DB** (no more
-  silent `./data/assets.db` from a random cwd).
+- DB resolution (R13-1, R18 P0): `--db` > `AE_DB` > the config
+  (`<config dir>/config`, `db = <path>`; config dir = `$XDG_CONFIG_HOME`
+  or `~/.config`, then `asset-engine/`) > walk-up repo root
+  (`pyproject.toml` + `data/assets.db`). None found → clean error;
+  **only `ae init` creates a DB** (no more silent `./data/assets.db`
+  from a random cwd). R18 P0-2: a config db that is missing, foreign
+  (no `roots` table), or a TEMP db with 0 assets — the trust incident:
+  a manual `init --db ./t.db` from /tmp persisted and every command on
+  the machine searched an empty db — falls back to walk-up with a
+  stderr warning; a temp db WITH assets or a fresh empty db warns and
+  keeps. `ae init` names an overwrite (`old → new`, P0-3). `ae doctor`
+  (P0-5, CLI + MCP): db_path + resolution source, roots with location
+  counts, assets/locations, curated coverage, FTS drift, last_seen,
+  config contents, shim status.
 
 ## Formats registry (`asset_engine/formats.py`)
 
@@ -267,7 +297,19 @@ cells. `MIME_OVERRIDES` fixes mimetypes' wrong guesses (.ts etc.).
 
 **Fetch.** `search` → `get --json` (rights/lifecycle/locations) → `path` →
 copy/hardlink from the primary location. Record consumption: `works add
-<title> --kind project` + `works part add <id> <ref> --role reference`.
+<title> --kind project` + `works part add <id> <ref> --role reference`;
+`checkout --work <id>` additionally writes a `used_for <date> -> <dir>`
+note into the work part, and `works report <id>` shows the per-role
+coverage (slots). **External supply** (R18 §2.8): when the hints say
+the corpus lacks the subject (`media_hits: 0` + fetch guidance),
+`ae fetch --query <terms> [--limit N] [--out DIR --root R] [--license L]
+[--credit C] [--work ID]` searches Wikimedia Commons (generator=search +
+imageinfo), downloads the thumb at a standard width (1280/960/500/330,
+nearest snaps) into a sha256-URL cache with a real UA + 429/5xx backoff,
+then imports with per-file rights (imageinfo extmetadata or forced) + a
+provenance row (`harvested_by='ae fetch'`, source url). Not a crawler:
+one source, search → fetch → import; `--root`/`--out` follow the import
+contract (out_dir under the root).
 
 **Deposit.** Triage first (SKILL.md §Deposit triage), then plan:
 `ae import <files…> --root <R> --dry-run` prints the per-file plan
@@ -292,13 +334,16 @@ same flags (`dropped` as an array argument).
 ## MCP server
 
 Newline-delimited JSON-RPC 2.0 over stdio, protocolVersion `2024-11-05`.
-15 tools: `scan`, `search` (same `{rows, hints, media_hits}` shape as the
-CLI), `get`, `tag` (add/remove + alias_/parent_ actions), `rate`, `relate`,
-`annotate` (meta | text_file), `works` (list/show/add/part_add/merge),
-`import`, `optimize_report`, `optimize_apply`, `stats`, `export_sidecars`,
-`db` (info | reindex_fts | check_fts | gc), `similar` (R12-6 find-similar
-over the cached dHash pairs — R15-3: seed mode enumerates only the
-seed's 8 buckets, same pairs as full mode filtered to the seed).
+17 tools: `scan`, `search` (same `{rows, hints, media_hits, hero_hits,
+db_path, assets}` shape as the CLI; R18 flags: exact/diverse/min_width/
+max_width/min_height/max_height/orient/subject), `get`, `tag` (add/remove
++ alias_/parent_ actions), `rate`, `relate`, `annotate` (meta | text_file),
+`works` (list/show/add/part_add/merge), `import`, `optimize_report`,
+`optimize_apply`, `stats`, `export_sidecars`, `db` (info | reindex_fts |
+check_fts | gc), `similar` (R12-6 find-similar over the cached dHash
+pairs — R15-3: seed mode enumerates only the seed's 8 buckets, same
+pairs as full mode filtered to the seed), `doctor` (R18 P0-5 — the same
+payload as `ae doctor --json`), `fetch` (R18 §2.8 — the Commons adapter).
 `tools/call` → `{content:[{type:"text", text:<json>}]}`; tool errors →
 `isError:true`; **unknown argument keys → `isError`**; unknown method →
 `-32601`; bad JSON line → `-32700`. CLI-only commands (no tool): root/init/

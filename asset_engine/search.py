@@ -50,6 +50,7 @@ from collections import defaultdict
 
 from . import db as dbmod
 from . import extract as extract_mod
+from . import near as near_mod
 from . import rules
 from .model import norm_tag, split_tag
 
@@ -243,11 +244,13 @@ _HIT_FILTER_KEYS = ("category", "kind", "exclude_kind", "media", "hero",
                     "subtype", "topic", "project", "status", "lifecycle",
                     "rating_min", "min_bytes", "max_bytes", "has_dims",
                     "root", "license", "publishable", "tags", "tag_not",
-                    "tag_ns", "curated")
+                    "tag_ns", "curated",
+                    "min_width", "max_width", "min_height", "max_height",
+                    "orient")
 
 
 def _hit_count(conn: sqlite3.Connection, kinds, *, query=None,
-               substring=False, expand=False, curated=False,
+               substring=False, expand=False, exact=False, curated=False,
                hero_curated=False, **filters) -> int:
     """Count of `kinds` over the FULL hit set (same filters + query terms,
     no pagination) — media_hits (R14-1) and hero_hits (R17-1) share this.
@@ -258,7 +261,7 @@ def _hit_count(conn: sqlite3.Connection, kinds, *, query=None,
     conds, params = _filter_where(conn, **{
         k: v for k, v in filters.items() if k in _HIT_FILTER_KEYS})
     fts_conds, group_parts, like_parts, _, _ = _query_groups(
-        conn, query, substring, expand)
+        conn, query, substring, expand, exact)
     cond_sql, ps = [], []
     if group_parts:
         cond_sql += [s for s, _, _ in group_parts]
@@ -290,23 +293,23 @@ def _hit_count(conn: sqlite3.Connection, kinds, *, query=None,
 
 
 def media_hits(conn: sqlite3.Connection, *, query=None, substring=False,
-               expand=False, **filters) -> int:
+               expand=False, exact=False, **filters) -> int:
     """R14-1: count of MEDIA_KINDS hits over the FULL hit set — the
     zero-media hint must not lie about the page when the media hits are
     ranked below it."""
     return _hit_count(conn, MEDIA_KINDS, query=query, substring=substring,
-                      expand=expand, **filters)
+                      expand=expand, exact=exact, **filters)
 
 
 def hero_hits(conn: sqlite3.Connection, *, query=None, substring=False,
-              expand=False, **filters) -> int:
+              expand=False, exact=False, **filters) -> int:
     """R17-1/R17-4: count of CURATED hero rows over the full set — 'of 340
     media hits only 1 is real material'. R18-1: the count carries the
     curation signal, so hash-named SVG caches stop inflating it (a query
     whose terms only match bulk-export paths reports 0 heroes, which is
     exactly the hint that tells the agent to fetch externally)."""
     return _hit_count(conn, HERO_KINDS, query=query, substring=substring,
-                      expand=expand, hero_curated=True, **filters)
+                      expand=expand, exact=exact, hero_curated=True, **filters)
 
 
 def search_response(conn: sqlite3.Connection, **filters) -> dict:
@@ -322,6 +325,16 @@ def search_response(conn: sqlite3.Connection, **filters) -> dict:
     pgate = _preset_gate(filters)
     mh = media_hits(conn, **filters) if (gate or (preset and pgate)) else None
     hh = hero_hits(conn, **filters) if (preset and pgate) else None
+    hints: list[str] = []
+    # R18 P0-4: the identity line goes first — "the environment is the
+    # first filter" (a manual init once persisted a /tmp db and every
+    # search on the machine returned 0 rows for two rounds)
+    try:
+        dbp = conn.execute("PRAGMA database_list").fetchone()[2]
+        n = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+        hints.append(f"using db {dbp} ({n} assets)")
+    except sqlite3.Error:
+        pass
     # R16-1: the hint also fires on ZERO rows (media_hint's rows==[]
     # branch) — the gate is query+shape, not "counts exist"
     hint = (media_hint(filters.get("query"), rows, mh, hh,
@@ -330,8 +343,128 @@ def search_response(conn: sqlite3.Connection, **filters) -> dict:
                        exclude_kind=filters.get("exclude_kind"),
                        tags=filters.get("tags"))
             if (filters.get("query") and (gate or pgate)) else None)
-    return {"rows": rows, "hints": [hint] if hint else [],
+    if hint:
+        hints.append(hint)
+    # R18 P2 (agent feedback ⑩): zero-row guidance beyond the generic
+    # branch — the top tags/categories of the corpus + --expand advice.
+    # Same gate as media_hint: kind/category shapes carry their own
+    # semantics and stay quiet.
+    if not rows and filters.get("query") and (gate or pgate):
+        extra: list[str] = []
+        top = [r["name"] for r in conn.execute(
+            "SELECT t.name FROM asset_tags at JOIN tags t ON t.tag_id=at.tag_id "
+            "GROUP BY at.tag_id ORDER BY COUNT(*) DESC, t.name LIMIT 5")]
+        if top:
+            extra.append("top tags: " + ", ".join(top))
+        cats = [r["category"] for r in conn.execute(
+            "SELECT category FROM assets WHERE category IS NOT NULL "
+            "GROUP BY category ORDER BY COUNT(*) DESC LIMIT 3")]
+        if cats:
+            extra.append("categories: " + ", ".join(cats))
+        if len(filters["query"].split()) == 1 and not filters.get("expand"):
+            extra.append("single term — try --expand")
+        if extra:
+            hints.append("zero rows — " + "; ".join(extra))
+    return {"rows": rows, "hints": hints,
             "media_hits": mh, "hero_hits": hh}
+
+
+def _hamming(a: int, b: int) -> int:
+    return bin(a ^ b).count("1")
+
+
+def _asset_dhash(conn: sqlite3.Connection, asset_id: int,
+                 path: str | None) -> int | None:
+    """meta.dhash when cached, else compute from the file (raster exts
+    only) — scan does not precompute dhash; `ae near` computes on demand."""
+    r = conn.execute("SELECT meta FROM assets WHERE asset_id=?",
+                     (asset_id,)).fetchone()
+    try:
+        meta = json.loads(r["meta"]) if r and r["meta"] else {}
+    except (ValueError, TypeError):
+        meta = {}
+    v = meta.get("dhash") if isinstance(meta, dict) else None
+    if isinstance(v, int):
+        return v
+    if path and os.path.splitext(path)[1].lower() in near_mod.IMAGE_EXTS \
+            and os.path.exists(path):
+        try:
+            return near_mod.dhash(path)
+        except Exception:
+            return None
+    return None
+
+
+def _dedupe_by_dhash(conn: sqlite3.Connection, rows: list[dict],
+                     threshold: int = 5) -> list[dict]:
+    """R18 P1 (--diverse, agent feedback ⑥): greedy near-dup removal in
+    rank order — a row whose dHash sits within `threshold` of an
+    already-kept row is dropped (the `ae similar` distance), so #50/#52/
+    #53 same-scene crops stop flooding one page. Rows without a dhash
+    (non-raster) always stay. Page-scoped, not full-set."""
+    kept: list[int] = []
+    out: list[dict] = []
+    for row in rows:
+        d = _asset_dhash(conn, row["asset_id"], row.get("path"))
+        if d is None or not any(_hamming(d, k) <= threshold for k in kept):
+            if d is not None:
+                kept.append(d)
+            out.append(row)
+    return out
+
+
+def _attach_why(conn: sqlite3.Connection, out: list[dict], all_terms: list[str],
+                bodies: dict, syn_map: dict | None) -> None:
+    """R18 P1 (agent feedback ②): per-row `why` — which field, tag,
+    description or synonym produced the hit. "score -26 vs -61" is not
+    agent-consumable; the reason list is. `curated` rides along as a row
+    field (the hydration SELECT computes it)."""
+    ids = [r["asset_id"] for r in out]
+    qmarks = ",".join("?" * len(ids))
+    desc_by: dict[int, str] = {}
+    for r in conn.execute(
+            f"SELECT asset_id, meta FROM assets WHERE asset_id IN ({qmarks})", ids):
+        try:
+            meta = json.loads(r["meta"]) if r["meta"] else {}
+        except (ValueError, TypeError):
+            meta = {}
+        if isinstance(meta, dict):
+            desc_by[r["asset_id"]] = json.dumps(
+                [meta.get("manifest_desc"), meta.get("okf")], ensure_ascii=False)
+    terms_l = [t.casefold() for t in all_terms]
+    for row in out:
+        aid = row["asset_id"]
+        why: list[str] = []
+        path_l = (row.get("path") or "").casefold()
+        body_l = (bodies.get(aid) or "").casefold()
+        desc_l = desc_by.get(aid, "").casefold()
+        tags = row.get("tags") or []
+        tags_l = [(tg or "").casefold() for tg in tags]
+        for tl in terms_l:
+            if not tl:
+                continue
+            for tg, tgl in zip(tags, tags_l):
+                if tl in tgl or tgl in tl:
+                    why.append(f"tag:{tg}")
+                    break
+        if syn_map:
+            for orig, syns in syn_map.items():
+                for s in syns:
+                    sl = s.casefold()
+                    if (any(sl in x for x in (body_l, path_l, desc_l))
+                            or any(sl in tgl for tgl in tags_l)):
+                        why.append(f"synonym:{orig}→{s}")
+                        break
+        if any(tl and tl in path_l for tl in terms_l):
+            why.append("path")
+        if any(tl and tl in body_l for tl in terms_l):
+            why.append("body")
+        if desc_l and any(tl and tl in desc_l for tl in terms_l):
+            why.append("desc")
+        if row.get("score") is None:
+            why.append("like")
+        seen: set = set()
+        row["why"] = [w for w in why if not (w in seen or seen.add(w))]
 
 
 def media_hint(query, rows, media_hits: int | None,
@@ -626,7 +759,7 @@ def _mk_snippet(body: str | None, terms: list[str], width: int = 140) -> str:
 
 def _validate_filters(conn: sqlite3.Connection, *, root, category, kind, subtype,
                       topic, project, status, lifecycle, license,
-                      exclude_kind=None) -> None:
+                      exclude_kind=None, orient=None) -> None:
     """Enum-ish filters fail loudly on typos instead of returning empty (P1-11).
     kind/exclude_kind accept lists (D1); a --kind value that names a CATEGORY
     is accepted as one (R13-3: --kind photos ≡ --category photos)."""
@@ -650,10 +783,17 @@ def _validate_filters(conn: sqlite3.Connection, *, root, category, kind, subtype
             ).fetchone()
             if not ok:
                 raise ValueError(f"unknown {col}: {v!r} (no asset carries it)")
-    if license and not conn.execute(
-        "SELECT 1 FROM rights WHERE license=? LIMIT 1", (license,)
-    ).fetchone():
-        raise ValueError(f"unknown license: {license!r}")
+    lics = _as_list(license)
+    if lics and not any(
+            conn.execute(
+                "SELECT 1 FROM rights WHERE license=? LIMIT 1", (v,)
+            ).fetchone() for v in lics):
+        # P1-11 typo guard; a multi-value list tolerates one value the
+        # corpus never used (R18: --license CC0,PD)
+        raise ValueError(f"unknown license: {lics!r}")
+    if orient and orient not in ("portrait", "landscape", "square"):
+        raise ValueError(
+            f"unknown orient: {orient!r} (portrait|landscape|square)")
 
 
 def _filter_where(conn: sqlite3.Connection, *, category=None, kind=None,
@@ -661,7 +801,9 @@ def _filter_where(conn: sqlite3.Connection, *, category=None, kind=None,
                   project=None, status=None, lifecycle=None, rating_min=None,
                   min_bytes=None, max_bytes=None, has_dims=False, root=None,
                   license=None, publishable=False, tags=None, tag_not=None,
-                  tag_ns=None, curated=False) -> tuple[list[str], list]:
+                  tag_ns=None, curated=False,
+                  min_width=None, max_width=None,
+                  min_height=None, max_height=None, orient=None) -> tuple[list[str], list]:
     """The static filter + tag conditions (R10 refactor: shared by search(),
     media_hits(), and search_response() so the hint counts the FULL hit set,
     not the page — R14-1)."""
@@ -722,17 +864,40 @@ def _filter_where(conn: sqlite3.Connection, *, category=None, kind=None,
         params.append(max_bytes)
     if has_dims:
         where.append("a.width IS NOT NULL AND a.height IS NOT NULL")
+    # R18 P1 (agent feedback ⑤): dims/orient filters — pure SQL over the
+    # columns the extractors already fill
+    if min_width is not None:
+        where.append("a.width IS NOT NULL AND a.width>=?")
+        params.append(min_width)
+    if max_width is not None:
+        where.append("a.width IS NOT NULL AND a.width<=?")
+        params.append(max_width)
+    if min_height is not None:
+        where.append("a.height IS NOT NULL AND a.height>=?")
+        params.append(min_height)
+    if max_height is not None:
+        where.append("a.height IS NOT NULL AND a.height<=?")
+        params.append(max_height)
+    if orient == "portrait":
+        where.append("a.width IS NOT NULL AND a.height IS NOT NULL AND a.width<a.height")
+    elif orient == "landscape":
+        where.append("a.width IS NOT NULL AND a.height IS NOT NULL AND a.width>a.height")
+    elif orient == "square":
+        where.append("a.width IS NOT NULL AND a.height IS NOT NULL AND a.width=a.height")
     if root:
         where.append(
             """EXISTS (SELECT 1 FROM locations l2 JOIN roots r2 ON r2.root_id=l2.root_id
                         WHERE l2.asset_id=a.asset_id AND r2.name=?)"""
         )
         params.append(root)
-    if license:
+    lics = _as_list(license)
+    if lics:
+        # R18 P1: multi-value license (comma-joined or repeated)
         where.append(
-            "EXISTS (SELECT 1 FROM rights rt WHERE rt.asset_id=a.asset_id AND rt.license=?)"
+            "EXISTS (SELECT 1 FROM rights rt WHERE rt.asset_id=a.asset_id "
+            f"AND rt.license IN ({','.join('?' * len(lics))}))"
         )
-        params.append(license)
+        params += lics
     if publishable:
         where.append(
             "EXISTS (SELECT 1 FROM rights rt2 WHERE rt2.asset_id=a.asset_id AND rt2.publishable=1)"
@@ -779,7 +944,7 @@ def _filter_where(conn: sqlite3.Connection, *, category=None, kind=None,
 
 
 def _query_groups(conn: sqlite3.Connection, query, substring: bool,
-                  expand: bool) -> tuple[list, list, list, list, list]:
+                  expand: bool, exact: bool = False) -> tuple[list, list, list, list, list]:
     """The query-term conditions (R10 refactor; R12-1): one AND-combined
     group per term. Latin len>=2: probe -> MATCH, miss -> LIKE (P0-1
     semantics). CJK (or --substring): (MATCH OR LIKE) per term. --expand
@@ -799,6 +964,10 @@ def _query_groups(conn: sqlite3.Connection, query, substring: bool,
                 continue
             all_terms.append(tt)
             expr = ('"' + tt.replace('"', '""') + '"*') if len(tt) >= 2 else None  # P0-2
+            if exact and expr:
+                # R18 P1: --exact — token/phrase match without the prefix
+                # wildcard (Francis must not rank francisco-rizi first)
+                expr = expr[:-1]
             probe = None
             if expr:
                 probe = conn.execute(
@@ -827,7 +996,9 @@ def _query_groups(conn: sqlite3.Connection, query, substring: bool,
                 group_parts.append(("(" + " OR ".join(g) + ")", gp, expr))
             elif probe:
                 fts_conds.append(expr)
-            else:
+            elif not exact:
+                # R18: --exact suppresses the LIKE-only tier for Latin
+                # terms — exact means index tokens, not substrings
                 frag, fp = _like_frag(tt)
                 if syns:
                     extra, xp = [], []
@@ -904,20 +1075,26 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
            exclude_kind=None, media: bool = False, hero: bool = False,
            curated: bool = False,
            substring: bool = False, expand: bool = False,
+           exact: bool = False, diverse: bool = False,
+           min_width: int | None = None, max_width: int | None = None,
+           min_height: int | None = None, max_height: int | None = None,
+           orient: str | None = None,
            limit: int = 20, offset: int = 0) -> list[dict]:
     _validate_filters(conn, root=root, category=category, kind=kind, subtype=subtype,
                       topic=topic, project=project, status=status, lifecycle=lifecycle,
-                      license=license, exclude_kind=exclude_kind)
+                      license=license, exclude_kind=exclude_kind, orient=orient)
     conds, params = _filter_where(
         conn, category=category, kind=kind, exclude_kind=exclude_kind, media=media,
         hero=hero, curated=curated,
         subtype=subtype, topic=topic, project=project, status=status,
         lifecycle=lifecycle, rating_min=rating_min, min_bytes=min_bytes,
         max_bytes=max_bytes, has_dims=has_dims, root=root, license=license,
-        publishable=publishable, tags=tags, tag_not=tag_not, tag_ns=tag_ns)
+        publishable=publishable, tags=tags, tag_not=tag_not, tag_ns=tag_ns,
+        min_width=min_width, max_width=max_width,
+        min_height=min_height, max_height=max_height, orient=orient)
 
     fts_conds, group_parts, like_parts, all_terms, desc_phrases = _query_groups(
-        conn, query, substring, expand)
+        conn, query, substring, expand, exact)
 
     # R17-1: the media/hero preset multiplies hero rows' scores by 2 —
     # negative bm25 -> more negative -> ranked higher (Paris: photo 54
@@ -1018,6 +1195,7 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
     ids = [p["asset_id"] for p in page]
 
     # snippets for the final page only, from texts.body (P2-15)
+    bodies: dict = {}
     if ids and all_terms:
         qmarks = ",".join("?" * len(ids))
         bodies = {
@@ -1040,6 +1218,7 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
                 f"""SELECT a.asset_id, a.sha256, a.bytes, a.ext, a.category, a.kind, a.subtype,
                            a.topic, a.project, a.status, a.lifecycle, a.rating,
                            a.width, a.height, a.duration_ms,
+                           ({_CURATED_COND}) AS curated,
                            COALESCE((SELECT l.path FROM locations l WHERE l.asset_id=a.asset_id AND l.is_primary=1 LIMIT 1),
                                     (SELECT l.path FROM locations l WHERE l.asset_id=a.asset_id ORDER BY l.location_id LIMIT 1), '') AS path
                       FROM assets a WHERE a.asset_id IN ({qmarks})""",
@@ -1062,6 +1241,13 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
             row["score"] = p["score"]
             row["snippet"] = p["snippet"]
             out.append(row)
+    if diverse and out:
+        # R18 P1: --diverse — near-dup rows fold out in rank order (rows
+        # carry their path, so the dHash can be computed on demand)
+        out = _dedupe_by_dhash(conn, out)
+    if out and all_terms:
+        _attach_why(conn, out, all_terms, bodies,
+                    {t: expand_terms(conn, t) for t in all_terms} if expand else None)
     return out
 
 

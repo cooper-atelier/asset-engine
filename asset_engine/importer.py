@@ -465,7 +465,12 @@ def checkout_paths(conn: sqlite3.Connection, refs: list[str], to: str,
             "credit": rights["credit"] if rights else None,
         })
         if work_id is not None:
-            adopt_mod.work_part_add(conn, work_id, aid, role)
+            # R18 P2 (agent feedback ⑥): the consumption trail — the work
+            # part note names the checkout, so `works report` can show
+            # what was actually used and where it went
+            adopt_mod.work_part_add(
+                conn, work_id, aid, role,
+                note=f"used_for {now_iso()} -> {to}")
     conn.commit()
     if credits and items:
         credits = os.path.abspath(os.path.expanduser(credits))

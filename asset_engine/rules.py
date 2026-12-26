@@ -131,14 +131,22 @@ SYNONYMS: dict[str, list[str]] = {
 }
 
 
+def config_dir() -> str:
+    """R18 P0-1: XDG_CONFIG_HOME first — tests/containers/CI can isolate
+    the config (and synonyms) without touching the real $HOME."""
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
+        os.path.expanduser("~"), ".config")
+    return os.path.join(base, "asset-engine")
+
+
 def synonyms() -> dict[str, list[str]]:
-    """SYNONYMS merged with ~/.config/asset-engine/synonyms.json (agent
+    """SYNONYMS merged with <config_dir>/synonyms.json (agent
     feedback ③: the 22-pair starter is a floor, not a ceiling). Same
     shape — term -> [synonyms]; user entries extend (never replace) the
     built-ins. `ae tag alias add` is the per-tag alternative. Broken or
     missing files degrade to the built-ins."""
     merged = {k: list(v) for k, v in SYNONYMS.items()}
-    path = os.path.expanduser("~/.config/asset-engine/synonyms.json")
+    path = os.path.join(config_dir(), "synonyms.json")
     try:
         with open(path, encoding="utf-8") as f:
             user = json.load(f)

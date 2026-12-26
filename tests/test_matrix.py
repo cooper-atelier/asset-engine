@@ -43,8 +43,12 @@ def test_write_readback_matrix(env, capsys):
 
     # ---- tag remove -> gone -------------------------------------------
     run("tag", "remove", fig, "matrix-tag")
-    assert run("search", "--tag", "matrix-tag", "--json") == {
-        "rows": [], "hints": [], "media_hits": None, "hero_hits": None}
+    gone = run("search", "--tag", "matrix-tag", "--json")
+    # R18 P0-4: rows/hits as before, plus the db identity keys and the
+    # identity hint line
+    assert gone["rows"] == [] and gone["media_hits"] is None
+    assert gone["hero_hits"] is None
+    assert gone["db_path"] and gone["assets"] == n_assets
 
     # ---- alias add -> search --tag <alias> + --tag-not (R5-1) ----------
     run("tag", "add", fig, "style:gothic")

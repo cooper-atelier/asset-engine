@@ -65,6 +65,12 @@ _TOOLS = [
             "min_bytes": {"type": "integer"}, "max_bytes": {"type": "integer"},
             "publishable": {"type": "boolean"},
             "has_dims": {"type": "boolean"},
+            "exact": {"type": "boolean"}, "diverse": {"type": "boolean"},
+            "min_width": {"type": "integer"}, "max_width": {"type": "integer"},
+            "min_height": {"type": "integer"}, "max_height": {"type": "integer"},
+            "orient": {"type": "string",
+                       "enum": ["portrait", "landscape", "square"]},
+            "subject": {"type": ["string", "array"], "items": {"type": "string"}},
             "limit": {"type": "integer"}, "offset": {"type": "integer"},
         }),
     },
@@ -181,6 +187,27 @@ _TOOLS = [
         }),
     },
     {
+        "name": "doctor",
+        "description": "Environment + db health report (R18 P0-5): db_path + resolution source, roots with location counts, assets/locations, curated coverage, FTS drift (check_fts), last_seen, config file contents, shim status — 'which db am I in, is it healthy'.",
+        "inputSchema": _schema({}),
+    },
+    {
+        "name": "fetch",
+        "description": "Wikimedia Commons search -> download (sha256-URL cache, real UA + 429/5xx backoff) -> import into out_dir with per-file rights (imageinfo extmetadata or forced license/credit) + a provenance row (R18 §2.8). Not a crawler: one source, image search -> fetch -> import. width snaps to the standard table (1280/960/500/330).",
+        "inputSchema": _schema({
+            "query": {"type": "string"},
+            "limit": {"type": "integer"},
+            "width": {"type": "integer"},
+            "out_dir": {"type": "string"},
+            "cache_dir": {"type": "string"},
+            "license": {"type": "string"},
+            "credit": {"type": "string"},
+            "role": {"type": "string"},
+            "work_id": {"type": "integer"},
+            "root": {"type": "string"},
+        }, ["query"]),
+    },
+    {
         "name": "db",
         "description": "db info | reindex_fts | check_fts | gc — check_fts audits DB<->FTS drift per tag (R15-1); gc collects superseded-missing assets older than days days (dry_run previews with the same output shape).",
         "inputSchema": _schema({
@@ -212,12 +239,41 @@ def _tool_scan(conn, args):
 
 def _tool_search(conn, args):
     keys = ("query", "tags", "tag_ns", "tag_not", "category", "kind", "exclude_kind",
-            "media", "hero", "curated", "substring", "expand", "subtype", "topic",
+            "media", "hero", "curated", "substring", "expand", "exact", "diverse",
+            "subtype", "topic",
             "project", "root", "license", "status", "lifecycle", "rating_min", "min_bytes",
-            "max_bytes", "has_dims", "publishable", "limit", "offset")
+            "max_bytes", "has_dims", "publishable", "min_width", "max_width",
+            "min_height", "max_height", "orient", "limit", "offset")
+    kw = {k: args[k] for k in keys if k in args}
+    # R18 P2: subject = --tag subject:X convenience (same merge as the CLI)
+    subj = args.get("subject")
+    if subj:
+        if isinstance(subj, str):
+            subj = [subj]
+        kw["tags"] = list(kw.get("tags") or []) + [f"subject:{s}" for s in subj]
     # R14-5: one shape for CLI --json and MCP — {rows, hints, media_hits,
-    # hero_hits}
-    return search_mod.search_response(conn, **{k: args[k] for k in keys if k in args})
+    # hero_hits}; R18 P0-4: the db identity rides along on both surfaces
+    resp = search_mod.search_response(conn, **kw)
+    resp["db_path"] = conn.execute("PRAGMA database_list").fetchone()[2]
+    resp["assets"] = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+    return resp
+
+
+def _tool_doctor(conn, args):
+    from . import cli as cli_mod  # lazy: cli must not import mcp at module level
+    return cli_mod._doctor_payload(conn)
+
+
+def _tool_fetch(conn, args):
+    from . import fetch as fetch_mod
+    return fetch_mod.fetch(
+        conn, args["query"],
+        limit=args.get("limit", 10), width=args.get("width", 1280),
+        out_dir=args.get("out_dir", "fetch-out"),
+        cache_dir=args.get("cache_dir"),
+        license_=args.get("license"), credit=args.get("credit"),
+        role=args.get("role", "source"), work_id=args.get("work_id"),
+        root=args.get("root"))
 
 
 def _tool_similar(conn, args):
@@ -440,6 +496,8 @@ TOOL_FUNCS = {
     "export_sidecars": _tool_export_sidecars,
     "db": _tool_db,
     "similar": _tool_similar,
+    "doctor": _tool_doctor,
+    "fetch": _tool_fetch,
 }
 
 

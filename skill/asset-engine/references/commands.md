@@ -20,11 +20,19 @@ ae search [--query T] [--tag T]… [--tag-ns NS] [--tag-not T]… [--category C]
           [--subtype S] [--topic T] [--project P] [--root R] [--license L] [--status S]
           [--lifecycle L] [--rating-min R] [--min-bytes N] [--max-bytes N] [--has-dims]
           [--publishable] [--curated] [--exclude-kind K] [--media] [--hero]
-          [--substring] [--expand] [--limit N] [--offset N] [--json]
+          [--substring] [--expand] [--exact] [--diverse] [--subject T]…
+          [--min-width N] [--max-width N] [--min-height N] [--max-height N]
+          [--orient portrait|landscape|square]
+          [--sheet FILE] [--cols N] [--thumb PX] [--limit N] [--offset N] [--json]
           # --media: photo/plate/image/vector/animation/video/font/music with the
           # x2 prior on CURATED hero rows (R17-1/R18-1); --hero: photo/plate/
           # vector only; --curated: tag ∨ description ∨ rating (R18-2);
-          # --json -> {rows, hints, media_hits, hero_hits}
+          # --exact: FTS token match, no prefix wildcard (Francis ≠ Francisco);
+          # --diverse: fold dHash near-dups out in rank order; --subject: the
+          # subject-namespace tag filter; --license accepts comma-joined values;
+          # --sheet: render the result page as a contact sheet (dims+why labels);
+          # --json -> {rows, hints, media_hits, hero_hits, db_path, assets}
+          # rows carry why ([tag:x, path, …]) + curated; hints[0] = db identity
 ae get <ref> [--json]
 ae path <ref> [--json]
 ae tags [--namespace NS] [--query T] [--asset <ref>] [--json]
@@ -34,9 +42,10 @@ ae tag parent add <child> <parent> | parent remove <child> <parent> | parent lis
 ae rate <ref> <value> [--note S] [--json]
 ae relate <src-ref> <dst-ref> <type> [--note S] [--force] [--json]
 ae annotate <ref> --meta '<json>' | --meta-file <path> | --text-file <path> [--json]
-ae works list [--kind K] | works add <title> [--kind project] [--dir P] [--root R]
+ae works list [--kind K] | works add <title> [--kind project|episode] [--dir P] [--root R]
 ae works show <id> | works part add <work-id> <ref> --role R [--position N] [--note S]
 ae works merge <keep-id> <into-id> [--json]
+ae works report <id> [--json]        # per-role part coverage (slots)
 ae collections list|add|remove | collections asset add|rm <coll-id-or-name> <ref> [--json]
 ae optimize report [--rule NAME]… [--json]
 ae optimize apply <run-id> [--rule NAME]… [--action A]… [--quarantine-dir D] [--yes] [--json]
@@ -57,6 +66,12 @@ ae export-sidecars [--root R] [--out DIR] [--dry-run] [--only-tagged] [--skip-ki
 ae import-sidecars [--root R] [--out DIR] [--dry-run] [--json]
 ae db info | db reindex-fts [--json] | db check-fts [--json]
           | db gc [--days N] [--dry-run] [--json]
+ae doctor [--json]                   # db identity + source, roots, counts,
+                                     # curated coverage, FTS drift, config, shim
+ae fetch --query T [--source commons] [--limit N] [--width N] [--out DIR]
+         [--cache DIR] [--license L] [--credit C] [--role R] [--work ID]
+         [--root R] [--json]         # Commons adapter: search -> cache +
+                                     # backoff -> import with rights/provenance
 ae sheet <refs…> | sheet --refs <refs…> [--category C] [--kind K] [--query Q]
           [--limit N] [--cols N] [--thumb PX] --out FILE [--json]
 ae init [--db PATH] [--no-save-config] [--json]   # saves db = <path> to

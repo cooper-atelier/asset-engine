@@ -1,43 +1,75 @@
 #!/bin/sh
 # Global shim: run `ae` from any directory against this checkout.
-# DB resolution: --db > AE_DB > ~/.config/asset-engine/config > walk-up.
-# The shim defaults AE_DB to this checkout's data/assets.db when nothing
-# else is configured, so `bin/ae` works from any cwd without `ae init`
-# having been run here. For a truly global `ae`: uv tool install -e <repo>.
+# DB resolution: --db > AE_DB > config (XDG-aware) > walk-up.
+# The shim defaults AE_DB to this checkout's data/assets.db when no
+# VALID config points elsewhere, so `bin/ae` works from any cwd without
+# `ae init` having been run here. For a truly global `ae`:
+# uv tool install -e <repo>.
 #
 # R19-1: `uv run --project` (not `--directory`) — --directory chdirs into
-# the checkout, so relative --db/--to/--credits/--out/--report args would
-# land inside the engine repo. --project keeps the caller's cwd.
-# R19-2: the implicit AE_DB default is announced on stderr whenever the
-# command might write to the DB (read-only commands stay quiet), so an
-# `import` from another project can't silently land in the checkout DB.
-# An explicit --db overrides the default, so it skips the hint.
+# the checkout, so relative --db/--to/--credits/--out args would land
+# inside the engine repo. --project keeps the caller's cwd.
+# R19-2: the implicit default is announced on stderr when the command
+# might write to the DB (read-only commands stay quiet).
+# R18 P0-6: "no valid config" replaces "no config file" — a config whose
+# db path is missing or not a sqlite file no longer suppresses the
+# default; and db info/check-fts, tags, works list/report/show, and
+# collections list join the read-only whitelist (the write-hint on
+# `db info` was pure noise).
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-if [ -z "$AE_DB" ] && [ ! -f "$HOME/.config/asset-engine/config" ] \
-        && [ -f "$REPO/data/assets.db" ]; then
+
+# --- first non-flag arg = command, second = subcommand (for --db X cmd) ---
+cmd=""
+sub=""
+prev_flag=0
+explicit_db=0
+for arg in "$@"; do
+    if [ "$prev_flag" = 1 ]; then prev_flag=0; continue; fi
+    case "$arg" in
+        --db) prev_flag=1; explicit_db=1; continue ;;
+        --db=*) explicit_db=1; continue ;;
+        --*) continue ;;
+    esac
+    if [ -z "$cmd" ]; then cmd="$arg"; else sub="$arg"; break; fi
+done
+
+# --- config validity (R18 P0-6): file exists AND its db is a sqlite file ---
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}/asset-engine/config"
+cfg_db=""
+if [ -f "$cfg" ]; then
+    cfg_db="$(sed -n 's/^db[[:space:]]*=[[:space:]]*//p' "$cfg" | tail -1)"
+fi
+cfg_valid=1
+if [ -n "$cfg_db" ]; then
+    case "$cfg_db" in
+        ~/*) cfg_db="$HOME/${cfg_db#\~/}" ;;
+    esac
+    [ -f "$cfg_db" ] && head -c 15 "$cfg_db" 2>/dev/null | grep -q "SQLite format 3" \
+        || cfg_valid=0
+else
+    cfg_valid=0   # no config file, or no db line
+fi
+
+if [ -z "$AE_DB" ] && [ "$cfg_valid" = 0 ] && [ -f "$REPO/data/assets.db" ] \
+        && [ "$explicit_db" = 0 ]; then
+    # no valid config and no explicit --db: default to the checkout DB and
+    # announce it when the command might write (read-only stays quiet)
     AE_DB="$REPO/data/assets.db"
     export AE_DB
-    CMD=""
-    explicit_db=""
-    skip_next=""
-    for a in "$@"; do
-        if [ -n "$skip_next" ]; then skip_next=""; continue; fi
-        case "$a" in
-            --db)   explicit_db=1; skip_next=1 ;;
-            --db=*) explicit_db=1 ;;
-            -*)     ;;
-            *)      [ -z "$CMD" ] && CMD="$a" ;;
-        esac
-    done
-    if [ -z "$explicit_db" ]; then
-        case "$CMD" in
-            search|get|sheet|near|similar|report|stats|preview|export|\
-export-okf|export-sidecars|checkout|facets|path|version|help|"")
-                ;;  # read-only against the DB: quiet
-            *)
-                echo "ae: shim default AE_DB=$AE_DB (this checkout) — pass --db or set AE_DB to target another DB" >&2
-                ;;
-        esac
+    case "$cmd" in
+        db)
+            case "$sub" in info|check-fts|"") ;; *) write=1 ;; esac ;;
+        works)
+            case "$sub" in list|report|show|"") ;; *) write=1 ;; esac ;;
+        collections)
+            case "$sub" in list|"") ;; *) write=1 ;; esac ;;
+        search|get|path|tags|sheet|near|similar|report|stats|preview|\
+export|export-okf|export-sidecars|doctor|version|help|"")
+            ;;
+        *) write=1 ;;
+    esac
+    if [ -n "$write" ]; then
+        echo "ae: shim default AE_DB=$AE_DB (this checkout) — pass --db or set AE_DB to target another DB" >&2
     fi
 fi
 exec uv run --project "$REPO" ae "$@"

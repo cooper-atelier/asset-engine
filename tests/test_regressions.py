@@ -20,6 +20,7 @@ from asset_engine import adopt
 from asset_engine import cli as cli_mod
 from asset_engine import db as dbmod
 from asset_engine import extract as extract_mod
+from asset_engine import fetch as fetch_mod
 from asset_engine import importer as importer_mod
 from asset_engine import mcp as mcp_mod
 from asset_engine import near as near_mod
@@ -940,17 +941,24 @@ PARITY_MAP = {
     "export_sidecars": [["export-sidecars"]],
     "db": [["db", "gc"]],
     "similar": [["similar"]],
+    "doctor": [["doctor"]],
+    "fetch": [["fetch"]],
 }
 # dests intentionally CLI-only (schema has no counterpart; reason inline)
 PARITY_EXC = {
     "scan": {"all"},                     # MCP roots=[] scans all roots
     "annotate": {"meta_file"},           # filesystem input; MCP takes the object
     "optimize_apply": {"yes"},           # tty confirmation; MCP has no tty
+    "search": {"sheet", "cols", "thumb"},  # R18: sheet renders a FILE; MCP
+                                           # agents read rows and `get`
+    "fetch": {"source", "out", "cache"},   # MCP pins commons; out/cache_dir
+                                           # are renamed there
 }
 # CLI dest renamed in the MCP schema
 PARITY_RENAME = {
     "works": {"root": "root_id"},
     "import": {"work": "work_id", "license_": "license"},
+    "fetch": {"work": "work_id"},
 }
 
 
@@ -1087,17 +1095,21 @@ def test_d1_media_hint_and_flags(env):
     scan_mod.scan(env.conn, roots=["corpus"])
     resp = search_mod.search_response(env.conn, query="拱顶", limit=100)
     assert resp["media_hits"] == 0
-    assert resp["hints"] and "0 media hits" in resp["hints"][0]
+    actions = [h for h in resp["hints"] if not h.startswith("using db")]
+    assert actions and "0 media hits" in actions[0]
     # R13/R17: the media preset now COMPUTES the counts (the gate used to
     # exclude it) — 0 media under the preset is the R17-4a shape: the
     # corpus lacks the subject, fetch externally
     resp2 = search_mod.search_response(env.conn, query="拱顶", media=True, limit=100)
     assert resp2["media_hits"] == 0 and resp2["hero_hits"] == 0
-    assert resp2["hints"] and "fetch externally" in resp2["hints"][0]
-    # the gate still closes for category/kind filters
+    actions2 = [h for h in resp2["hints"] if not h.startswith("using db")]
+    assert actions2 and "fetch externally" in actions2[0]
+    # the gate still closes for category/kind filters (R18 P0-4: the db
+    # identity line always rides along; the ACTION hints stay empty)
     resp3 = search_mod.search_response(env.conn, query="拱顶", kind=["image"],
                                        limit=100)
-    assert resp3["media_hits"] is None and resp3["hints"] == []
+    assert resp3["media_hits"] is None
+    assert [h for h in resp3["hints"] if not h.startswith("using db")] == []
     mrows = search_mod.search(env.conn, media=True, limit=200)
     assert mrows and all(r["kind"] in search_mod.MEDIA_KINDS for r in mrows)
     assert search_mod.media_hint("拱顶", mrows, 0, None, category=None,
@@ -1177,6 +1189,12 @@ def test_r19_4_init_json_absolute_config(env, tmp_path, monkeypatch):
     with contextlib.redirect_stdout(io.StringIO()):
         assert cli_mod.main(["init", "--db", "./rel.db", "--json"]) == 0
     assert (elsewhere / "rel.db").exists()
+    # R18 P0-2: seed rel.db with an asset so the later cross-cwd stats
+    # resolve through the config (temp + 0 assets would fall back)
+    (elsewhere / "seed.txt").write_text("x", encoding="utf-8")
+    assert cli_mod.main(["root", "add", "--db", "./rel.db", "seed",
+                         str(elsewhere)]) == 0
+    assert cli_mod.main(["scan", "--db", "./rel.db"]) == 0
     cfg = fakehome / ".config" / "asset-engine" / "config"
     val = cfg.read_text().split("=", 1)[1].strip()
     assert os.path.isabs(val)                                    # absolute
@@ -1367,12 +1385,15 @@ def test_r14_1_hint_counts_full_set(env):
     assert resp["rows"][0]["asset_id"] == doc
     assert all(r["kind"] not in search_mod.MEDIA_KINDS for r in resp["rows"])
     assert resp["media_hits"] == 1                    # the full set counts the photo
-    assert resp["hints"] and "1 media hits" in resp["hints"][0]
+    actions = [h for h in resp["hints"] if not h.startswith("using db")]
+    assert actions and "1 media hits" in actions[0]
     mrows = search_mod.search(conn, query="qqzword", media=True, limit=10)
     assert _ids(mrows) == {photo}
-    # no query at all -> no COUNT (gate closed), shape still carries the key
+    # no query at all -> no COUNT (gate closed); R18 P0-4: the db identity
+    # line always rides along, the action hints stay empty
     resp2 = search_mod.search_response(conn, media=True, limit=5)
-    assert resp2["media_hits"] is None and resp2["hints"] == []
+    assert resp2["media_hits"] is None
+    assert [h for h in resp2["hints"] if not h.startswith("using db")] == []
 
 
 def test_r14_2_3_4_adopt_okf(env, tmp_path):
@@ -1561,8 +1582,9 @@ def test_r15_2_tag_filter_zero_media_hint(env, capsys):
     resp = search_mod.search_response(env.conn, query="椭圆", tags=["cathedral"],
                                       limit=20)
     assert resp["rows"] and resp["media_hits"] == 0
-    assert len(resp["hints"]) == 1
-    h = resp["hints"][0]
+    # R18 P0-4: hints[0] is the db identity line, the action hint follows
+    assert len(resp["hints"]) == 2
+    h = resp["hints"][1]
     assert "check-fts" in h and "synonyms.json" in h and "cathedral" in h
     # CLI surface carries the same hint
     assert cli_mod.main(["search", "--query", "椭圆", "--tag", "cathedral",
@@ -1650,13 +1672,16 @@ def test_r16_1_zero_row_hints(env):
     resp = search_mod.search_response(env.conn, query="zzz-nonexistent",
                                       tags=["cathedral"], limit=20)
     assert resp["rows"] == []
-    h = resp["hints"][0]
+    h = [x for x in resp["hints"] if not x.startswith("using db")][0]
     assert "0 rows" in h and "cathedral" in h and "check-fts" in h
     resp2 = search_mod.search_response(env.conn, query="zzz-nonexistent",
                                        limit=20)
     assert resp2["rows"] == []
-    h2 = resp2["hints"][0]
-    assert "synonyms.json" in h2 and "ae import" in h2
+    # R18 P2: the identity line, the generic zero-row hint, AND the
+    # top-tags/categories/--expand guidance all ride along
+    actions2 = [x for x in resp2["hints"] if not x.startswith("using db")]
+    assert "synonyms.json" in actions2[0] and "ae import" in actions2[0]
+    assert any("top tags:" in x for x in actions2)
 
 
 def test_r17_1_hero_prior(env):
@@ -1722,6 +1747,14 @@ def test_r17_3_init_saves_config(tmp_path, monkeypatch, capsys):
     assert cli_mod.main(["init", "--db", db2]) == 0
     cfg = fakehome / ".config" / "asset-engine" / "config"
     assert cfg.exists() and f"db = {db2}" in cfg.read_text()
+    # R18 P0-2: give db2 an asset — a temp db WITH assets is a real
+    # workspace and resolves (warn + keep); only the incident shape
+    # (temp + 0 assets) falls back to walk-up
+    fdir = tmp_path / "files17"
+    fdir.mkdir()
+    (fdir / "a.txt").write_text("x", encoding="utf-8")
+    assert cli_mod.main(["root", "add", "--db", db2, "f17", str(fdir)]) == 0
+    assert cli_mod.main(["scan", "--db", db2]) == 0
     # a second init without --db resolves via the saved config
     assert cli_mod.main(["init"]) == 0
     assert f"db = {db2}" in cfg.read_text()   # line replaced, not doubled
@@ -1803,7 +1836,476 @@ def test_r17_mcp_hero_and_shape(env):
     shape; unknown-key guard still holds."""
     resp = mcp_mod.TOOL_FUNCS["search"](env.conn, {"query": "椭圆",
                                                    "media": True, "limit": 5})
-    assert set(resp) == {"rows", "hints", "media_hits", "hero_hits"}
+    # R18 P0-4: the db identity rides on both surfaces
+    assert set(resp) == {"rows", "hints", "media_hits", "hero_hits",
+                         "db_path", "assets"}
     hero = mcp_mod.TOOL_FUNCS["search"](env.conn, {"query": "椭圆",
                                                    "hero": True, "limit": 5})
     assert all(r["kind"] in search_mod.HERO_KINDS for r in hero["rows"])
+
+
+# ------------------------------------------------------------- R18 (round 18)
+
+def test_r18_xdg_config_isolation(tmp_path, monkeypatch):
+    """R18 P0-1: XDG_CONFIG_HOME isolates config + synonyms (tests,
+    containers, CI never touch the real $HOME)."""
+    xdg = tmp_path / "xdg"
+    fakehome = tmp_path / "home"
+    fakehome.mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    monkeypatch.setenv("HOME", str(fakehome))
+    monkeypatch.setenv("USERPROFILE", str(fakehome))
+    monkeypatch.delenv("AE_DB", raising=False)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    dbp = str(tmp_path / "x.db")
+    assert cli_mod.main(["init", "--db", dbp]) == 0
+    cfg = xdg / "asset-engine" / "config"
+    assert cfg.exists()
+    assert not (fakehome / ".config" / "asset-engine" / "config").exists()
+    # resolution goes through the XDG config — seed an asset first so the
+    # temp db is warn+keep (R18 P0-2), not the fall-back shape
+    fdir = tmp_path / "files"
+    fdir.mkdir()
+    (fdir / "a.txt").write_text("x", encoding="utf-8")
+    assert cli_mod.main(["root", "add", "--db", dbp, "f", str(fdir)]) == 0
+    assert cli_mod.main(["scan", "--db", dbp]) == 0
+    with contextlib.redirect_stderr(io.StringIO()):
+        assert cli_mod.main(["stats", "--json"]) == 0
+    # synonyms.json reads from the same dir
+    (xdg / "asset-engine" / "synonyms.json").write_text(
+        json.dumps({"qqx": ["qqy"]}), encoding="utf-8")
+    assert "qqy" in rules_mod.synonyms()["qqx"]
+
+
+def test_r18_config_validation_fallback(tmp_path, monkeypatch, capsys):
+    """R18 P0-2: the incident shapes fall back to walk-up (missing file,
+    foreign schema, temp db with 0 assets); a temp db WITH assets or a
+    fresh empty db warn and keep."""
+    import sqlite3 as _sq
+    fakehome = tmp_path / "home"
+    fakehome.mkdir()
+    monkeypatch.setenv("HOME", str(fakehome))
+    monkeypatch.setenv("USERPROFILE", str(fakehome))
+    monkeypatch.delenv("AE_DB", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)          # no walk-up target
+    cfgdir = fakehome / ".config" / "asset-engine"
+    cfgdir.mkdir(parents=True)
+    cfg = cfgdir / "config"
+
+    def set_db(p):
+        cfg.write_text(f"db = {p}\n", encoding="utf-8")
+
+    # missing file -> hard fallback, rc 2 (walk-up finds nothing)
+    set_db(str(tmp_path / "gone.db"))
+    assert cli_mod.main(["stats", "--json"]) == 2
+    assert "does not exist" in capsys.readouterr().err
+
+    # foreign schema -> hard fallback
+    foreign = _sq.connect(str(tmp_path / "foreign.db"))
+    foreign.execute("CREATE TABLE foo(x)")
+    foreign.commit()
+    foreign.close()
+    set_db(str(tmp_path / "foreign.db"))
+    assert cli_mod.main(["stats", "--json"]) == 2
+    assert "not an asset-engine db" in capsys.readouterr().err
+
+    # temp + 0 assets (the incident shape) -> hard fallback
+    inc = str(tmp_path / "inc.db")
+    assert cli_mod.main(["init", "--db", inc]) == 0
+    set_db(inc)
+    assert cli_mod.main(["stats", "--json"]) == 2
+    assert "temp directory with 0 assets" in capsys.readouterr().err
+
+    # temp + assets -> soft warn + keep
+    fdir = tmp_path / "files"
+    fdir.mkdir()
+    (fdir / "a.txt").write_text("x", encoding="utf-8")
+    assert cli_mod.main(["root", "add", "--db", inc, "f", str(fdir)]) == 0
+    assert cli_mod.main(["scan", "--db", inc]) == 0
+    assert cli_mod.main(["stats", "--json"]) == 0
+    err = capsys.readouterr().err
+    assert "inside a temp directory" in err and "falling back" not in err
+
+
+def test_r18_init_overwrite_notice(tmp_path, monkeypatch, capsys):
+    """R18 P0-3: a config overwrite names old → new on stderr."""
+    fakehome = tmp_path / "home"
+    fakehome.mkdir()
+    monkeypatch.setenv("HOME", str(fakehome))
+    monkeypatch.setenv("USERPROFILE", str(fakehome))
+    monkeypatch.delenv("AE_DB", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    dba = str(tmp_path / "a.db")
+    assert cli_mod.main(["init", "--db", dba, "--json"]) == 0
+    capsys.readouterr()                       # drain the first init
+    dbb = str(tmp_path / "b.db")
+    assert cli_mod.main(["init", "--db", dbb, "--json"]) == 0
+    err = capsys.readouterr().err
+    assert dba in err and "→" in err          # old path named
+    cfg = (fakehome / ".config" / "asset-engine" / "config").read_text()
+    assert f"db = {dbb}" in cfg and dba not in cfg
+
+
+def test_r18_doctor(env, capsys):
+    """R18 P0-5: doctor — db identity + resolution source, roots,
+    counts, curated coverage, FTS drift, config contents, shim."""
+    assert cli_mod.main(["doctor", "--json", "--db", _db(env)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["db_path"] == _db(env)
+    assert out["db_source"] == "flag"
+    assert out["assets"] >= 1 and out["locations"] >= 1
+    assert "curated_coverage_pct" in out and "fts_drift" in out
+    assert "config" in out and "shim" in out and "roots" in out
+    assert cli_mod.main(["doctor", "--db", _db(env)]) == 0
+    txt = capsys.readouterr().out
+    assert "assets" in txt and "config" in txt
+
+
+def test_r18_why_reasons(env):
+    """R18 P1 (agent feedback ②): per-row why — tag/synonym/path/body/
+    like — plus the curated flag."""
+    (env.root / "qqwhy.md").write_text("uniquebodyterm\n", encoding="utf-8")
+    (env.root / "qqseal.png").write_bytes(_solid_png((11, 22, 33)))
+    scan_mod.scan(env.conn, roots=["corpus"])
+    doc = env.asset_at("qqwhy.md")
+    seal = env.asset_at("qqseal.png")
+    dbmod.add_tag(env.conn, doc, "qqwhytag")
+    dbmod.add_tag(env.conn, seal, "seal")
+    search_mod.refresh_fts(env.conn, [doc, seal])
+
+    row = next(r for r in search_mod.search(env.conn, query="qqwhytag", limit=10)
+               if r["asset_id"] == doc)
+    assert "tag:qqwhytag" in row["why"]
+    assert row["curated"] == 1
+
+    row = next(r for r in
+               search_mod.search(env.conn, query="uniquebodyterm", limit=10)
+               if r["asset_id"] == doc)
+    assert "body" in row["why"]
+
+    fig = env.asset_at("book/fig/fig01.png")
+    row = next(r for r in search_mod.search(env.conn, query="fig01", limit=50)
+               if r["asset_id"] == fig)
+    assert "path" in row["why"]
+
+    # LIKE-only tier -> why carries "like" (substring, not a token)
+    row = next(r for r in search_mod.search(env.conn, query="g01", limit=50)
+               if r["asset_id"] == fig)
+    assert "like" in row["why"]
+
+    # synonym bridge: 印章 --expand -> the seal tag
+    row = next(r for r in
+               search_mod.search(env.conn, query="印章", expand=True, limit=20)
+               if r["asset_id"] == seal)
+    assert any(w.startswith("synonym:印章") for w in row["why"])
+
+
+def test_r18_exact_token(env):
+    """R18 P1: --exact — FTS token match without the prefix wildcard
+    (Francis must not rank francisco-rizi first)."""
+    (env.root / "francis-lecture.md").write_text("Francis lecture\n",
+                                                 encoding="utf-8")
+    (env.root / "francisco-rizi.png").write_bytes(_solid_png((9, 8, 7)))
+    scan_mod.scan(env.conn, roots=["corpus"])
+    fr = env.asset_at("francis-lecture.md")
+    fz = env.asset_at("francisco-rizi.png")
+    rows = search_mod.search(env.conn, query="francis", limit=50)
+    assert any(r["asset_id"] == fz for r in rows)      # prefix leak (baseline)
+    rows2 = search_mod.search(env.conn, query="francis", exact=True, limit=50)
+    ids2 = {r["asset_id"] for r in rows2}
+    assert fz not in ids2 and fr in ids2
+
+
+def test_r18_dims_orient_license(env):
+    """R18 P1 (agent feedback ⑤): dims/orient filters + multi license."""
+    (Image.new("RGB", (100, 400), (10, 20, 30))).save(env.root / "tall.png")
+    (Image.new("RGB", (400, 100), (40, 50, 60))).save(env.root / "wide.png")
+    (Image.new("RGB", (100, 100), (70, 80, 90))).save(env.root / "sq.png")
+    scan_mod.scan(env.conn, roots=["corpus"])
+    tall = env.asset_at("tall.png")
+    env.conn.execute(
+        "INSERT INTO rights(asset_id, license, credit) VALUES(?,?,?)",
+        (tall, "CC0", None))
+    env.conn.commit()
+    conn = env.conn
+    ids_p = {r["asset_id"] for r in search_mod.search(conn, orient="portrait",
+                                                      limit=200)}
+    ids_l = {r["asset_id"] for r in search_mod.search(conn, orient="landscape",
+                                                      limit=200)}
+    ids_s = {r["asset_id"] for r in search_mod.search(conn, orient="square",
+                                                      limit=200)}
+    assert tall in ids_p and tall not in ids_l
+    assert env.asset_at("wide.png") in ids_l
+    assert env.asset_at("sq.png") in ids_s
+    w = {r["asset_id"] for r in search_mod.search(conn, min_width=200,
+                                                  limit=200)}
+    assert env.asset_at("wide.png") in w and tall not in w
+    h = {r["asset_id"] for r in search_mod.search(conn, max_height=200,
+                                                  limit=200)}
+    assert tall not in h
+    lic = {r["asset_id"] for r in search_mod.search(conn, license="CC0",
+                                                    limit=200)}
+    assert tall in lic
+    lic2 = {r["asset_id"] for r in search_mod.search(conn, license="CC0,PD",
+                                                     limit=200)}
+    assert tall in lic2
+    with pytest.raises(ValueError):
+        search_mod.search(conn, orient="diagonal", limit=5)
+
+
+def test_r18_diverse(env):
+    """R18 P1 (--diverse): near-dup rows fold out in rank order."""
+    (env.root / "dv-a.png").write_bytes(_half_dark_png(False))
+    (env.root / "dv-b.png").write_bytes(_half_dark_png(True))   # distance 1
+    im = Image.new("L", (64, 64), 0)
+    for i in range(64):
+        for j in range(64):
+            im.putpixel((i, j), 255 - (i * 4) % 256)
+    im.save(env.root / "dv-c.png")                             # distinct dHash
+    scan_mod.scan(env.conn, roots=["corpus"])
+    a, b = env.asset_at("dv-a.png"), env.asset_at("dv-b.png")
+    c = env.asset_at("dv-c.png")
+    for aid in (a, b, c):
+        dbmod.add_tag(env.conn, aid, "dvtest")
+    search_mod.refresh_fts(env.conn, [a, b, c])
+    rows = search_mod.search(env.conn, query="dvtest", limit=10)
+    assert {r["asset_id"] for r in rows} == {a, b, c}
+    rows2 = search_mod.search(env.conn, query="dvtest", diverse=True, limit=10)
+    ids2 = {r["asset_id"] for r in rows2}
+    assert c in ids2
+    assert len(ids2) == 2 and (a in ids2) != (b in ids2)  # one of the pair folds
+
+
+def test_r18_search_sheet(env, tmp_path, capsys):
+    """R18 P1 (agent feedback ⑦): search --sheet renders the page."""
+    out = tmp_path / "cand.jpg"
+    assert cli_mod.main(["search", "--query", "fig", "--media", "--limit", "6",
+                         "--sheet", str(out), "--cols", "3", "--json",
+                         "--db", _db(env)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["sheet"]["cols"] == 3
+    assert payload["sheet"]["cells"] <= 6
+    assert out.exists() and out.stat().st_size > 1000
+
+
+def test_r18_works_report_and_used_for(env, tmp_path, capsys):
+    """R18 P2: works report by_role + checkout used_for note."""
+    wid = adopt.works_add(env.conn, "R18 Episode", kind="episode")
+    fig = env.asset_at("book/fig/fig01.png")
+    md = env.asset_at("book/ch01.md")
+    adopt.work_part_add(env.conn, wid, fig, "source")
+    adopt.work_part_add(env.conn, wid, md, "render")
+    env.conn.commit()
+    assert cli_mod.main(["works", "report", str(wid), "--json",
+                         "--db", _db(env)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["kind"] == "episode"
+    assert out["by_role"] == {"source": 1, "render": 1}
+    # checkout writes the consumption trail into the work part note
+    result = importer_mod.checkout_paths(
+        env.conn, ["book/fig/fig01.png"], to=str(tmp_path / "co"),
+        work_id=wid, role="reference")
+    assert result["checkout"] == 1
+    note = env.conn.execute(
+        "SELECT note FROM work_parts WHERE work_id=? AND role='reference'",
+        (wid,)).fetchone()[0]
+    assert "used_for" in note and str(tmp_path / "co") in note
+
+
+def test_r18_subject_filter(env, capsys):
+    """R18 P2: --subject = --tag subject:X convenience."""
+    fig = env.asset_at("book/fig/fig01.png")
+    dbmod.add_tag(env.conn, fig, "subject:cathedral")
+    env.conn.commit()
+    rows = search_mod.search(env.conn, tags=["subject:cathedral"], limit=50)
+    assert any(r["asset_id"] == fig for r in rows)
+    assert cli_mod.main(["search", "--subject", "cathedral", "--json",
+                         "--db", _db(env)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert any(r["asset_id"] == fig for r in out["rows"])
+
+
+def test_r18_zero_row_extra_hints(env):
+    """R18 P2 (agent feedback ⑩): zero-row guidance carries top tags,
+    categories and the --expand advice."""
+    fig = env.asset_at("book/fig/fig01.png")
+    dbmod.add_tag(env.conn, fig, "qqtop")
+    env.conn.commit()
+    resp = search_mod.search_response(env.conn, query="zzz-nonexistent",
+                                      limit=5)
+    actions = [h for h in resp["hints"] if not h.startswith("using db")]
+    assert any("top tags:" in x for x in actions)
+    assert any("categories:" in x for x in actions)
+    assert any("--expand" in x for x in actions)
+
+
+def test_r18_fetch_urls_local_server(tmp_path):
+    """R18 §2.8: fetch_urls against a local http.server — download,
+    sha256-URL cache hit, and 429 backoff."""
+    import http.server
+    import threading
+    payloads = {"a.png": _solid_png((10, 20, 30)), "b.png": _solid_png((40, 50, 60))}
+    state = {"n": 0}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            state["n"] += 1
+            name = self.path.lstrip("/")
+            if name == "flaky.png" and state["n"] == 1:
+                self.send_error(429)
+                return
+            if name in payloads or name == "flaky.png":
+                body = payloads.get(name, payloads["b.png"])
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_error(404)
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        cache = str(tmp_path / "cache")
+        res = fetch_mod.fetch_urls(
+            [(f"{base}/a.png", "a.png"), (f"{base}/b.png", "b.png")], cache)
+        assert [r["cached"] for r in res] == [False, False]
+        assert all(os.path.exists(r["path"]) for r in res)
+        # cache hit: same URL, no re-download
+        res2 = fetch_mod.fetch_urls([(f"{base}/a.png", "a.png")], cache)
+        assert res2[0]["cached"] is True
+        # 429 once -> backoff -> success
+        res3 = fetch_mod.fetch_urls([(f"{base}/flaky.png", "flaky.png")],
+                                    cache, retries=1)
+        assert res3[0]["cached"] is False and state["n"] >= 3
+    finally:
+        srv.shutdown()
+
+
+def test_r18_fetch_end_to_end(env, tmp_path):
+    """R18 §2.8: search -> download (injected) -> import -> per-file
+    rights + provenance; width snaps to the standard table."""
+    items = [{"title": "File:Seal.png", "url": "http://x/seal.png",
+              "thumb_url": "http://x/seal-t.png", "width": 800,
+              "height": 600, "license": "Public domain",
+              "credit": "Musee", "pageurl": "http://x/page"}]
+
+    def fake_search(query, limit=10, width=1280, api=None, ua=None):
+        return items
+
+    def fake_fetch(urls, cache_dir, ua=None, retries=4):
+        os.makedirs(cache_dir, exist_ok=True)
+        out = []
+        for url, name in urls:
+            p = os.path.join(cache_dir, name)
+            with open(p, "wb") as f:
+                f.write(_solid_png((1, 2, 3)))
+            out.append({"url": url, "path": p, "cached": False, "bytes": 100})
+        return out
+
+    result = fetch_mod.fetch(
+        env.conn, "seal", limit=1, width=1000,
+        out_dir=str(env.root / "fetch-out"),   # the import contract: out
+        cache_dir=str(tmp_path / "cache"),      # lives under the root
+        search_fn=fake_search, fetch_fn=fake_fetch)
+    assert result["width"] == 960                      # snapped
+    assert result["imported"] == 1
+    item = result["items"][0]
+    aid = item["asset_id"]
+    rights = env.conn.execute(
+        "SELECT license, credit FROM rights WHERE asset_id=?",
+        (aid,)).fetchone()
+    assert rights["license"] == "Public domain"
+    assert rights["credit"] == "Musee"
+    prov = env.conn.execute(
+        "SELECT source_path, harvested_by FROM provenance WHERE asset_id=?",
+        (aid,)).fetchone()
+    assert prov["source_path"] == "http://x/seal.png"
+    assert "ae fetch" in prov["harvested_by"]
+    assert os.path.exists(item["dest"])
+
+
+@pytest.mark.skipif(
+    not os.path.exists(os.path.join(REPO, "data", "assets.db")),
+    reason="the shim default needs the checkout DB (data/ is not in git)")
+def test_r18_shim_invalid_config(tmp_path, monkeypatch):
+    """R18 P0-6: the shim's default applies when the config is INVALID
+    (db file missing / not sqlite), not merely when it is absent."""
+    import sqlite3 as _sq
+    fakehome = tmp_path / "home"
+    fakehome.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setenv("HOME", str(fakehome))
+    monkeypatch.setenv("USERPROFILE", str(fakehome))
+    monkeypatch.delenv("AE_DB", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    cfgdir = fakehome / ".config" / "asset-engine"
+    cfgdir.mkdir(parents=True)
+    (cfgdir / "config").write_text(
+        f"db = {tmp_path / 'missing.db'}\n", encoding="utf-8")
+    r = subprocess.run(
+        ["sh", os.path.join(REPO, "bin", "ae"), "import", "./nope"],
+        cwd=work, capture_output=True, text=True, timeout=180)
+    assert "shim default AE_DB=" in r.stderr      # invalid -> default
+    # a valid sqlite db file in the config suppresses the default
+    real = _sq.connect(str(tmp_path / "real.db"))
+    real.execute("CREATE TABLE roots(x)")
+    real.commit()
+    real.close()
+    (cfgdir / "config").write_text(
+        f"db = {tmp_path / 'real.db'}\n", encoding="utf-8")
+    r2 = subprocess.run(
+        ["sh", os.path.join(REPO, "bin", "ae"), "import", "./nope"],
+        cwd=work, capture_output=True, text=True, timeout=180)
+    assert "shim default" not in r2.stderr
+
+
+def test_r18_search_commons_busy_fallback(monkeypatch):
+    """R18: cirrussearch-too-busy (a 200 with an error body — the
+    feedback ③/④ shape) retries at the JSON layer, then falls down the
+    ladder to the Wikipedia REST media-list + imageinfo-by-titles."""
+    calls = {"n": 0}
+    busy = json.dumps(
+        {"error": {"code": "cirrussearch-too-busy-error"}}).encode()
+    media_list = json.dumps({"media": [
+        {"type": "image", "title": "File:Test.png"},
+        {"type": "audio", "title": "File:X.ogg"},
+    ]}).encode()
+    imageinfo = json.dumps({"query": {"pages": {"7": {
+        "title": "File:Test.png",
+        "imageinfo": [{
+            "url": "http://x/full.png", "thumburl": "http://x/thumb.png",
+            "width": 800, "height": 600, "descriptionurl": "http://x/p",
+            "extmetadata": {
+                "LicenseShortName": {"value": "CC0"},
+                "Artist": {"value": "<span>Someone</span>"}}}]} }}}).encode()
+
+    def fake_get(url, ua, retries=0, timeout=30.0):
+        if "rest_v1/page/media-list" in url:
+            return media_list, {}
+        if "titles=" in url:
+            return imageinfo, {}
+        calls["n"] += 1
+        return busy, {}          # the search endpoint: always busy
+
+    monkeypatch.setattr(fetch_mod, "_get", fake_get)
+    monkeypatch.setattr(fetch_mod.time, "sleep", lambda s: None)
+    items = fetch_mod.search_commons("Test")
+    assert calls["n"] == 3                     # 1 + 2 busy retries
+    assert len(items) == 1
+    assert items[0]["title"] == "File:Test.png"
+    assert items[0]["license"] == "CC0"
+    assert items[0]["credit"] == "Someone"     # HTML stripped

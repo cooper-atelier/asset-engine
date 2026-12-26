@@ -139,20 +139,21 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 | `classify.py` + `rules.py` | facet NULL-fill; starter TOPIC_RULES/subtype/tag rules kit; ext-sets + `KIND_BY_EXT` derived from the registry |
 | `adopt.py` | manifest + list-scan adoption; works/collections CRUD (`works_add`) |
 | `relations.py` | generated-by / translation-of / version-of / part-of / ocr-hint + `RELATION_TYPES` |
-| `search.py` | search + `resolve_ref` + `reindex_fts`/`refresh_fts`/`reindex_desc` + `asset_bundle` + stats + `bigram_tokens`/`bigram_phrase`. Query: per-term AND groups — Latin probe→MATCH/miss→LIKE; **CJK (or `--substring`): `(desc-bigram OR MATCH OR LIKE)`** (R12-1/R13; FTS5 rejects MATCH inside an OR-branch of a join WHERE, so each MATCH lives in its own subquery); score = correlated `bm25(assets_fts,5,8,2,1)` + `bm25(assets_desc_fts,8)`, NULL only when neither index matched; the LIKE-only tier ranks by `_rank_score` (idf × field evidence: tag 8 > path 5 > body 1 — R13 §2.3); `--media`/`--hero` presets multiply hero kinds (photo/plate/vector) by 2 (R17-1); `--expand`/`--kind` lists + category aliases; `media_hint` covers zero-row (R16-1), fetch-vs-buried (R17-4) and stale-index shapes |
-| `importer.py` | `ae import` (dedupe, place, ingest, metadata, report; `--dry-run`/`--keep-tree`/`--dropped`) + `checkout_paths` (the reverse: copy out + credits + work part) |
+| `search.py` | search + `resolve_ref` + `reindex_fts`/`refresh_fts`/`reindex_desc` + `asset_bundle` + stats + `bigram_tokens`/`bigram_phrase`. Query: per-term AND groups — Latin probe→MATCH/miss→LIKE; **CJK (or `--substring`): `(desc-bigram OR MATCH OR LIKE)`** (R12-1/R13; FTS5 rejects MATCH inside an OR-branch of a join WHERE, so each MATCH lives in its own subquery); score = correlated `bm25(assets_fts,5,8,2,1)` + `bm25(assets_desc_fts,8)`, NULL only when neither index matched; the LIKE-only tier ranks by `_rank_score` (idf × field evidence: tag 8 > path 5 > body 1 — R13 §2.3); `--media`/`--hero` presets multiply hero kinds (photo/plate/vector) by 2 (R17-1); `--expand`/`--kind` lists + category aliases; `media_hint` covers zero-row (R16-1), fetch-vs-buried (R17-4) and stale-index shapes. R18: per-row `why` (tag:/synonym:/path/body/desc/like) + `curated`; `--exact` (token match, LIKE tier suppressed for Latin); `--diverse` (dHash fold-out, on-demand); `--min/max-width/height` + `--orient` + multi-license; `hints[0]` = db identity line; zero-row extra hints (top tags/categories/--expand) |
+| `importer.py` | `ae import` (dedupe, place, ingest, metadata, report; `--dry-run`/`--keep-tree`/`--dropped`) + `checkout_paths` (the reverse: copy out + credits + work part; `--work` writes a `used_for <date> -> <dir>` note, R18) |
 | `exporting.py` | `ae export` — CSV/JSONL/BibTeX read-only snapshots |
 | `near.py` | dHash near-duplicates (report-only, meta-cached; identical hashes fold into `exact_groups`, bounded heap keeps the closest `limit`, `total_pairs` counted pre-truncation; `--threshold ≤ 7` pigeonhole bound, R10-1; `--all`; `params` echo) |
+| `fetch.py` | `ae fetch` — the optional external adapter (R18 §2.8): Commons `generator=search`+imageinfo → thumb at a standard width (1280/960/500/330) → sha256-URL cache + real UA + 429/5xx backoff (stdlib urllib only) → import with per-file rights (extmetadata or forced) + provenance. Not a crawler; `search_fn`/`fetch_fn` injectable for tests |
 | `optimize.py` | report/apply + quarantine |
 | `sidecars.py` | `.ae/` export + `import_sidecars` read-back |
-| `sheet.py` | `ae sheet` — Pillow contact sheets (D4); placeholder cells for non-raster sources |
+| `sheet.py` | `ae sheet` — Pillow contact sheets (D4); placeholder cells for non-raster sources; third label line (dims + why) for search rows; `search --sheet` reuses `items_from_rows`/`make_sheet` |
 | `okf.py` | `ae export-okf`/`adopt-okf` — OKF description-layer mirror (frontmatter hand-parsed incl. `|`/`>` block scalars; recursive adopt; `--overwrite` + `skipped_nonempty`; `meta.okf={"sha","desc_written"}`; DB stays truth) |
-| `cli.py` / `mcp.py` | surfaces (parity guarded by `test_cli_mcp_parity`). DB resolution (R13-1): `--db` > `AE_DB` > `~/.config/asset-engine/config` > walk-up repo root; only `init` creates. The config holds absolute paths (R19-4); `bin/ae` keeps the caller's cwd and hints on writes (R19-1/R19-2) |
+| `cli.py` / `mcp.py` | surfaces (parity guarded by `test_cli_mcp_parity`). DB resolution (R13-1, R18 P0): `--db` > `AE_DB` > config (`$XDG_CONFIG_HOME`/`~/.config` + `asset-engine/config`, absolute paths R19-4, validated: missing/foreign/temp-with-0-assets fall back to walk-up with a warning R18 P0-2) > walk-up repo root; only `init` creates. `bin/ae` keeps the caller's cwd (`--project`), hints on writes, and applies its default only when the config is absent OR invalid (R19-1/R19-2/R18 P0-6). Every `--json` payload carries `db_path`+`assets`; search `hints[0]` is the db identity line (R18 P0-4); `ae doctor` reports the environment (P0-5) |
 
 ## Tests
 
 ```sh
-uv run pytest tests/ -q        # 172 tests, seconds
+uv run pytest tests/ -q        # 187 tests, seconds
 ```
 
 Fixture corpus (`tests/conftest.py`): a generic book tree (source ebook,
@@ -175,7 +176,7 @@ guard (`test_dead_names.py`, REVIEW C.1).
 
 ## MCP server (`ae mcp`)
 
-Newline-delimited JSON-RPC 2.0 over stdio, no SDK; 15 tools. Wire semantics
+Newline-delimited JSON-RPC 2.0 over stdio, no SDK; 17 tools. Wire semantics
 (error codes, unknown-argument rejection, tool list, client registration):
 contract.md §MCP server. CLI↔MCP parity is guarded by
 `tests/test_regressions.py::test_cli_mcp_parity`; the dead-name guard in

@@ -382,7 +382,8 @@ def test_facets(env):
     kinds = {r["value"]: r["n"] for r in out["kind"]}
     assert kinds.get("doc", 0) >= 1 and "sample_id" in out["kind"][0]
     out2 = json.loads(_cli_json(env, ["facets", "--field", "topic", "--json"]))
-    assert set(out2) == {"topic"}
+    # R18 P0-4: every --json payload carries the db identity
+    assert set(out2) == {"topic", "db_path", "assets"}
 
 
 def _cli_json(env, argv):
@@ -405,7 +406,8 @@ def test_sheet(env, tmp_path):
     from PIL import Image
     with Image.open(out) as im:
         w, h = im.size
-    assert w == 2 * 256 and h == 256 + 40  # cols x (thumb + label)
+    # cols x (thumb + label) — R18: LABEL_H 40 -> 55 (third why/dims line)
+    assert w == 2 * 256 and h == 256 + 55
 
 
 def test_preview(env):

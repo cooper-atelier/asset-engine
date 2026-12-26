@@ -261,7 +261,9 @@ def test_hero_curation_signal(gold):
                                       limit=10)
     assert resp["media_hits"] == 5           # the SVG caches themselves
     assert resp["hero_hits"] == 0            # none of them is curated
-    assert resp["hints"] and "none hero" in resp["hints"][0]
+    # R18 P0-4: hints[0] is the db identity line
+    actions = [h for h in resp["hints"] if not h.startswith("using db")]
+    assert actions and "none hero" in actions[0]
 
 
 def test_curated_filter(gold, capsys):
@@ -310,4 +312,5 @@ def test_coverage_shape(gold):
     resp = search_mod.search_response(gold.conn, query="students", media=True,
                                       limit=10)
     assert resp["media_hits"] == 0
-    assert resp["hints"] and "fetch externally" in resp["hints"][0]
+    actions = [h for h in resp["hints"] if not h.startswith("using db")]
+    assert actions and "fetch externally" in actions[0]

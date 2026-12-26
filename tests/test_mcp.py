@@ -24,10 +24,10 @@ def test_initialize_toolslist_search(env):
     assert init["serverInfo"]["name"] == "asset-engine"
     assert init["protocolVersion"] == "2024-11-05"
     tools = resps[1]["result"]["tools"]
-    assert len(tools) == 15
+    assert len(tools) == 17
     assert {t["name"] for t in tools} == {
         "scan", "search", "get", "tag", "rate", "relate", "annotate", "works",
-        "similar",
+        "similar", "doctor", "fetch",
         "import", "optimize_report", "optimize_apply", "stats", "export_sidecars", "db",
     }
     content = resps[2]["result"]["content"]

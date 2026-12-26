@@ -12,7 +12,7 @@ import os
 import sqlite3
 
 RASTER_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff")
-LABEL_H = 40          # px under each thumbnail (two text lines)
+LABEL_H = 55          # px under each thumbnail (up to three text lines)
 PLACEHOLDER = (58, 58, 62)
 
 
@@ -82,12 +82,20 @@ def make_sheet(items: list[dict], out_path: str, cols: int = 5,
             sheet.paste(box, (cx, cy))
         else:
             sheet.paste(img, (cx + (thumb - img.width) // 2, cy + (thumb - img.height) // 2))
-        # labels: line 1 = #id + license, line 2 = title (basename)
+        # labels: line 1 = #id + license, line 2 = title (basename),
+        # line 3 (R18 P1, search rows only) = dims + why
         lic = (it.get("license") or "").strip()
         line1 = f"#{it['asset_id']}" + (f"  {lic}" if lic else "")
         line2 = (it.get("title") or os.path.basename(path) or "")
+        extras = []
+        if it.get("width") and it.get("height"):
+            extras.append(f"{it['width']}x{it['height']}")
+        if it.get("why"):
+            extras.append(" ".join(it["why"][:3]))
         draw.text((cx + 6, cy + thumb + 4), _fit_label(line1, font, thumb - 12), fill=(235, 235, 238), font=font)
         draw.text((cx + 6, cy + thumb + 21), _fit_label(line2, font, thumb - 12), fill=(160, 160, 168), font=font)
+        if extras:
+            draw.text((cx + 6, cy + thumb + 38), _fit_label(" · ".join(extras), font, thumb - 12), fill=(120, 130, 140), font=font)
     out_path = os.path.abspath(os.path.expanduser(out_path))
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     if os.path.splitext(out_path)[1].lower() in (".jpg", ".jpeg"):
@@ -99,7 +107,8 @@ def make_sheet(items: list[dict], out_path: str, cols: int = 5,
 
 
 def items_from_rows(rows: list[dict], conn: sqlite3.Connection) -> list[dict]:
-    """search rows -> sheet items (license from rights, title = basename)."""
+    """search rows -> sheet items (license from rights, title = basename;
+    R18 P1: dims + why ride along for the third label line)."""
     items = []
     for r in rows:
         lic = conn.execute(
@@ -110,5 +119,7 @@ def items_from_rows(rows: list[dict], conn: sqlite3.Connection) -> list[dict]:
             "path": r.get("path") or "",
             "title": os.path.basename(r.get("path") or "") or str(r["asset_id"]),
             "license": lic["license"] if lic else None,
+            "width": r.get("width"), "height": r.get("height"),
+            "why": r.get("why"),
         })
     return items

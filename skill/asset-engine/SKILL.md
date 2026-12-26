@@ -71,12 +71,21 @@ checkout, and `uv tool install -e <engine-path>` gives a global `ae`.
    `~/.config/asset-engine/synonyms.json` (term → [synonyms]) or
    `ae tag alias add <alias> <target>`. `--tag <term>` with 0 media hits
    means either the index is stale (`ae db check-fts`) or the term has
-   no coverage at all.
+   no coverage at all. R18: rows carry `why` (tag:/path/body/desc/
+   synonym/like — which field produced the hit) + `curated`; `hints[0]`
+   names the db (`using db …`) — the environment is the first filter,
+   `ae doctor` when it looks wrong; `--exact` for person names (Francis
+   ≠ Francisco); `--diverse` folds near-dups out of the page;
+   `--subject X` filters the subject namespace; `--min-width`/
+   `--max-height`/`--orient`/`--license CC0,PD` are the style-pass
+   filters.
 3. Look at them: `ae sheet --query … --category photos --out /tmp/sheet.jpg
    --cols 6` — contact sheet with `#asset_id + license` per cell; ids go
-   straight back into `get`/`checkout`. `ae preview <ref>` for one asset;
-   `ae similar <ref>` for the seed's closest near-duplicate pairs (dHash,
-   report-only — the find-similar entry, R12-6).
+   straight back into `get`/`checkout`. `ae search --query … --sheet
+   candidates.jpg` does search + sheet in one step (cells gain a dims +
+   why line). `ae preview <ref>` for one asset; `ae similar <ref>` for
+   the seed's closest near-duplicate pairs (dHash, report-only — the
+   find-similar entry, R12-6).
 4. Take: `ae get <id> --json` (rights/lifecycle/locations) →
    `ae checkout <id>… --to assets/… --credits CREDITS.md [--work <id>
    --role reference]` — copies out + the credits table + the work part.
@@ -85,9 +94,14 @@ checkout, and `uv tool install -e <engine-path>` gives a global `ae`.
    And before starting any project: list what already exists —
    `ae works list`, the project's own `assets/` + manifests.
 
-**Fetch from the web** (the engine never crawls — you call the Commons/API
-yourself and bring back URL + license declaration) —
-`curl -L <url> -o /tmp/x.jpg` →
+**Fetch from the web** — the engine's own adapter first (R18 §2.8):
+`ae fetch --query <terms> --out <root>/fetch-out --root <R> [--limit N]
+[--license L] [--credit C] [--work <id>]` — Commons search → thumb at a
+standard width → sha256-URL cache + real UA + 429/5xx backoff → import
+with per-file rights (imageinfo extmetadata or forced) + a provenance
+row. Not a crawler. When you need more than Commons (archives, museums,
+the open web), you call the API yourself and bring back URL + license
+declaration — `curl -L <url> -o /tmp/x.jpg` →
 `ae import /tmp/x.jpg --root <R> --license "CC BY-SA 4.0" --credit "<author/URL>"
 --tag … [--work <id> --role source] --dry-run` → real. Rights/provenance
 record automatically; sha256 dedupe skips what's already in.
@@ -124,6 +138,49 @@ physically) → `ae db gc --days 30 --dry-run` then real.
 [--topic …] [--license …] --report <deposit.json> [--dropped <list.json>]`
 → hand the user the report JSON → record what the project *consumed* with
 `ae works part add <id> <ref> --role reference`.
+
+## Slot workflow
+
+A project's material needs decompose into slots, and each slot has a
+natural owner: **the engine carries the motif slots and states the gaps
+honestly; external sources carry the entity slots; style is a manual
+pass over dims/license; the contact sheet is where you decide.** Write
+the plan as `needs.json` in the project folder and loop the slots:
+
+```json
+{
+  "entities": [
+    {"slot": "abelard",  "query": "Pierre Abelard",        "source": "commons"},
+    {"slot": "avignon",  "query": "Palais des Papes Avignon", "source": "commons"}
+  ],
+  "motifs": [
+    {"slot": "rose-window", "query": "rose window gothic", "media": true},
+    {"slot": "seal",        "query": "seal", "tag": "subject:seal"}
+  ],
+  "style": {"orient": "portrait", "min_width": 800, "license": ["CC0", "PD"]}
+}
+```
+
+1. **Motif slots** — `ae search --media --query <q> --json`: read the
+   `why` field per row (tag:/path/body/desc/synonym/like — why this row,
+   not just a score) and `curated`. `media_hits: 0` + the fetch hint →
+   the corpus lacks the subject; that is a SUPPLY gap, not a search
+   failure — `--expand` will not save it.
+2. **Entity slots** — `ae fetch --query <q> --out <root>/fetch-out
+   --root <R> --license <L> --credit <C>` (Commons adapter: cache +
+   backoff + per-file rights/provenance), or the web-fetch recipe above
+   + `ae import`. A slot empty from BOTH library and fetch: record it
+   and move on.
+3. **Style pass** — `--orient portrait --min-width 800 --license
+   CC0,PD` narrows; `--diverse` folds same-scene crops; `--exact` for
+   person names; `--subject X` for the subject namespace.
+4. **Decide** — `ae search … --sheet candidates.jpg` (cells: #id,
+   license, dims, why), then `ae checkout <ids> --to assets/ --credits
+   CREDITS.md --work <id> --role reference` — the work part note records
+   `used_for`, and `ae works report <id>` shows the slot coverage.
+
+Episode-shaped projects: `works add <title> --kind episode`, one part
+per slot role; `works report` is the coverage dashboard.
 
 ## Deposit triage
 
