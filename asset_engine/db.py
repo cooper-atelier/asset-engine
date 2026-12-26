@@ -19,7 +19,7 @@ import sqlite3
 
 from .model import SOURCE_RANK, norm_tag, split_tag, tag_display
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _FTS_DDL = """
 CREATE VIRTUAL TABLE assets_fts USING fts5(
@@ -223,6 +223,46 @@ def _migrate_v3(conn: sqlite3.Connection) -> None:
     )
 
 
+_SESSION_JOURNAL_DDL = """
+CREATE TABLE IF NOT EXISTS sessions (
+  session_id         INTEGER PRIMARY KEY,
+  session_uid        TEXT NOT NULL UNIQUE,
+  project            TEXT,
+  harness            TEXT,
+  harness_session_id TEXT,
+  purpose            TEXT,
+  status             TEXT NOT NULL DEFAULT 'open',
+  opened_at          TEXT NOT NULL,
+  closed_at          TEXT,
+  meta               TEXT
+);
+CREATE TABLE IF NOT EXISTS asset_events (
+  event_id     INTEGER PRIMARY KEY,
+  session_id   INTEGER NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+  asset_id     INTEGER REFERENCES assets(asset_id),
+  kind         TEXT NOT NULL,
+  op           TEXT,
+  detail       TEXT,
+  purpose_note TEXT,
+  source       TEXT NOT NULL DEFAULT 'agent',
+  created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_asset_events_session ON asset_events(session_id);
+CREATE INDEX IF NOT EXISTS idx_asset_events_asset ON asset_events(asset_id);
+"""
+
+
+def _migrate_v4(conn: sqlite3.Connection) -> None:
+    """v3 -> v4: session journal (docs/design/session-journal.md). pi
+    journals the conversation; the engine journals the asset events of the
+    conversation plus a pointer back to it. Additive — no reindex."""
+    conn.executescript(_SESSION_JOURNAL_DDL)
+    conn.execute(
+        "INSERT INTO schema_meta(key, value) VALUES('DB_VERSION', '4') "
+        "ON CONFLICT(key) DO UPDATE SET value='4'"
+    )
+
+
 def connect(path: str | os.PathLike) -> sqlite3.Connection:
     path = str(path)
     if path != ":memory:":
@@ -261,6 +301,8 @@ def migrate(conn: sqlite3.Connection) -> int:
         _migrate_v2(conn)
     if current < 3:
         _migrate_v3(conn)
+    if current < 4:
+        _migrate_v4(conn)
     conn.commit()
     return max(current, SCHEMA_VERSION)
 

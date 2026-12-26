@@ -47,6 +47,19 @@ ae works show <id> | works part add <work-id> <ref> --role R [--position N] [--n
 ae works merge <keep-id> <into-id> [--json]
 ae works report <id> [--json]        # per-role part coverage (slots)
 ae collections list|add|remove | collections asset add|rm <coll-id-or-name> <ref> [--json]
+ae session open [--project P] [--harness H] [--harness-session-id ID] [--purpose S] [--json]
+ae session note [<session>] <text> [--json]    # the 在储存之前做了什么 entry;
+          # the first token is a session ref only when it resolves
+ae session close [<session>] [--json]
+ae session annotate [<session>] [--purpose S] [--note S] [--json]
+ae session list [--project P] [--since ISO] [--status open|closed] [--json]
+ae session show|assets [<session>] [--json]    # default: the active session
+ae session touched <asset-ref> [--json]        # reverse: every journal entry
+          # for one asset — which sessions, purposes, directions
+ae session gaps [--json]                       # the ask-user queue: sessions
+          # without purpose + deposit/extract events without purpose_note
+          # import/checkout/get journal automatically (deposit/extract/read);
+          # resolution: explicit ref > AE_SESSION env > newest open
 ae optimize report [--rule NAME]… [--json]
 ae optimize apply <run-id> [--rule NAME]… [--action A]… [--quarantine-dir D] [--yes] [--json]
 ae report duplicates [--limit N|--count-only|--near [--threshold N ≤7] [--all]]
@@ -58,7 +71,7 @@ ae sheet <refs…> | [--query Q] [--category C] [--kind K] [--limit N]
          --out FILE [--cols N] [--thumb PX] [--json]
 ae preview <ref> [--open] [--json]
 ae checkout <refs…> --to DIR [--credits CREDITS.md] [--work ID] [--role reference]
-            [--link copy|hardlink|move] [--json]
+            [--link copy|hardlink|move] [--purpose S] [--json]
 ae export-okf [--root R] [--only-tagged] [--out DIR] [--json]
 ae adopt-okf BUNDLE [--overwrite] [--json]
 ae similar <ref> [--threshold N] [--limit N] [--all] [--json]
@@ -67,19 +80,20 @@ ae import-sidecars [--root R] [--out DIR] [--dry-run] [--json]
 ae db info | db reindex-fts [--json] | db check-fts [--json]
           | db gc [--days N] [--dry-run] [--json]
 ae doctor [--json]                   # db identity + source, roots, counts,
-                                     # curated coverage, FTS drift, config, shim
+                                     # curated coverage, FTS drift, config, shim,
+                                     # session journal stats + active uid
 ae fetch --query T [--source commons] [--limit N] [--width N] [--out DIR]
-         [--cache DIR] [--license L] [--credit C] [--role R] [--work ID]
-         [--root R] [--json]         # Commons adapter: search -> cache +
-                                     # backoff -> import with rights/provenance
+        [--cache DIR] [--license L] [--credit C] [--role R] [--work ID]
+        [--root R] [--purpose S] [--json]  # Commons adapter: search -> cache +
+                                    # backoff -> import with rights/provenance
 ae sheet <refs…> | sheet --refs <refs…> [--category C] [--kind K] [--query Q]
           [--limit N] [--cols N] [--thumb PX] --out FILE [--json]
 ae init [--db PATH] [--no-save-config] [--json]   # saves db = <path> to
           # ~/.config/asset-engine/config (R17-3) so any dir resolves it
 ae import <paths…> [--root R] [--to RELDIR] [--work ID] [--role R] [--tag T]…
-           [--topic T] [--project P] [--license L] [--credit S]
-           [--link hardlink|copy|move] [--report OUT] [--dropped FILE]
-           [--recursive] [--keep-tree] [--dry-run] [--force] [--json]
+          [--topic T] [--project P] [--license L] [--credit S]
+          [--link hardlink|copy|move] [--report OUT] [--dropped FILE]
+          [--recursive] [--keep-tree] [--dry-run] [--force] [--purpose S] [--json]
 #  --recursive FLATTENS; --keep-tree preserves the walked structure.
 #  --dry-run plans (no disk/DB writes); --dropped merges the agent's
 #  drop list into --report. Default role: asset.
@@ -112,6 +126,12 @@ Notes:
   uncurated + coverage % + the uncurated mass by kind + samples. Curated =
   tag ∨ description (manifest/OKF/caption) ∨ rating (R18-2); hash-named
   bulk exports dominate the uncurated set.
+- `ae session …` is the journal (P0): what moved, when, why. The import/
+  checkout/get funnels record `deposit`/`extract`/`read` events
+  automatically (the first two open a session implicitly, project = cwd;
+  `read` records only when a session is already active). `--purpose` on
+  import/checkout/fetch stamps the event's why at write time; `gaps` +
+  `annotate` are the ask-user completion flow.
 - `bin/ae` (repo shim): `uv run --project` — keeps your cwd, so relative
   `--db`/`--to`/`--credits`/`--out` land where you run them (R19-1);
   defaults `AE_DB` to the checkout's `data/assets.db` when nothing else

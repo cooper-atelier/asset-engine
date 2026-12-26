@@ -50,6 +50,7 @@ import sqlite3
 
 from . import adopt as adopt_mod
 from . import db as dbmod
+from . import session as session_mod
 from . import formats
 from . import rules as rules_mod
 from . import scan as scan_mod
@@ -205,7 +206,8 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
                  link: str = "hardlink", report: str | None = None,
                  recursive: bool = False, force: bool = False,
                  keep_tree: bool = False, dry_run: bool = False,
-                 dropped: list | None = None) -> dict:
+                 dropped: list | None = None,
+                 purpose: str | None = None) -> dict:
     root_row = _resolve_root(conn, root)
     root_id = root_row["root_id"]
     root_name = root_row["name"]
@@ -380,6 +382,22 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
             # list itself travels in --report
             result["dropped_count"] = len(dropped)
     else:
+        # P0 deposit hook: imported/relocated items are journaled (one
+        # event per asset, tags snapshot in detail); already_present is a
+        # dedupe hit, not an acquisition. record_event never commits —
+        # the commit below covers it.
+        dep = [it for it in items
+               if it.get("asset_id")
+               and it.get("status") in ("imported", "relocated")]
+        if dep:
+            sess = session_mod.resolve_or_open(conn)
+            for it in dep:
+                session_mod.record_event(
+                    conn, "deposit", "import", asset_id=it["asset_id"],
+                    session=sess, purpose_note=purpose,
+                    detail={"dest": it.get("dest"), "src": it["src"],
+                            "tags": session_mod.tag_snapshot(
+                                conn, it["asset_id"])})
         conn.commit()
         result = {
             "root": root_name,
@@ -415,7 +433,8 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
 
 def checkout_paths(conn: sqlite3.Connection, refs: list[str], to: str,
                    credits: str | None = None, work_id: int | None = None,
-                   role: str = "reference", link: str = "copy") -> dict:
+                   role: str = "reference", link: str = "copy",
+                   purpose: str | None = None) -> dict:
     """The reverse of import: take assets OUT with their rights trail.
 
     Each ref resolves (asset_id/sha/path) -> primary location -> copy (or
@@ -471,6 +490,16 @@ def checkout_paths(conn: sqlite3.Connection, refs: list[str], to: str,
             adopt_mod.work_part_add(
                 conn, work_id, aid, role,
                 note=f"used_for {now_iso()} -> {to}")
+    # P0 extract hook: one event per checked-out ref (the implicit open
+    # rides the same transaction; the commit below covers it).
+    if items:
+        sess = session_mod.resolve_or_open(conn)
+        for it in items:
+            session_mod.record_event(
+                conn, "extract", "checkout", asset_id=it["asset_id"],
+                session=sess, purpose_note=purpose,
+                detail={"to": to, "link": link,
+                        "src": it["src"], "dest": it["dest"]})
     conn.commit()
     if credits and items:
         credits = os.path.abspath(os.path.expanduser(credits))

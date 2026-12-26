@@ -20,6 +20,7 @@ from . import optimize as optimize_mod
 from . import relations as relations_mod
 from . import near as near_mod
 from . import scan as scan_mod
+from . import session as session_mod
 from . import search as search_mod
 from . import sidecars as sidecars_mod
 
@@ -156,6 +157,8 @@ _TOOLS = [
             "dropped": {"type": "array", "items": {"type": "object"},
                         "description": "agent-written list of deliberately dropped files ({path,bytes,reason,...}), merged into --report"},
             "force": {"type": "boolean"},
+            "purpose": {"type": "string",
+                        "description": "journal: why these assets entered"},
         }, ["paths"]),
     },
     {
@@ -206,7 +209,32 @@ _TOOLS = [
             "role": {"type": "string"},
             "work_id": {"type": "integer"},
             "root": {"type": "string"},
+            "purpose": {"type": "string",
+                        "description": "journal: why these assets entered"},
         }, ["query"]),
+    },
+    {
+        "name": "session",
+        "description": "Session journal (P0): what moved, when, why. open/note/close/annotate write; list/show/assets/touched/gaps read. Active-session resolution: explicit `session` ref > AE_SESSION env > newest open. import/checkout/get hooks journal automatically (deposit/extract/read events); note is the on-demand '在储存之前做了什么' entry; gaps is the ask-user queue (sessions without a purpose).",
+        "inputSchema": _schema({
+            "action": {"type": "string",
+                       "enum": ["open", "note", "close", "annotate", "list",
+                                "show", "assets", "touched", "gaps"]},
+            "session": {"type": "string",
+                        "description": "session uid or id (default: resolve)"},
+            "project": {"type": "string"},
+            "harness": {"type": "string"},
+            "harness_session_id": {"type": "string"},
+            "purpose": {"type": "string"},
+            "text": {"type": "string",
+                     "description": "note text (action=note)"},
+            "note": {"type": "string",
+                     "description": "note event text (action=annotate)"},
+            "since": {"type": "string"},
+            "status": {"type": "string", "enum": ["open", "closed"]},
+            "ref": {"type": "string",
+                    "description": "asset ref (action=touched)"},
+        }, ["action"]),
     },
     {
         "name": "db",
@@ -275,7 +303,7 @@ def _tool_fetch(conn, args):
         cache_dir=args.get("cache_dir"),
         license_=args.get("license"), credit=args.get("credit"),
         role=args.get("role", "source"), work_id=args.get("work_id"),
-        root=args.get("root"))
+        root=args.get("root"), purpose=args.get("purpose"))
 
 
 def _tool_similar(conn, args):
@@ -283,6 +311,62 @@ def _tool_similar(conn, args):
         conn, threshold=args.get("threshold", 5),
         limit=None if args.get("all") else args.get("limit", 200),
         seed=args["ref"])
+
+
+def _tool_session(conn, args):
+    action = args.get("action")
+    ref = args.get("session")
+    if action == "open":
+        return session_mod.open_session(
+            conn, project=args.get("project"), harness=args.get("harness"),
+            harness_session_id=args.get("harness_session_id"),
+            purpose=args.get("purpose"))
+    if action == "note":
+        text = args.get("text")
+        if not text:
+            raise ValueError("action=note needs text")
+        s = session_mod.note_session(conn, ref, text)
+        return s
+    if action == "close":
+        s = session_mod.close_session(conn, ref)
+        if s is None:
+            raise ValueError(f"no such session: {ref}")
+        return s
+    if action == "annotate":
+        if args.get("purpose") is None and args.get("note") is None:
+            raise ValueError("annotate needs purpose and/or note")
+        if session_mod.resolve(conn, ref) is None and ref is None:
+            session_mod.resolve_or_open(conn)  # implicit open
+        s = session_mod.annotate_session(
+            conn, ref, purpose=args.get("purpose"), note=args.get("note"))
+        if s is None:
+            raise ValueError(f"no such session: {ref}")
+        return s
+    if action == "list":
+        return {"sessions": session_mod.list_sessions(
+            conn, project=args.get("project"), since=args.get("since"),
+            status=args.get("status"))}
+    if action == "show":
+        data = session_mod.show(conn, ref)
+        if data is None:
+            raise ValueError(f"no such session: {ref}")
+        return data
+    if action == "assets":
+        data = session_mod.session_assets(conn, ref)
+        if data is None:
+            raise ValueError(f"no such session: {ref}")
+        return data
+    if action == "touched":
+        r = args.get("ref")
+        if not r:
+            raise ValueError("action=touched needs ref")
+        data = session_mod.touched(conn, r)
+        if data is None:
+            raise ValueError(f"unresolved ref: {r}")
+        return data
+    if action == "gaps":
+        return session_mod.gaps(conn)
+    raise ValueError(f"unknown session action: {action}")
 
 
 def _tool_get(conn, args):
@@ -399,6 +483,7 @@ def _tool_import(conn, args):
         keep_tree=bool(args.get("keep_tree")), dry_run=bool(args.get("dry_run")),
         dropped=args.get("dropped"),
         recursive=bool(args.get("recursive")), force=bool(args.get("force")),
+        purpose=args.get("purpose"),
     )
 
 
@@ -471,6 +556,7 @@ def _tool_db(conn, args):
             "works": conn.execute("SELECT COUNT(*) FROM works").fetchone()[0],
             "fts_rows": conn.execute("SELECT COUNT(*) FROM assets_fts").fetchone()[0],
             "proposals": conn.execute("SELECT COUNT(*) FROM optimize_proposals").fetchone()[0],
+            **session_mod.journal_stats(conn),
         }
     if action == "reindex_fts":
         return {"fts_rows": search_mod.reindex_fts(conn)}
@@ -500,6 +586,7 @@ TOOL_FUNCS = {
     "similar": _tool_similar,
     "doctor": _tool_doctor,
     "fetch": _tool_fetch,
+    "session": _tool_session,
 }
 
 

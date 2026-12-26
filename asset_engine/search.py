@@ -52,6 +52,7 @@ from . import db as dbmod
 from . import extract as extract_mod
 from . import near as near_mod
 from . import rules
+from . import session as session_mod
 from .model import norm_tag, split_tag
 
 # D1/R12-3: the "usable as source material" kind preset + weighted bm25
@@ -1347,6 +1348,14 @@ def asset_bundle(conn: sqlite3.Connection, ref) -> dict | None:
             "extracted_at": t["extracted_at"],
             "head": full[:500],
         }
+    # P0 read hook: journaled ONLY when a session is already active — a
+    # bare get/preview with no session records nothing (no implicit open,
+    # no noise). record_event never commits; the read branch does.
+    sess = session_mod.resolve(conn)
+    if sess is not None:
+        session_mod.record_event(conn, "read", "get", asset_id=asset_id,
+                                 session=sess, detail={"ref": str(ref)})
+        conn.commit()
     return asset
 
 

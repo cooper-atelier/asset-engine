@@ -198,6 +198,45 @@ Relation types: `generated-by` · `version-of` (src newer → dst older) ·
 `translation-of` (zh → original) · `part-of` (part → work representative) ·
 `duplicate-of` (manual only) · `variant-of` · `source-of`.
 
+## Session journal (`ae session …`)
+
+The journal records **what moved, when, why** — pi journals the
+conversation; the engine journals the asset events of the conversation,
+plus a pointer back to it (`harness`/`harness_session_id` are optional
+metadata the agent supplies; nothing reads a harness's log files).
+Design: `docs/design/session-journal.md` (kept out of the public tree).
+
+Tables (schema v4, additive): `sessions` (uid, project, harness,
+purpose, status open|closed, opened/closed) + `asset_events`
+(session_id, asset_id, kind, op, detail JSON, purpose_note, source,
+created_at). Event kinds: `deposit` (import_paths funnel — every
+imported/relocated item; already_present is a dedupe hit, not an
+acquisition) · `extract` (checkout_paths) · `read` (asset_bundle —
+**only when a session is already active**, no implicit open) · `note`
+(on demand). Sources: `agent` (hooks) | `user` (note/annotate).
+`detail` carries `{dest, src, tags}` at deposit time — the tag snapshot
+uses `tag_display`, so "what did it contain when it entered" survives
+later retagging.
+
+Resolution: explicit ref (uid or id) > `AE_SESSION` env > newest open.
+The deposit/extract/note paths **open one implicitly** (project = cwd)
+when none is active; `record_event` never commits — the caller's
+transaction covers it (the get hook commits its own read branch).
+
+Queries: `list` (project/since/status filters, per-kind counts) ·
+`show` (the timeline: events with asset name + tag snapshot) · `assets`
+(the assets a session moved, deposited/extracted flags) · `touched
+<ref>` (reverse: every session that touched one asset, with purposes) ·
+`gaps` (the ask-user queue: sessions without purpose + deposit/extract
+events without purpose_note — absence is a visible state, not a silent
+hole). `--purpose` on import/checkout/fetch stamps the event why at
+write time; `annotate` fills session purposes after the fact.
+
+MCP: one `session` tool, `action` param (open/note/close/annotate/
+list/show/assets/touched/gaps) — the established action-tool pattern.
+`doctor` and `db info` carry `journal_stats` (sessions/open/events/
+active uid).
+
 ## Near-duplicates (`report duplicates --near`)
 
 Pillow dHash (8×8 gradient, 64-bit) cached in `assets.meta.dhash`. R5-5
@@ -337,7 +376,7 @@ same flags (`dropped` as an array argument).
 ## MCP server
 
 Newline-delimited JSON-RPC 2.0 over stdio, protocolVersion `2024-11-05`.
-17 tools: `scan`, `search` (same `{rows, hints, media_hits, hero_hits,
+18 tools: `scan`, `search` (same `{rows, hints, media_hits, hero_hits,
 db_path, assets}` shape as the CLI; R18 flags: exact/diverse/min_width/
 max_width/min_height/max_height/orient/subject), `get`, `tag` (add/remove
 + alias_/parent_ actions), `rate`, `relate`, `annotate` (meta | text_file),
@@ -346,7 +385,9 @@ max_width/min_height/max_height/orient/subject), `get`, `tag` (add/remove
 check_fts | gc), `similar` (R12-6 find-similar over the cached dHash
 pairs — R15-3: seed mode enumerates only the seed's 8 buckets, same
 pairs as full mode filtered to the seed), `doctor` (R18 P0-5 — the same
-payload as `ae doctor --json`), `fetch` (R18 §2.8 — the Commons adapter).
+payload as `ae doctor --json`), `fetch` (R18 §2.8 — the Commons adapter),
+`session` (P0 — the journal: open/note/close/annotate write;
+list/show/assets/touched/gaps read).
 `tools/call` → `{content:[{type:"text", text:<json>}]}`; tool errors →
 `isError:true`; **unknown argument keys → `isError`**; unknown method →
 `-32601`; bad JSON line → `-32700`. CLI-only commands (no tool): root/init/

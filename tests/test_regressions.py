@@ -943,6 +943,9 @@ PARITY_MAP = {
     "similar": [["similar"]],
     "doctor": [["doctor"]],
     "fetch": [["fetch"]],
+    "session": [["session", "open"], ["session", "note"], ["session", "close"],
+                ["session", "annotate"], ["session", "list"], ["session", "show"],
+                ["session", "assets"], ["session", "touched"], ["session", "gaps"]],
 }
 # dests intentionally CLI-only (schema has no counterpart; reason inline)
 PARITY_EXC = {
@@ -1815,7 +1818,9 @@ def test_r17_v3_migration_populates(env):
     env.conn.execute("UPDATE schema_meta SET value='2' WHERE key='DB_VERSION'")
     env.conn.commit()
     conn2 = dbmod.init_db(_db(env))
-    assert dbmod.db_version(conn2) == 3
+    # the chain now runs on to v4 (session journal) — the v3 step still
+    # populates assets_desc_fts from the desc layer
+    assert dbmod.db_version(conn2) == 4
     assert conn2.execute(
         "SELECT COUNT(*) FROM assets_desc_fts").fetchone()[0] == 1
     conn2.close()

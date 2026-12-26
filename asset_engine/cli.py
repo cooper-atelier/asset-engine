@@ -24,6 +24,7 @@ from . import exporting as exporting_mod
 from . import fetch as fetch_mod
 from . import importer as importer_mod
 from . import near as near_mod
+from . import session as session_mod
 from . import okf as okf_mod
 from . import optimize as optimize_mod
 from . import relations as relations_mod
@@ -490,6 +491,7 @@ def _doctor_payload(conn) -> dict:
                    "content": cfg_text},
         "shim": {"ae_on_path": shutil.which("ae"),
                  "checkout_bin": os.path.join(checkout, "bin", "ae")},
+        "session": session_mod.journal_stats(conn),
     }
 
 
@@ -516,6 +518,132 @@ def _cmd_doctor(conn, args) -> int:
         for line in out["config"]["content"].splitlines():
             print(f"          {line}")
     print(f"shim      {out['shim']['ae_on_path'] or '(not on PATH)'}")
+    sj = out.get("session") or {}
+    print(f"session   {sj.get('sessions', 0)} sessions ({sj.get('open', 0)} open)"
+          f"  {sj.get('events', 0)} events"
+          + (f"  active {sj['active']}" if sj.get("active") else "")
+          + "   [resolution: explicit > AE_SESSION > newest open]")
+    return 0
+
+
+def _cmd_session(conn, args) -> int:
+    """P0: the session journal — what moved, when, why (design:
+    docs/design/session-journal.md)."""
+    act = args.session_command
+    if act == "open":
+        s = session_mod.open_session(
+            conn, project=args.project, harness=args.harness,
+            harness_session_id=args.harness_session_id, purpose=args.purpose)
+        _out(args, s)
+        return 0
+    if act == "note":
+        pos = args.text or []
+        if len(pos) >= 2 and session_mod._fetch(conn, pos[0]) is not None:
+            ref, text = pos[0], " ".join(pos[1:])
+        elif pos:
+            ref, text = None, " ".join(pos)
+        else:
+            raise SystemExit("usage: ae session note [<session>] <text>")
+        s = session_mod.note_session(conn, ref, text)
+        _out(args, s)
+        return 0
+    if act == "close":
+        s = session_mod.close_session(conn, args.session)
+        if s is None:
+            raise SystemExit(f"no such session: {args.session}")
+        _out(args, s)
+        return 0
+    if act == "annotate":
+        if args.purpose is None and args.note is None:
+            raise SystemExit("annotate needs --purpose and/or --note")
+        if session_mod.resolve(conn, args.session) is None:
+            if args.session is None:
+                session_mod.resolve_or_open(conn)  # implicit open
+            else:
+                raise SystemExit(f"no such session: {args.session}")
+        s = session_mod.annotate_session(
+            conn, args.session, purpose=args.purpose, note=args.note)
+        _out(args, s)
+        return 0
+    if act == "list":
+        rows = session_mod.list_sessions(
+            conn, project=args.project, since=args.since, status=args.status)
+        if args.json:
+            _out(args, {"sessions": rows})
+            return 0
+        print(f"{'uid':14}  {'status':6}  {'opened':20}  {'dep':>3} {'ext':>3} "
+              f"{'note':>4}  project / purpose")
+        for s in rows:
+            print(f"{s['session_uid']:14}  {s['status']:6}  {s['opened_at']:20}  "
+                  f"{s.get('deposit', 0):>3} {s.get('extract', 0):>3} "
+                  f"{s.get('note', 0):>4}  "
+                  f"{_short_path(s.get('project') or '', 40)} / "
+                  f"{(s.get('purpose') or '')[:48]}")
+        return 0
+    if act in ("show", "assets"):
+        data = (session_mod.show if act == "show"
+                else session_mod.session_assets)(conn, args.session)
+        if data is None:
+            raise SystemExit(f"no such session: {args.session}")
+        if args.json:
+            _out(args, data)
+            return 0
+        s = data["session"]
+        print(f"session {s['session_uid']}  [{s['status']}]")
+        print(f"project {s.get('project') or ''}")
+        if s.get("harness"):
+            print(f"harness {s['harness']}  {s.get('harness_session_id') or ''}")
+        print(f"purpose {s.get('purpose') or '(none — ae session gaps)'}")
+        print(f"opened  {s['opened_at']}"
+              + (f"   closed {s['closed_at']}" if s.get("closed_at") else ""))
+        print(f"events  {s.get('deposit', 0)} deposit, {s.get('extract', 0)} "
+              f"extract, {s.get('read', 0)} read, {s.get('note', 0)} note")
+        if act == "show":
+            for e in data["events"]:
+                bits = [f"[{e['created_at']}]", e["kind"] + (f"/{e['op']}" if e["op"] else "")]
+                if e.get("asset"):
+                    bits.append(e["asset"])
+                if e.get("tags"):
+                    bits.append(f"tags: {', '.join(e['tags'][:6])}")
+                if e.get("purpose_note"):
+                    bits.append(f"— {e['purpose_note']}")
+                print("  " + "  ".join(bits))
+        else:
+            for a in data["assets"]:
+                direction = ("dep" if a["deposited"] else "") + \
+                            ("+ext" if a["extracted"] else "")
+                dims = (f"{a['width']}x{a['height']}"
+                        if a["width"] and a["height"] else "")
+                print(f"  {a['asset_id']:>6}  {a['asset'][:36]:36}  "
+                      f"{a['ext'] or '':6} {dims:12} {direction:6} "
+                      f"{', '.join(a['tags_snapshot'][:5])}")
+        return 0
+    if act == "touched":
+        data = session_mod.touched(conn, args.ref)
+        if data is None:
+            raise SystemExit(f"unresolved ref: {args.ref}")
+        if args.json:
+            _out(args, data)
+            return 0
+        print(f"asset {data['asset_id']}  {data['asset']}")
+        for e in data["events"]:
+            print(f"  [{e['created_at']}] {e['kind']}/{e['op'] or '-'}  "
+                  f"session {e['session_uid']} ({e['project'] or ''})  "
+                  f"purpose: {e['session_purpose'] or '(none)'}"
+                  + (f"  — {e['purpose_note']}" if e.get("purpose_note") else ""))
+        return 0
+    # gaps
+    data = session_mod.gaps(conn)
+    if args.json:
+        _out(args, data)
+        return 0
+    print(f"{len(data['sessions'])} session(s) without purpose, "
+          f"{data['events_without_purpose']} deposit/extract event(s) "
+          f"without purpose_note")
+    for s in data["sessions"]:
+        print(f"  {s['session_uid']}  [{s['status']}]  {s['opened_at']}  "
+              f"{s.get('deposit', 0)}dep/{s.get('extract', 0)}ext/"
+              f"{s.get('note', 0)}note  {_short_path(s.get('project') or '', 44)}")
     return 0
 
 
@@ -526,7 +654,7 @@ def _cmd_fetch(conn, args) -> int:
         conn, args.query, source=args.source, limit=args.limit,
         width=args.width, out_dir=args.out, cache_dir=args.cache,
         license_=args.license, credit=args.credit, role=args.role,
-        work_id=args.work, root=args.root)
+        work_id=args.work, root=args.root, purpose=args.purpose)
     _out(args, result)
     return 0
 
@@ -1033,6 +1161,7 @@ def _cmd_import(conn, args) -> int:
         license_=args.license_, credit=args.credit, link=args.link,
         report=args.report, recursive=args.recursive, force=args.force,
         keep_tree=args.keep_tree, dry_run=args.dry_run, dropped=dropped,
+        purpose=args.purpose,
     )
     _out(args, result)
     return 0
@@ -1133,6 +1262,7 @@ def _cmd_checkout(conn, args) -> int:
     result = importer_mod.checkout_paths(
         conn, args.refs, to=args.to, credits=args.credits,
         work_id=args.work, role=args.role, link=args.link,
+        purpose=args.purpose,
     )
     _out(args, result)
     return 0
@@ -1168,6 +1298,7 @@ def _cmd_db(conn, args) -> int:
             "works": conn.execute("SELECT COUNT(*) FROM works").fetchone()[0],
             "fts_rows": conn.execute("SELECT COUNT(*) FROM assets_fts").fetchone()[0],
             "proposals": conn.execute("SELECT COUNT(*) FROM optimize_proposals").fetchone()[0],
+            **session_mod.journal_stats(conn),
         }
         _out(args, info, _table([info], list(info.keys())))
     elif args.db_command == "gc":
@@ -1256,6 +1387,8 @@ def _dispatch(conn, args) -> int:
         return _cmd_sheet(conn, args)
     if cmd == "preview":
         return _cmd_preview(conn, args)
+    if cmd == "session":
+        return _cmd_session(conn, args)
     if cmd == "checkout":
         return _cmd_checkout(conn, args)
     if cmd == "export-okf":
@@ -1657,6 +1790,8 @@ synonym hit), curated, score, snippet.""")
     sp.add_argument("--credit")
     sp.add_argument("--link", choices=("hardlink", "copy", "move"), default="hardlink")
     sp.add_argument("--report", help="write the deposit record JSON here")
+    sp.add_argument("--purpose", help="journal: why these assets entered "
+                    "(session event purpose_note)")
     sp.add_argument("--dropped", help="JSON file: the agent's list of "
                     "deliberately dropped files ({path,bytes,reason,...}), "
                     "merged into --report (D-5)")
@@ -1702,6 +1837,7 @@ synonym hit), curated, score, snippet.""")
     fc.add_argument("--role", default="source")
     fc.add_argument("--work", type=int)
     fc.add_argument("--root", help="target root (out_dir must live under it)")
+    fc.add_argument("--purpose", help="journal: why these assets entered")
     fc.add_argument("--json", action="store_true")
 
     shp = sub.add_parser("sheet", parents=[common],
@@ -1734,7 +1870,56 @@ synonym hit), curated, score, snippet.""")
     co.add_argument("--work", type=int)
     co.add_argument("--role", default="reference")
     co.add_argument("--link", choices=("copy", "hardlink", "move"), default="copy")
+    co.add_argument("--purpose", help="journal: why these assets left")
     co.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("session", parents=[common],
+                        help="session journal: what moved, when, why "
+                             "(docs/design/session-journal.md)")
+    ssub = sp.add_subparsers(dest="session_command", required=True)
+    so = ssub.add_parser("open", parents=[common], help="open a session")
+    so.add_argument("--project")
+    so.add_argument("--harness")
+    so.add_argument("--harness-session-id")
+    so.add_argument("--purpose")
+    so.add_argument("--json", action="store_true")
+    sn = ssub.add_parser("note", parents=[common],
+                         help="note on the active (or given) session")
+    sn.add_argument("text", nargs="*",
+                    help="[<session>] <text> — the first token is a session "
+                         "ref only when it resolves")
+    sn.add_argument("--json", action="store_true")
+    sc = ssub.add_parser("close", parents=[common])
+    sc.add_argument("session", nargs="?")
+    sc.add_argument("--json", action="store_true")
+    sa = ssub.add_parser("annotate", parents=[common],
+                         help="fill in the purpose (and/or a note)")
+    sa.add_argument("session", nargs="?")
+    sa.add_argument("--purpose")
+    sa.add_argument("--note")
+    sa.add_argument("--json", action="store_true")
+    sl = ssub.add_parser("list", parents=[common])
+    sl.add_argument("--project")
+    sl.add_argument("--since")
+    sl.add_argument("--status", choices=("open", "closed"))
+    sl.add_argument("--json", action="store_true")
+    sh = ssub.add_parser("show", parents=[common],
+                         help="the session timeline (default: active)")
+    sh.add_argument("session", nargs="?")
+    sh.add_argument("--json", action="store_true")
+    sa2 = ssub.add_parser("assets", parents=[common],
+                          help="the assets a session moved")
+    sa2.add_argument("session", nargs="?")
+    sa2.add_argument("--json", action="store_true")
+    st = ssub.add_parser("touched", parents=[common],
+                         help="reverse: everything the journal knows about "
+                              "one asset")
+    st.add_argument("ref")
+    st.add_argument("--json", action="store_true")
+    sg = ssub.add_parser("gaps", parents=[common],
+                         help="the ask-user queue: sessions/events without "
+                              "a purpose")
+    sg.add_argument("--json", action="store_true")
 
     eo = sub.add_parser("export-okf", parents=[common],
                         help="OKF description-layer mirror (one .md per asset + index.md)")

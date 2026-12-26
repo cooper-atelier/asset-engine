@@ -182,6 +182,40 @@ the plan as `needs.json` in the project folder and loop the slots:
 Episode-shaped projects: `works add <title> --kind episode`, one part
 per slot role; `works report` is the coverage dashboard.
 
+## Session journal
+
+The journal records **what moved, when, why** — so later you can ask
+"while the user was doing X, which assets did the agent extract, and
+what did they contain?" without re-reading any conversation.
+
+**It journals itself.** `ae import` / `ae fetch` record a `deposit`
+event per asset (with a tag snapshot), `ae checkout` an `extract`, and
+`ae get`/`preview` a `read` — but only when a session is already
+active. The first deposit/extract opens one implicitly (project = cwd).
+
+For the narrative, open one explicitly at the start of slot work:
+
+```sh
+ae session open --project <cwd> --purpose "the rose-window chapter" \
+    [--harness pi --harness-session-id <id>]
+ae session note "re-rendered plate-11.7 light; OCR'd the seal"
+# … search / fetch / import / checkout as usual — events ride along …
+ae session close
+```
+
+`--purpose` on import/fetch/checkout stamps the event's why at write
+time (slot-level: "slot: motif rose-window"). Read back with
+`ae session show|assets` (timeline + the assets moved),
+`ae session touched <ref>` (reverse: every session that touched one
+asset), `ae session list --project <dir>`.
+
+**The gaps flow.** Purpose is the field most likely missing, so absence
+is a visible state: `ae session gaps` lists sessions without purpose +
+deposit/extract events without a purpose_note. When the user finishes
+reviewing a project's assets (or gaps is non-empty), ask: *"N assets
+entered during <project> <dates> — what were they for, and where did
+each come from?"* then `ae session annotate <uid> --purpose "…"`.
+
 ## Deposit triage
 
 `ae import` places exactly the files you name — *which* files are worth

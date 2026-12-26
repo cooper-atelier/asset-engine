@@ -78,9 +78,9 @@ roadmap.
 
 ## Agent integration
 
-**MCP** (17 tools: scan / search / similar / get / tag / rate / relate /
+**MCP** (18 tools: scan / search / similar / get / tag / rate / relate /
 annotate / works / import / optimize_report / optimize_apply / stats /
-export_sidecars / db / doctor / fetch):
+export_sidecars / db / doctor / fetch / session):
 
 ```json
 {
@@ -123,9 +123,10 @@ ae import out/ ... --to <work>/<origdir> --keep-tree --report deposit.json
 | Browsing without a UI | `facets` (vocabulary + counts), `sheet` (contact sheets with #id + license per cell), `preview` (one asset, everything) |
 | Taking material out | `checkout <refs> --to DIR --credits CREDITS.md` — copy/hardlink out with the rights trail |
 | Bringing material back | `import` — dedupe, placement, tags/work/rights, dry-run plan, `--keep-tree`, deposit report, `--dropped` list |
+| "What moved, when, why?" | the `session` journal — import/checkout/get record deposit/extract/read events automatically (tag snapshot at event time); `session touched <ref>` reverses, `gaps` queues the ask-user purpose completion |
 | The corpus lacks the subject | `fetch --query` — Commons search → cache + backoff → import with per-file rights + provenance; zero-row hints name the gap |
 | Which db am I in? | `doctor` — db identity + resolution source, roots, curated coverage, FTS drift, config contents, shim status; every `--json` payload carries `db_path` |
-| The agent needs a contract | 17 MCP tools + one CLI + a bundled skill; CLI↔MCP parity is tested |
+| The agent needs a contract | 18 MCP tools + one CLI + a bundled skill; CLI↔MCP parity is tested |
 | Formats keep growing | One format registry drives every ext-set; `formats.d/` drop-ins add formats without touching the core |
 | Descriptions written elsewhere | `export-okf` / `adopt-okf` — a description-layer mirror (one `.md` per asset + navigation index); the DB stays truth |
 
