@@ -18,8 +18,9 @@ __pycache__/
 /quarantine/
 /CREDITS.md
 
-# --- private QA ledger (kept on disk, outside the public repo) ---
+# --- private QA ledger & design docs (kept on disk, outside the public repo) ---
 /docs/reviews/
+/docs/design/
 /REVIEW.md
 
 # --- secrets ---
