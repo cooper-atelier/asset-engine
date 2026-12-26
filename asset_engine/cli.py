@@ -15,6 +15,7 @@ import shutil
 import signal
 import sqlite3
 import sys
+import tempfile
 
 from . import __version__
 from . import adopt
@@ -79,8 +80,11 @@ def _config_db_problem(path: str) -> tuple[str | None, bool, int]:
         return "does not exist", True, 0
     real = os.path.realpath(path)
     in_tmp = False
-    for t in [t for t in (os.environ.get("TMPDIR"), "/tmp", "/private/tmp",
-                          "/var/tmp", "/var/folders") if t]:
+    # tempfile.gettempdir() covers the Windows %TEMP% (a hardcoded Unix
+    # list misses C:\Users\...\AppData\Local\Temp — CI caught it)
+    for t in [t for t in (os.environ.get("TMPDIR"), tempfile.gettempdir(),
+                          "/tmp", "/private/tmp", "/var/tmp",
+                          "/var/folders") if t]:
         rt = os.path.realpath(t)
         if real == rt or real.startswith(rt + os.sep):
             in_tmp = True
