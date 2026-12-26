@@ -1156,6 +1156,9 @@ def test_r13_1_db_resolution(env, tmp_path, monkeypatch):
     monkeypatch.delenv("AE_DB", raising=False)
     monkeypatch.setenv("HOME", str(fakehome))
     monkeypatch.setenv("USERPROFILE", str(fakehome))
+    # R18 item 7: the CI runner sets XDG_CONFIG_HOME — a HOME-faked test
+    # must neutralise it or the config lands in the XDG dir
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     with contextlib.redirect_stdout(io.StringIO()):
         rc = cli_mod.main(["stats", "--json"])
     assert rc == 2
@@ -1186,6 +1189,7 @@ def test_r19_4_init_json_absolute_config(env, tmp_path, monkeypatch):
     monkeypatch.delenv("AE_DB", raising=False)
     monkeypatch.setenv("HOME", str(fakehome))
     monkeypatch.setenv("USERPROFILE", str(fakehome))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)  # R18 item 7
     with contextlib.redirect_stdout(io.StringIO()):
         assert cli_mod.main(["init", "--db", "./rel.db", "--json"]) == 0
     assert (elsewhere / "rel.db").exists()
@@ -1220,6 +1224,7 @@ def test_r19_1_bin_ae_keeps_cwd(tmp_path, monkeypatch):
     work.mkdir()
     monkeypatch.setenv("HOME", str(fakehome))
     monkeypatch.setenv("USERPROFILE", str(fakehome))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)  # R18 item 7
     monkeypatch.delenv("AE_DB", raising=False)
     r = subprocess.run(["sh", os.path.join(REPO, "bin", "ae"),
                         "--db", "./t.db", "init", "--json"],
@@ -1245,6 +1250,7 @@ def test_r19_2_bin_ae_hint_on_write(tmp_path, monkeypatch):
     work.mkdir()
     monkeypatch.setenv("HOME", str(fakehome))
     monkeypatch.setenv("USERPROFILE", str(fakehome))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)  # R18 item 7
     monkeypatch.delenv("AE_DB", raising=False)
     r = subprocess.run(["sh", os.path.join(REPO, "bin", "ae"), "import", "./nope"],
                        cwd=work, capture_output=True, text=True, timeout=180)
@@ -1619,6 +1625,7 @@ def test_r15_synonyms_json(env, tmp_path, monkeypatch):
     (fakehome / ".config" / "asset-engine").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(fakehome))
     monkeypatch.setenv("USERPROFILE", str(fakehome))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)  # R18 item 7
     base = rules_mod.synonyms()
     assert "大学" in base and "liberal arts" not in base
     syn = fakehome / ".config" / "asset-engine" / "synonyms.json"
@@ -1742,6 +1749,7 @@ def test_r17_3_init_saves_config(tmp_path, monkeypatch, capsys):
     fakehome.mkdir()
     monkeypatch.setenv("HOME", str(fakehome))
     monkeypatch.setenv("USERPROFILE", str(fakehome))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)  # R18 item 7
     monkeypatch.delenv("AE_DB", raising=False)
     db2 = str(tmp_path / "cfgdb" / "assets.db")
     assert cli_mod.main(["init", "--db", db2]) == 0
