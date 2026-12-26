@@ -31,10 +31,7 @@ def _label_font():
                                                        "Fonts", name), 13)
             except OSError:
                 continue
-    try:
-        return ImageFont.load_default(size=13)
-    except TypeError:  # older Pillow: no size kwarg
-        return ImageFont.load_default()
+    return ImageFont.load_default(size=13)
 
 
 def _fit_label(text, font, width):

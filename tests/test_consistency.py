@@ -1,10 +1,11 @@
 """Cross-surface persistence, scan coverage and portable references."""
+import json
 import os
 from contextlib import closing
 
 import pytest
 
-from asset_engine import cli, db, mcp, scan, search, sheet
+from asset_engine import cli, db, mcp, relations, scan, search, sheet
 
 
 def call_tag(env, action):
@@ -112,3 +113,55 @@ def test_invalid_font_override(monkeypatch, tmp_path):
     monkeypatch.setenv("AE_SHEET_FONT", str(tmp_path / "absent.ttf"))
     with pytest.raises(ValueError, match="AE_SHEET_FONT"):
         sheet._label_font()
+
+
+def test_stat_failure_does_not_mask_other_deletions(env, monkeypatch):
+    blocked = str(env.root / "draft_v1.md")
+    (env.root / "draft_v2.md").unlink()
+    original = os.stat
+
+    def selective_stat(path, *args, **kwargs):
+        if str(path) == blocked:
+            raise PermissionError("stat denied")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", selective_stat)
+    report = scan.scan(env.conn)
+    assert report["unreadable"] == 1
+    assert not report.get("incomplete_roots")
+    assert report["missing"] == 1
+    assert env.conn.execute("SELECT note FROM locations WHERE path=?", (blocked,)).fetchone()[0] != "gone"
+
+
+def test_json_scan_warns_on_stderr(env, capsys):
+    assert cli.main(["scan", "--limit", "1", "--json", "--db", str(env.tmp_path / "assets.db")]) == 0
+    result = capsys.readouterr()
+    assert json.loads(result.out)["incomplete_roots"] == ["corpus"]
+    assert "missing checks skipped for corpus" in result.err
+
+
+def test_render_directory_and_orphan_report(env, capsys):
+    path = env.book / "fig/media/videos/Scene/1080p60/Scene.mp4"
+    aid = env.asset_at(path)
+    # Require the scene grandparent to resolve the generator.
+    renamed = path.with_name("output.mp4")
+    env.conn.execute("UPDATE locations SET path=? WHERE asset_id=?", (str(renamed), aid))
+    env.conn.commit()
+    assert cli.main(["report", "orphans", "--json", "--db", str(env.tmp_path / "assets.db")]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert [r["path"] for r in report["render_orphans"]] == [str(renamed)]
+    relations.infer_relations(env.conn)
+    assert env.conn.execute(
+        "SELECT 1 FROM relations WHERE src_id=? AND dst_id=? AND type='generated-by'",
+        (aid, env.asset_at("book/scripts/scene.py")),
+    ).fetchone()
+
+
+def test_translation_directory_without_role(env):
+    aid = env.asset_at("book/zh/ch01_zh.md")
+    env.conn.execute("UPDATE work_parts SET role='supplement' WHERE asset_id=?", (aid,))
+    relations.infer_relations(env.conn)
+    assert env.conn.execute(
+        "SELECT 1 FROM relations WHERE src_id=? AND dst_id=? AND type='translation-of'",
+        (aid, env.asset_at("book/ch01.md")),
+    ).fetchone()

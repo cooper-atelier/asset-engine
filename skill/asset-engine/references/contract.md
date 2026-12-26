@@ -3,7 +3,9 @@
 ## Scan coverage and sheet labels
 
 CLI and MCP scan summaries include `incomplete_roots` when a directory walk
-fails, a file cannot be stat'ed, or the scan budget is exhausted. These
+fails or the scan budget is exhausted. The CLI warns on stderr even with
+`--json`. A failed file stat increments `unreadable` and defers only that
+path, so unrelated deletions are still detected. Incomplete
 roots retain previous missing-file state for paths that were not verified.
 Check storage availability and rerun an unlimited scan before cleanup.
 The `missing` count covers only roots checked for missing files.

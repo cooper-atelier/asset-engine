@@ -344,7 +344,7 @@ def _cmd_scan(conn, args) -> int:
         progress_cb=None if args.json else progress,
         reextract=args.reextract,
     )
-    if summary.get("incomplete_roots") and not args.json:
+    if summary.get("incomplete_roots"):
         print("scan: missing checks skipped for " + ", ".join(summary["incomplete_roots"]),
               file=sys.stderr)
     _out(args, summary,
@@ -905,18 +905,13 @@ def _cmd_report(conn, args) -> int:
         _out(args, {"duplicate_sha_groups": sha_groups, "multi_location_count": multi_count,
                     "multi_location_assets": multi, "limit": args.limit})
     elif args.report_command == "orphans":
-        where = """FROM assets a
-                     JOIN locations l ON l.asset_id=a.asset_id AND l.is_primary=1
-                    WHERE a.ext IN ('.mp4','.mov','.gif','.webm')
-                      AND (l.path LIKE '%/media/videos/%' OR l.path LIKE '%partial_movie_files/%')
-                      AND NOT EXISTS (SELECT 1 FROM relations r
-                                       WHERE r.src_id=a.asset_id AND r.type='generated-by')"""
-        total = conn.execute(f"SELECT COUNT(*) {where}").fetchone()[0]
+        where, params = optimize_mod.render_orphan_filter()
+        total = conn.execute(f"SELECT COUNT(*) {where}", params).fetchone()[0]
         rows = [
             dict(r)
             for r in conn.execute(
                 f"""SELECT a.asset_id, a.sha256, l.path {where}
-                     ORDER BY a.asset_id LIMIT 200"""
+                     ORDER BY a.asset_id LIMIT 200""", params
             )
         ]
         _out(args, {"render_orphans": rows, "count": total})

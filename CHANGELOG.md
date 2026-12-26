@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Commit manual tag edits and full-text index updates together in CLI and MCP.
+- Defer missing checks for incomplete walks and limited scans. Report affected
+  roots in `incomplete_roots` and warn on stderr, including with `--json`.
+  A failed stat protects only that path from missing checks.
+- Handle Windows separators in references, manifests, render and translation
+  inference, orphan reports and optimization. Add Windows CI coverage.
+- Fit contact-sheet labels to cell width and support Windows CJK fonts and
+  `AE_SHEET_FONT`. Pillow 10.1 or newer is required for sized default fonts.
+
 ## v0.1.0 — first release
 
 A local, headless data-asset engine for agents: sha256 identity, any

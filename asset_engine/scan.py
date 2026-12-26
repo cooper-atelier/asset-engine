@@ -323,7 +323,7 @@ def _process_file(conn: sqlite3.Connection, root: dict, root_name: str, rel: str
 
 def _scan_root(conn: sqlite3.Connection, root: dict, rehash: bool, reextract: bool,
                limit, summary: ScanSummary, progress_every: int, progress_cb,
-               roots: dict[int, tuple[str, str]]) -> tuple[int | None, bool]:
+               roots: dict[int, tuple[str, str]], unverified: set[str]) -> tuple[int | None, bool]:
     root_path = root["path"]
     root_name = root["name"]
     ignore = Ignore.from_file(os.path.join(root_path, IGNORE_NAME))
@@ -359,7 +359,7 @@ def _scan_root(conn: sqlite3.Connection, root: dict, rehash: bool, reextract: bo
             try:
                 st = os.stat(abspath, follow_symlinks=False)
             except OSError:
-                complete = False
+                unverified.add(abspath)
                 summary.unreadable += 1
                 continue
             if st.st_size == 0:
@@ -377,7 +377,7 @@ def _scan_root(conn: sqlite3.Connection, root: dict, rehash: bool, reextract: bo
     return remaining, complete and (remaining is None or remaining > 0)
 
 
-def _missing_pass(conn: sqlite3.Connection, root_ids: list[int]) -> int:
+def _missing_pass(conn: sqlite3.Connection, root_ids: list[int], unverified: set[str]) -> int:
     checked = set(root_ids)
     gone = 0
     for root_id in root_ids:
@@ -385,13 +385,13 @@ def _missing_pass(conn: sqlite3.Connection, root_ids: list[int]) -> int:
             "SELECT path, asset_id FROM scan_state WHERE root_id=?", (root_id,)
         ).fetchall()
         for r in rows:
-            if os.path.exists(r["path"]):
+            if r["path"] in unverified or os.path.exists(r["path"]):
                 continue
             conn.execute("UPDATE locations SET note='gone' WHERE path=?", (r["path"],))
             gone += 1
             if r["asset_id"]:
                 live = any(
-                    (l["root_id"] not in checked and l["note"] != "gone")
+                    ((l["root_id"] not in checked or l["path"] in unverified) and l["note"] != "gone")
                     or os.path.exists(l["path"])
                     for l in conn.execute(
                         "SELECT path, root_id, note FROM locations WHERE asset_id=?", (r["asset_id"],)
@@ -429,15 +429,16 @@ def scan(conn: sqlite3.Connection, roots: list[str] | None = None, rehash: bool 
     roots_map = _roots_map(conn)
     remaining = limit
     checked = []
+    unverified: set[str] = set()
     for root in selected:
         remaining, complete = _scan_root(conn, root, rehash, reextract, remaining, summary,
-                                         progress_every, progress_cb, roots_map)
+                                         progress_every, progress_cb, roots_map, unverified)
         if complete and os.path.isdir(root["path"]):
             checked.append(root["root_id"])
         if remaining is not None and remaining <= 0:
             break
     # An interrupted walk cannot establish that previously indexed paths disappeared.
-    summary.missing = _missing_pass(conn, checked)
+    summary.missing = _missing_pass(conn, checked, unverified)
     out = asdict(summary)
     out["roots"] = [r["name"] for r in selected]
     if len(checked) != len(selected):

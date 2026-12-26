@@ -94,7 +94,10 @@ data/assets.db       # the engine DB (gitignored)
   locations. `is_primary`: a location under a `library/` path segment (the
   curated copy) wins, else first inserted — no root-name hardcoding.
 - Deleted files: missing-pass marks locations `note='gone'`, assets with no
-  live location `status='missing'`.
+  live location `status='missing'`. Failed file stats count as `unreadable`
+  and protect just that path. Failed walks or exhausted limits defer missing
+  checks for the affected roots (`incomplete_roots` in CLI/MCP results,
+  stderr warning even in CLI JSON mode).
 - In-place content change: the path's location moves to the asset owning the
   new bytes (stale location deleted — one live location per path); the old
   asset goes `status='missing'` if it loses its last location, with
