@@ -1192,6 +1192,13 @@ def _query_groups(conn: sqlite3.Connection, query, substring: bool,
                     frag = "(" + frag + " OR " + " OR ".join(extra) + ")"
                     fp = fp + xp
                 like_parts.append((frag, fp))
+            else:
+                # R21: --exact with a probe MISS — the term must match
+                # via index tokens and cannot (the LIKE tier is
+                # suppressed), so the AND-combined group kills the query
+                # instead of silently vanishing (a vanishing term used
+                # to match EVERYTHING — the pre-R21 behavior)
+                like_parts.append(("1=0", []))
     return (fts_conds, group_parts, like_parts, all_terms, desc_phrases,
             subdrop)
 

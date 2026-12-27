@@ -377,3 +377,14 @@ def test_hero_tier_uncurated(gold):
     for r in rows:
         if r["asset_id"] in svg_ids:
             assert "uncurated" in (r.get("why") or [])
+
+
+def test_exact_zero_row_hint(gold):
+    """R21 P1-9 tail: --exact empties the result while the prefix
+    default fills it — the hint says the filter, not the corpus."""
+    resp = search_mod.search_response(gold.conn, query="franci",
+                                      exact=True, limit=5)
+    assert resp["rows"] == []
+    hints = " ".join(resp["hints"])
+    assert "without --exact" in hints
+    assert "the exact-token filter emptied" in hints
