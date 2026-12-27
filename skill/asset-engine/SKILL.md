@@ -204,10 +204,12 @@ ae session close
 ```
 
 `--purpose` on import/fetch/checkout stamps the event's why at write
-time (slot-level: "slot: motif rose-window"). Read back with
+time (slot-level: "slot: motif rose-window"). A `relate` made mid-
+session is journaled too (note/relate). Read back with
 `ae session show|assets` (timeline + the assets moved),
 `ae session touched <ref>` (reverse: every session that touched one
-asset), `ae session list --project <dir>`.
+asset), `ae session find <text>` (LIKE over purposes + notes),
+`ae session list --project <dir>`.
 
 **The gaps flow.** Purpose is the field most likely missing, so absence
 is a visible state: `ae session gaps` lists sessions without purpose +
@@ -215,6 +217,8 @@ deposit/extract events without a purpose_note. When the user finishes
 reviewing a project's assets (or gaps is non-empty), ask: *"N assets
 entered during <project> <dates> — what were they for, and where did
 each come from?"* then `ae session annotate <uid> --purpose "…"`.
+Purpose text is free text (it can quote the conversation) and stays
+local — no export ships it.
 
 ## Deposit triage
 

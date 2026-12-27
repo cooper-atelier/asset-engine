@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Session journal** — schema v4 (`sessions` + `asset_events`): the
+  engine journals what moved and why, pi-harness style. `ae import`/
+  `fetch` record `deposit` events (tag snapshot at event time),
+  `checkout` an `extract`, `get`/`preview` a `read` (active-session
+  only); `ae session open|note|close|annotate|list|show|assets|touched|
+  find|gaps` plus the MCP `session` action-tool. `--purpose` on
+  import/fetch/checkout stamps the why at write time; `gaps` queues the
+  ask-user purpose completion; a mid-session `relate` is stamped
+  `relations.source='session'` and journaled. Design:
+  `docs/design/session-journal.md`.
+
 - Commit manual tag edits and full-text index updates together in CLI and MCP.
 - Defer missing checks for incomplete walks and limited scans. Report affected
   roots in `incomplete_roots` and warn on stderr, including with `--json`.

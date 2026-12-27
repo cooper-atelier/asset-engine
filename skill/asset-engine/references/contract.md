@@ -227,13 +227,24 @@ Queries: `list` (project/since/status filters, per-kind counts) ·
 `show` (the timeline: events with asset name + tag snapshot) · `assets`
 (the assets a session moved, deposited/extracted flags) · `touched
 <ref>` (reverse: every session that touched one asset, with purposes) ·
+`find <text>` (LIKE over `sessions.purpose` + event `purpose_note` —
+the journal is hundreds of rows a year; FTS here would be dead weight) ·
 `gaps` (the ask-user queue: sessions without purpose + deposit/extract
 events without purpose_note — absence is a visible state, not a silent
 hole). `--purpose` on import/checkout/fetch stamps the event why at
 write time; `annotate` fills session purposes after the fact.
 
+P2 additions: a relate made **while a session is active** is stamped
+`relations.source='session'` (rank above manual; `model.SOURCE_RANK`)
+and journaled as a `note/relate` event carrying the session identity
+the bare flag alone would lose; `find` as above. Privacy: purpose/note
+text is free text agents and users write — it can quote the
+conversation. The journal stays local: no export/sidecar surface ships
+it (when `ae export` learns sessions, this becomes an export caveat).
+
 MCP: one `session` tool, `action` param (open/note/close/annotate/
-list/show/assets/touched/gaps) — the established action-tool pattern.
+list/show/assets/touched/find/gaps) — the established action-tool
+pattern.
 `doctor` and `db info` carry `journal_stats` (sessions/open/events/
 active uid).
 
@@ -386,8 +397,9 @@ check_fts | gc), `similar` (R12-6 find-similar over the cached dHash
 pairs — R15-3: seed mode enumerates only the seed's 8 buckets, same
 pairs as full mode filtered to the seed), `doctor` (R18 P0-5 — the same
 payload as `ae doctor --json`), `fetch` (R18 §2.8 — the Commons adapter),
-`session` (P0 — the journal: open/note/close/annotate write;
-list/show/assets/touched/gaps read).
+`session` (P0/P2 — the journal: open/note/close/annotate write;
+list/show/assets/touched/find/gaps read; a mid-session relate stamps
+`relations.source='session'`).
 `tools/call` → `{content:[{type:"text", text:<json>}]}`; tool errors →
 `isError:true`; **unknown argument keys → `isError`**; unknown method →
 `-32601`; bad JSON line → `-32700`. CLI-only commands (no tool): root/init/

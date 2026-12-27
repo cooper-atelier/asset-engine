@@ -1,0 +1,216 @@
+# asset-engine
+
+[![CI](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.12%2B-blue)
+![License](https://img.shields.io/badge/license-MITNC--1.1-orange)
+![Tests](https://img.shields.io/badge/tests-210-brightgreen)
+![Deps](https://img.shields.io/badge/deps-Pillow%20%2B%20SQLite-lightgrey)
+
+**一个本地、无头的素材库——AI agent 真的搜得到，也用得安全。**
+
+指向任意文件夹。每个文件获得一个 sha256 身份（硬链接镜像合并为同一个
+资产），引擎提取它能提取的（尺寸、时长、文本、近重复哈希），把版权、
+来源和生命周期存在资产旁边，并提供一个 CLI 加一个 MCP server，让 agent
+能查找、预览、取出、存回素材，全程带着署名痕迹。没有 Docker、没有数据库
+服务、没有模型权重——Python 3.12 + SQLite + Pillow。
+
+许可证：[MITNC-1.1](LICENSE)——MIT 加一条 No Capture 条款，提取 API
+就不能被拿来对你的语料训练一套捕获系统（[详情](#许可证)）。
+
+**[English](README.md) · 中文**——宣传与故事页：
+[中文](https://cooper-atelier.github.io/asset-engine-ad-web-cn/) ·
+[EN](https://cooper-atelier.github.io/asset-engine-ad-web-en/)。
+
+```console
+$ ae search --media --query "rose window" --limit 3
+id  kind   category  name                                                             tags                                                      score
+--  -----  --------  ---------------------------------------------------------------  --------------------------------------------------------  ------------------
+32  photo  photos    03_rose-window-of-saint-roch-church-in-quebec-city-jpg.jpg       style:editorial-print,style:gothic,style:manuscript(+16)  -53.41980994979594
+30  photo  photos    01_gothic-architecture-in-france-england-and-italy-1915-147.jpg  style:editorial-print,style:gothic,style:manuscript(+11)  -46.39855066386408
+31  photo  photos    02_gothic-architecture-in-france-england-and-italy-1915-147.jpg  style:editorial-print,style:gothic,style:manuscript(+11)  -46.39855066386408
+
+$ ae sheet --query gothic --kind photo --limit 16 --out /tmp/sheet.jpg
+$ ae checkout 32 30 31 --to assets/historical --credits CREDITS.md
+```
+
+![联系表 — ae sheet --query gothic --kind photo](assets/sheet.jpg)
+
+## 为什么
+
+- **Agent 找得到东西。**路径/标签/facet/正文上的加权 bm25、描述层
+  bigram 索引、句中也命中的 CJK 词（不只在句首）、`--expand` 跨语言
+  桥接、`--media`/`--hero` 预设挡住书内插图和渲染缓存淹没真素材——
+  外加每次搜索后的一条 hint，告诉 agent 结果*为什么*长这样（媒体被
+  埋、语料缺这个题材、索引过期，或者有个待补的覆盖缺口）。
+- **Agent 用得安全。**版权与来源就存在每个资产旁边；`optimize` 把
+  保留/降级决定做成 agent 逐条应用的 *proposals*；隔离只移动文件、
+  永不删除；`checkout` 把素材拷出去，**连同 license/credit/sha256
+  痕迹**写进 CREDITS 文件；`import` 把项目产出的新资产收回来，带去重、
+  落位和可审阅的入库报告。
+- **它记得为什么。**会话日志——pi harness 风格——逐条记录什么动过、
+  为什么动：提取、入库、目的，一个会话接一个会话。`import`/`checkout`/
+  `get` 自动记账（事件时刻还带 tag 快照）；`--purpose` 在写入时盖章
+  意图；没人记录的时候，`session gaps` 把「问用户补全」排进队列。
+  对话留在 harness 保存它的地方，日志只指向它。
+- **零基础设施。**一个 Python 包、一个依赖（Pillow）、一个 SQLite
+  文件。整个引擎约 8k 行，一个下午能读完。
+
+## 快速上手（60 秒）
+
+```sh
+uv sync                                     # Python 3.12+、Pillow、pytest
+uv run ae init --db data/assets.db
+uv run ae root add corpus /path/to/your/asset-dir    # 任意目录
+uv run ae scan --all                        # 可续扫；6 万文件也就几分钟
+uv run ae search --media --query your-subject --limit 5
+uv run ae sheet --category photos --out sheet.jpg
+uv run ae checkout <ids…> --to assets/picked --credits CREDITS.md
+```
+
+分类自带一套**起步规则包**（主题正则、目录约定、中英同义词表）——是
+地板，不是天花板。诚实说明：主题正则、目录约定（`fig/`、`zh/`、
+`media/videos/`……）和 hero 集合是某一个示例语料的画像，烙在
+[`asset_engine/rules.py`](asset_engine/rules.py) 里——换成你自己的分类
+法就去改那里。不写 Python 就能动的界面是 `synonyms.json`、
+`ae tag alias add`、`ae tag parent add` 和 `formats.d/` 插入件（见
+[扩展](#扩展)）；完全外置的规则文件在路线图上。
+
+## Agent 接入
+
+**MCP**（18 个工具：scan / search / similar / get / tag / rate / relate /
+annotate / works / import / optimize_report / optimize_apply / stats /
+export_sidecars / db / doctor / fetch / session）：
+
+```json
+{
+  "mcpServers": {
+    "asset-engine": {
+      "command": "uv",
+      "args": ["run", "--directory", "/path/to/asset-engine", "ae", "mcp"]
+    }
+  }
+}
+```
+
+**Skill**——操作契约（命令形态、ref 形式、查询界面、optimize + 入库
+工作流、坑），以 agent skill 的形式发布：
+
+```sh
+ln -s <repo>/skill/asset-engine ~/.agents/skills/asset-engine
+```
+
+它标准化的三个工作流：
+
+```sh
+# fetch —— agent 为项目找素材
+ae search --media --query subject --limit 10   →  ae sheet  →  ae checkout --credits
+
+# deposit —— 用户审完项目产出之后
+ae import out/*.png out/*.mp4 --root corpus --work <id> \
+    --dry-run            # 计划：什么会落在哪、什么会被去重
+ae import out/ ... --to <work>/<origdir> --keep-tree --report deposit.json
+
+# journal —— 会话自动记录什么动过、为什么
+ae session open --project <cwd> --purpose "the rose-window chapter"
+ae import out/ ... --purpose "slot: motif rose-window"
+ae session close         # 或者让下一次入库自己开下一个会话
+```
+
+## 它能做什么
+
+| 问题 | 答案 |
+|---|---|
+| 「这个我有了吗？」 | sha256 身份；硬链接镜像合并为一个资产、N 个位置；`report duplicates --near`（dHash，只报告） |
+| 搜索被文档淹没；CJK 召回只有 10–30% | 加权 bm25 + 描述 bigram 索引 + 逐词 CJK 兜底 + `--media`/`--hero` 先验 + 零媒体 hint |
+| 「这个能用吗？」 | 版权（license/credit/publishable）、来源（源 root、采纳者、时间戳）、生命周期（active/superseded/generated/quarantined） |
+| 批量导出污染库 | `optimize report` 按规则给出保留/降级提案；apply 分批执行；隔离只移动、永不删除；`--curated` 过滤到已打标签/已描述/已评分 |
+| 没有 UI 怎么逛 | `facets`（词表 + 计数）、`sheet`（每格带 #id + license 的联系表）、`preview`（一个资产的全部信息） |
+| 把素材取出去 | `checkout <refs> --to DIR --credits CREDITS.md`——拷贝/硬链接出去，带着权利痕迹 |
+| 把素材收回来 | `import`——去重、落位、标签/作品/版权、dry-run 计划、`--keep-tree`、入库报告、`--dropped` 清单 |
+| 「什么动过、什么时候、为什么？」 | `session` 日志——import/checkout/get 自动记录 deposit/extract/read 事件（事件时刻的 tag 快照）；`session touched <ref>` 反查，`gaps` 排队「问用户补目的」 |
+| 语料缺这个题材 | `fetch --query`——Commons 搜索 → 缓存 + 退避 → 按文件带权利 + 来源入库；零行 hint 点名缺口 |
+| 我在哪个库？ | `doctor`——库身份 + 解析来源、roots、策展覆盖、FTS 漂移、配置内容、shim 状态；每个 `--json` 负载都带 `db_path` |
+| Agent 需要一份契约 | 18 个 MCP 工具 + 一个 CLI + 一份随附 skill；CLI↔MCP 平价有测试守着 |
+| 格式不断长 | 一个格式注册表驱动所有扩展名集合；`formats.d/` 插入件加格式不动核心 |
+| 描述写在别处 | `export-okf` / `adopt-okf`——描述层镜像（每个资产一个 `.md` + 导航索引）；真相始终在 DB |
+
+## 横向对比
+
+| | 本地优先 | 无头 / agent | CJK + 全文 | 联系表 | 版权与来源 | 依赖 |
+|---|---|---|---|---|---|---|
+| **asset-engine** | ✅ | ✅（CLI + MCP + skill） | ✅（LIKE 兜底 + bigram 描述索引） | ✅ | ✅（license/credit/生命周期/署名痕迹） | Pillow + SQLite |
+| Hydrus | ✅ | ✅（HTTP API） | 部分 | ✅ | 部分（有标签，没版权） | 重型客户端 |
+| TagStudio | ✅ | 部分 | ✅ | 部分 | 部分 | Electron/UI |
+| TagSpaces | ✅ | 部分（sidecar） | ✅ | 部分 | 部分 | Electron/UI |
+| Immich / PhotoPrism | ✅ | 部分 | 部分 | ✅（UI） | 部分（人脸/EXIF） | Docker + 服务 |
+| czkawka | ✅ | 部分 | — | — | — | GUI/CLI 工具 |
+| DVC | ✅ | ✅ | — | — | ✅（git 跟踪） | git + 远端 |
+
+诚实的缺口：**没有语义/向量搜索**（没有 embeddings、没有 ANN 索引）、
+**没有缩略图服务或浏览器 UI**、单用户，且 LIKE 兜底随语料规模线性
+增长。面向人的照片浏览器，Immich/PhotoPrism 赢；面向 agent 的、带署名
+痕迹的工作记忆，就是这个形状。
+
+## 边界——它不做什么
+
+- **没有语义搜索。**补写配方的做法在 skill 里：agent 写描述
+  （`ae annotate <ref> --text-file desc.md` 或 manifest/OKF 采纳），
+  描述进描述索引，CJK + 跨语言查询就够得着它们。
+- **没有 UI。**`sheet` 把联系表渲染到文件；`preview` 转储一个资产的
+  完整 bundle。
+- **没有守护进程。**watcher 形状的工作流是 skill 里的 cron 配方
+  （`scan --all` 在没变化时是 2 秒的空跑）。
+- **没有删除。**optimize 做隔离（移动）；`root remove` 解除位置链接；
+  资产变 `missing`，永不消失。
+
+## 扩展
+
+- **格式**——`asset_engine/formats.py`：每个扩展名一行
+  （kind/category/subtype/extractor）；引擎里所有扩展名集合都从它派生。
+  `formats.d/`（或 `$AE_FORMATS_D`）不改核心就能插入新格式；坏掉的
+  插入件在加载时被隔离。
+- **词表**——`~/.config/asset-engine/synonyms.json`（扩展内置的中英
+  起步表）、`ae tag alias add`、`ae tag parent add`。
+- **描述**——OKF bundle（`export-okf`/`adopt-okf`，`--overwrite`
+  重新同步）或逐资产 `annotate --text-file`。
+- **主题规则**——`asset_engine/rules.py`（随附画像：主题正则、目录
+  约定、hero 集合、书名）。今天是改 Python；外置规则文件是计划的
+  下一步。
+
+## 状态
+
+v0.1.0。210 个测试（fixture 语料黄金排序集、写→读回矩阵、格式注册表
+守卫、不变量序列、CLI↔MCP 平价、fuzz）。经十六轮对抗性复审构建并反复
+打磨；QA 账本留在公开仓库之外。已知限制：LIKE 兜底是线性的、hero 先验
+要有策展信号才出彩、没有 embeddings。
+
+## 安装
+
+```sh
+git clone https://github.com/cooper-atelier/asset-engine
+cd asset-engine && uv sync
+```
+
+可选的全局 `ae`：`uv tool install -e .`，或者用 `bin/ae`——shim 保持
+你的 cwd（相对的 `--to`/`--credits`/`--db` 落在你运行它的地方），并把
+`AE_DB` 默认指向 checkout 里的 `data/assets.db`，所以从任何目录都能
+用；命令可能写库时会在 stderr 打一行提醒，一次手滑的 `import` 不会
+悄悄落进 checkout。库的解析顺序：`--db` > `AE_DB` >
+`~/.config/asset-engine/config`（`db = <路径>`，绝对路径）> 最近的
+上级仓库根；只有 `ae init` 会创建库（随机目录里会报错，而不是默默
+建一个空库），并把选定的路径写进配置文件。
+
+测试：`uv run pytest tests/ -q`——几秒钟，不联网，不需要真库（黄金
+排序集自建 fixture 语料）。
+
+贡献者指南（schema、scan 不变量、模块地图、被否掉的设计）：
+[AGENTS.md](AGENTS.md)。Agent 契约：
+[skill/asset-engine/](skill/asset-engine/SKILL.md)。
+
+## 许可证
+
+[MITNC-1.1](LICENSE)——MIT 加一条 No Capture 条款。Source-available，
+**非 OSI 认证**：可自由使用、修改、再分发，对 Excluded Parties 保留
+文本与数据挖掘权（许可证文本第 2 节）——这条条款的存在，是为了让未来
+某套训练捕获系统不能经由这个引擎自己的提取 API 吞掉一整个语料。
+SPDX：`LicenseRef-MITNC-1.1`。

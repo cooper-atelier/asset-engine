@@ -945,7 +945,8 @@ PARITY_MAP = {
     "fetch": [["fetch"]],
     "session": [["session", "open"], ["session", "note"], ["session", "close"],
                 ["session", "annotate"], ["session", "list"], ["session", "show"],
-                ["session", "assets"], ["session", "touched"], ["session", "gaps"]],
+                ["session", "assets"], ["session", "touched"], ["session", "find"],
+                ["session", "gaps"]],
 }
 # dests intentionally CLI-only (schema has no counterpart; reason inline)
 PARITY_EXC = {

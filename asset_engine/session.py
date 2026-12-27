@@ -338,6 +338,28 @@ def gaps(conn: sqlite3.Connection) -> dict:
     return {"sessions": out, "events_without_purpose": n}
 
 
+def find(conn: sqlite3.Connection, text: str) -> list[dict]:
+    """P2: LIKE search over the purpose side — ``sessions.purpose`` and
+    event ``purpose_note``. The journal is hundreds of rows a year; LIKE
+    is instant and the pi analogy ("FTS the log") would be dead weight
+    here. Returns the matching sessions, newest first, each with
+    ``note_matches`` (events whose purpose_note matched)."""
+    pat = f"%{text}%"
+    rows = conn.execute(
+        """SELECT s.session_uid, s.project, s.purpose, s.status, s.opened_at,
+                  (SELECT COUNT(*) FROM asset_events e
+                    WHERE e.session_id = s.session_id
+                      AND e.purpose_note LIKE ?) AS note_matches
+             FROM sessions s
+            WHERE s.purpose LIKE ?
+               OR EXISTS (SELECT 1 FROM asset_events e
+                           WHERE e.session_id = s.session_id
+                             AND e.purpose_note LIKE ?)
+            ORDER BY s.opened_at DESC""",
+        (pat, pat, pat)).fetchall()
+    return [dict(r) for r in rows]
+
+
 def journal_stats(conn: sqlite3.Connection) -> dict:
     """The doctor line: does the journal exist, is anything in it, and
     which session would auto-resolve."""

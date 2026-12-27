@@ -144,7 +144,7 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 | `relations.py` | generated-by / translation-of / version-of / part-of / ocr-hint + `RELATION_TYPES` |
 | `search.py` | search + `resolve_ref` + `reindex_fts`/`refresh_fts`/`reindex_desc` + `asset_bundle` + stats + `bigram_tokens`/`bigram_phrase`. Query: per-term AND groups — Latin probe→MATCH/miss→LIKE; **CJK (or `--substring`): `(desc-bigram OR MATCH OR LIKE)`** (R12-1/R13; FTS5 rejects MATCH inside an OR-branch of a join WHERE, so each MATCH lives in its own subquery); score = correlated `bm25(assets_fts,5,8,2,1)` + `bm25(assets_desc_fts,8)`, NULL only when neither index matched; the LIKE-only tier ranks by `_rank_score` (idf × field evidence: tag 8 > path 5 > body 1 — R13 §2.3); `--media`/`--hero` presets multiply hero kinds (photo/plate/vector) by 2 (R17-1); `--expand`/`--kind` lists + category aliases; `media_hint` covers zero-row (R16-1), fetch-vs-buried (R17-4) and stale-index shapes. R18: per-row `why` (tag:/synonym:/path/body/desc/like) + `curated`; `--exact` (token match, LIKE tier suppressed for Latin); `--diverse` (dHash fold-out, on-demand); `--min/max-width/height` + `--orient` + multi-license + `--era`/`--medium` (meta JSON via json_extract); `hints[0]` = db identity line; zero-row extra hints (top tags/categories/--expand) |
 | `importer.py` | `ae import` (dedupe, place, ingest, metadata, report; `--dry-run`/`--keep-tree`/`--dropped`) + `checkout_paths` (the reverse: copy out + credits + work part; `--work` writes a `used_for <date> -> <dir>` note, R18). Journal hooks: every imported/relocated item records a `deposit` event, every checkout an `extract` event (P0) |
-| `session.py` | the session journal (P0, design in `docs/design/session-journal.md`): `sessions` + `asset_events` (v4), uid (32-symbol base32, time-sortable), resolution explicit > `AE_SESSION` > newest-open, implicit open on deposit/extract/note (project = cwd), `record_event` (never commits — hook-safe), tag snapshots at event time, `list/show/assets/touched/gaps`, `journal_stats` for doctor/db info. The read hook lives in `search.asset_bundle` (active-session only) |
+| `session.py` | the session journal (P0/P2, design in `docs/design/session-journal.md`): `sessions` + `asset_events` (v4), uid (32-symbol base32, time-sortable), resolution explicit > `AE_SESSION` > newest-open, implicit open on deposit/extract/note (project = cwd), `record_event` (never commits — hook-safe), tag snapshots at event time, `list/show/assets/touched/find/gaps`, `journal_stats` for doctor/db info. Hooks: the read one lives in `search.asset_bundle` (active-session only); a mid-session `relate` is stamped `relations.source='session'` (SOURCE_RANK) and journaled note/relate (P2) |
 | `exporting.py` | `ae export` — CSV/JSONL/BibTeX read-only snapshots |
 | `near.py` | dHash near-duplicates (report-only, meta-cached; identical hashes fold into `exact_groups`, bounded heap keeps the closest `limit`, `total_pairs` counted pre-truncation; `--threshold ≤ 7` pigeonhole bound, R10-1; `--all`; `params` echo) |
 | `fetch.py` | `ae fetch` — the optional external adapter (R18 §2.8): Commons `generator=search`+imageinfo → thumb at a standard width (1280/960/500/330) → sha256-URL cache + real UA + 429/5xx backoff (stdlib urllib only) → import with per-file rights (extmetadata or forced) + provenance. Not a crawler; `search_fn`/`fetch_fn` injectable for tests |
@@ -157,7 +157,7 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 ## Tests
 
 ```sh
-uv run pytest tests/ -q        # 207 tests, seconds
+uv run pytest tests/ -q        # 210 tests, seconds
 ```
 
 Fixture corpus (`tests/conftest.py`): a generic book tree (source ebook,
@@ -176,9 +176,9 @@ lifecycle), a write→read-back matrix (every mutating command read back
 through search/get/export), a seeded 150-step invariant sequence, a
 mixed-ops gauntlet (optimize verdict / import / quarantine / root churn),
 CLI↔MCP parity, query/ref fuzz, feature tests, the session-journal suite
-(`test_session.py`, P0: hooks through the real funnels, resolution order,
-verbs, gaps queue, CLI/MCP flows), and the AST dead-name
-guard (`test_dead_names.py`, REVIEW C.1).
+(`test_session.py`, P0/P2: hooks through the real funnels, resolution
+order, verbs, gaps queue, find, mid-session relates, CLI/MCP flows), and
+the AST dead-name guard (`test_dead_names.py`, REVIEW C.1).
 
 ## MCP server (`ae mcp`)
 

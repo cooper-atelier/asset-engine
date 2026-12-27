@@ -1,4 +1,5 @@
-"""P0 session journal: hooks, resolution, verbs, gaps.
+"""P0/P2 session journal: hooks, resolution, verbs, gaps, find,
+mid-session relates.
 
 Design: docs/design/session-journal.md — pi journals the conversation; the
 engine journals the asset events of the conversation plus a pointer back to
@@ -286,3 +287,86 @@ def test_doctor_reports_journal(env, tmp_path, capsys):
     assert out["session"]["open"] == 1
     assert out["session"]["active"]  # the newest open uid
     assert out["session"]["events"] == 0
+# ---------------------------------------------------------------------- P2
+
+def test_find(env):
+    """LIKE over the purpose side: sessions.purpose or event
+    purpose_note; note_matches counts the event-side hits."""
+    conn = env.conn
+    sess_mod.open_session(conn, project="/w/chapter",
+                          purpose="the rose-window chapter")
+    sess_mod.note_session(conn, None, "re-rendered plate-11.7 light")
+    sess_mod.close_session(conn, None)
+    sess_mod.open_session(conn, project="/w/other")   # no purpose at all
+    sess_mod.note_session(conn, None, "nothing special")
+    hits = sess_mod.find(conn, "rose-window")
+    assert len(hits) == 1
+    assert hits[0]["purpose"] == "the rose-window chapter"
+    assert hits[0]["note_matches"] == 0          # purpose-side hit only
+    hits = sess_mod.find(conn, "plate-11.7")
+    assert len(hits) == 1 and hits[0]["note_matches"] == 1
+    assert sess_mod.find(conn, "nothing")[0]["purpose"] is None
+    assert sess_mod.find(conn, "zzz-no-such-text") == []
+
+
+def test_find_cli_and_mcp(env, capsys):
+    conn = env.conn
+    dbp = str(env.tmp_path / "assets.db")
+    assert cli_mod.main(["session", "open", "--purpose", "medieval chapter",
+                         "--json", "--db", dbp]) == 0
+    capsys.readouterr()
+    assert cli_mod.main(["session", "find", "medieval", "--json", "--db",
+                         dbp]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert len(out["matches"]) == 1
+    assert cli_mod.main(["session", "find", "nomatch", "--db", dbp]) == 0
+    assert "0 session(s)" in capsys.readouterr().out
+    r = mcp_mod._tool_session(conn, {"action": "find", "text": "medieval"})
+    assert len(r["matches"]) == 1
+
+
+def test_relate_mid_session(env, capsys):
+    """P2: a relate made while a session is active is stamped
+    source='session' (SOURCE_RANK) and journaled note/relate carrying the
+    session identity; without a session it stays manual and silent."""
+    conn = env.conn
+    dbp = str(env.tmp_path / "assets.db")
+    a = env.asset_at("book/fig/fig01.png")
+    b = env.asset_at("book/fig/scan01.png")
+    # bare relate first: manual, no event, session None
+    assert cli_mod.main(["relate", str(a), str(b), "variant-of",
+                         "--json", "--db", dbp]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["session"] is None and out["changed"] is True
+    row = conn.execute("SELECT source FROM relations WHERE src_id=? "
+                       "AND dst_id=? AND type='variant-of'",
+                       (a, b)).fetchone()
+    assert row["source"] == "manual"
+    assert _events(conn) == []
+    # mid-session: the same pair upgrades to source='session' (rank 4 > 3)
+    s = sess_mod.open_session(conn, purpose="variant study")
+    assert cli_mod.main(["relate", str(a), str(b), "variant-of",
+                         "--note", "same window, light pass", "--json",
+                         "--db", dbp]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["session"] == s["session_uid"] and out["changed"] is True
+    row = conn.execute("SELECT source, note FROM relations WHERE src_id=? "
+                       "AND dst_id=? AND type='variant-of'",
+                       (a, b)).fetchone()
+    assert row["source"] == "session"
+    assert row["note"] == "same window, light pass"
+    evs = _events(conn)
+    assert len(evs) == 1
+    e = evs[0]
+    assert e["kind"] == "note" and e["op"] == "relate"
+    assert e["purpose_note"] == "same window, light pass"
+    assert json.loads(e["detail"]) == {"src": a, "dst": b,
+                                       "type": "variant-of"}
+    # the MCP path mirrors it
+    c = env.asset_at("book/fig/media/videos/Scene/1080p60/Scene.mp4")
+    r = mcp_mod._tool_relate(conn, {"src": a, "dst": c, "type": "source-of"})
+    assert r["session"] == s["session_uid"]
+    assert conn.execute("SELECT source FROM relations WHERE src_id=? "
+                        "AND dst_id=? AND type='source-of'",
+                        (a, c)).fetchone()["source"] == "session"
+    assert len(_events(conn)) == 2

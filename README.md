@@ -3,7 +3,7 @@
 [![CI](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License](https://img.shields.io/badge/license-MITNC--1.1-orange)
-![Tests](https://img.shields.io/badge/tests-172-brightgreen)
+![Tests](https://img.shields.io/badge/tests-210-brightgreen)
 ![Deps](https://img.shields.io/badge/deps-Pillow%20%2B%20SQLite-lightgrey)
 
 **A local, headless asset library that AI agents can actually search — and
@@ -20,6 +20,10 @@ Python 3.12 + SQLite + Pillow.
 License: [MITNC-1.1](LICENSE) — MIT plus a No Capture clause, so an
 extraction API can't be used to train a capture system over your corpus
 ([details](#license)).
+
+**[English](README.md) · [中文](README.zh-CN.md)** — ad & story pages:
+[EN](https://cooper-atelier.github.io/asset-engine-ad-web-en/) ·
+[中文](https://cooper-atelier.github.io/asset-engine-ad-web-cn/).
 
 ```console
 $ ae search --media --query "rose window" --limit 3
@@ -50,6 +54,13 @@ $ ae checkout 32 30 31 --to assets/historical --credits CREDITS.md
   material out **with its license/credit/sha256 trail** written to a
   CREDITS file; `import` brings a project's new assets back with dedupe,
   placement and a reviewable deposit report.
+- **It remembers why.** The session journal — pi-harness style —
+  records what moved and why: extraction, deposit, purpose, session by
+  session. `import`/`checkout`/`get` journal themselves (with a tag
+  snapshot at event time); `--purpose` stamps the intent at write time;
+  `session gaps` queues the ask-user completion when nobody recorded
+  it. The conversation stays where the harness keeps it, and the
+  journal points at it.
 - **Zero infrastructure.** One Python package, one dependency (Pillow),
   one SQLite file. The whole engine is ~8k lines you can read in an
   afternoon.
@@ -100,7 +111,7 @@ surface, optimize + deposit workflows, pitfalls) as an agent skill:
 ln -s <repo>/skill/asset-engine ~/.agents/skills/asset-engine
 ```
 
-Two workflows it standardizes:
+Three workflows it standardizes:
 
 ```sh
 # fetch — the agent needs material for a project
@@ -110,6 +121,11 @@ ae search --media --query subject --limit 10   →  ae sheet  →  ae checkout -
 ae import out/*.png out/*.mp4 --root corpus --work <id> \
     --dry-run            # plan: what would land where, what dedupes
 ae import out/ ... --to <work>/<origdir> --keep-tree --report deposit.json
+
+# journal — the session records what moved and why, automatically
+ae session open --project <cwd> --purpose "the rose-window chapter"
+ae import out/ ... --purpose "slot: motif rose-window"
+ae session close         # or let the next deposit open the next session
 ```
 
 ## What it does
@@ -177,7 +193,7 @@ trail, this is the shape.
 
 ## Status
 
-v0.1.0. 187 tests (fixture-corpus golden ranking set, write→read-back
+v0.1.0. 210 tests (fixture-corpus golden ranking set, write→read-back
 matrix, format-registry guards, invariant sequences, CLI↔MCP parity,
 fuzz). Built and re-reviewed over sixteen adversarial rounds; the QA
 ledger is kept outside the public repo. Known limits: LIKE fallback is

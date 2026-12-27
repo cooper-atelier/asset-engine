@@ -632,6 +632,19 @@ def _cmd_session(conn, args) -> int:
                   f"purpose: {e['session_purpose'] or '(none)'}"
                   + (f"  — {e['purpose_note']}" if e.get("purpose_note") else ""))
         return 0
+    if act == "find":
+        rows = session_mod.find(conn, args.text)
+        if args.json:
+            _out(args, {"matches": rows})
+            return 0
+        print(f"{len(rows)} session(s) matching {args.text!r}")
+        for s in rows:
+            print(f"  {s['session_uid']}  [{s['status']}]  {s['opened_at']}  "
+                  f"{s.get('note_matches', 0)} note match(es)  "
+                  f"{_short_path(s.get('project') or '', 40)} / "
+                  f"{(s.get('purpose') or '')[:48]}")
+        return 0
+
     # gaps
     data = session_mod.gaps(conn)
     if args.json:
@@ -788,11 +801,21 @@ def _cmd_rate(conn, args) -> int:
 def _cmd_relate(conn, args) -> int:
     src = _require_ref(conn, args.src)
     dst = _require_ref(conn, args.dst)
+    sess = session_mod.resolve(conn)  # P2: a relate made mid-session is
+    # stamped source='session' (model.SOURCE_RANK) and journaled as a
+    # note/relate event, so the relation carries the session identity
+    # the bare source flag alone would lose.
     changed = relations_mod._write_relation(
-        conn, src, dst, args.type, "manual", args.note, validate=not args.force,
+        conn, src, dst, args.type, "session" if sess else "manual",
+        args.note, validate=not args.force,
     )  # N5: whitelist, --force escapes
+    if sess:
+        session_mod.record_event(
+            conn, "note", "relate", session=sess, purpose_note=args.note,
+            detail={"src": src, "dst": dst, "type": args.type})
     conn.commit()
-    _out(args, {"src": src, "dst": dst, "type": args.type, "changed": changed})
+    _out(args, {"src": src, "dst": dst, "type": args.type, "changed": changed,
+                "session": sess["session_uid"] if sess else None})
     return 0
 
 
@@ -1920,6 +1943,11 @@ synonym hit), curated, score, snippet.""")
                          help="the ask-user queue: sessions/events without "
                               "a purpose")
     sg.add_argument("--json", action="store_true")
+
+    sf = ssub.add_parser("find", parents=[common],
+                         help="LIKE search over session purposes and notes")
+    sf.add_argument("text")
+    sf.add_argument("--json", action="store_true")
 
     eo = sub.add_parser("export-okf", parents=[common],
                         help="OKF description-layer mirror (one .md per asset + index.md)")

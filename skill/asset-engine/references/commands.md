@@ -56,6 +56,7 @@ ae session list [--project P] [--since ISO] [--status open|closed] [--json]
 ae session show|assets [<session>] [--json]    # default: the active session
 ae session touched <asset-ref> [--json]        # reverse: every journal entry
           # for one asset — which sessions, purposes, directions
+ae session find <text> [--json]                # LIKE over purposes + notes
 ae session gaps [--json]                       # the ask-user queue: sessions
           # without purpose + deposit/extract events without purpose_note
           # import/checkout/get journal automatically (deposit/extract/read);

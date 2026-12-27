@@ -215,11 +215,11 @@ _TOOLS = [
     },
     {
         "name": "session",
-        "description": "Session journal (P0): what moved, when, why. open/note/close/annotate write; list/show/assets/touched/gaps read. Active-session resolution: explicit `session` ref > AE_SESSION env > newest open. import/checkout/get hooks journal automatically (deposit/extract/read events); note is the on-demand '在储存之前做了什么' entry; gaps is the ask-user queue (sessions without a purpose).",
+        "description": "Session journal: what moved, when, why. open/note/close/annotate write; list/show/assets/touched/find/gaps read (find = LIKE over purposes and notes). Active-session resolution: explicit `session` ref > AE_SESSION env > newest open. import/checkout/get/relate hooks journal automatically (deposit/extract/read events + note/relate); note is the on-demand '在储存之前做了什么' entry; gaps is the ask-user queue (sessions without a purpose).",
         "inputSchema": _schema({
             "action": {"type": "string",
                        "enum": ["open", "note", "close", "annotate", "list",
-                                "show", "assets", "touched", "gaps"]},
+                                "show", "assets", "touched", "find", "gaps"]},
             "session": {"type": "string",
                         "description": "session uid or id (default: resolve)"},
             "project": {"type": "string"},
@@ -227,7 +227,8 @@ _TOOLS = [
             "harness_session_id": {"type": "string"},
             "purpose": {"type": "string"},
             "text": {"type": "string",
-                     "description": "note text (action=note)"},
+                     "description": "note text (action=note) or the text "
+                                    "to search (action=find)"},
             "note": {"type": "string",
                      "description": "note event text (action=annotate)"},
             "since": {"type": "string"},
@@ -364,6 +365,11 @@ def _tool_session(conn, args):
         if data is None:
             raise ValueError(f"unresolved ref: {r}")
         return data
+    if action == "find":
+        if not args.get("text"):
+            raise ValueError("action=find needs text")
+        return {"matches": session_mod.find(conn, args["text"])}
+
     if action == "gaps":
         return session_mod.gaps(conn)
     raise ValueError(f"unknown session action: {action}")
@@ -424,12 +430,20 @@ def _tool_relate(conn, args):
     dst = search_mod.resolve_ref(conn, args["dst"])
     if src is None or dst is None:
         raise ValueError("unresolved ref")
+    sess = session_mod.resolve(conn)  # P2: mirrors _cmd_relate — a
+    # mid-session relate is stamped source='session' and journaled
+    # note/relate (the session identity the bare flag would lose).
     changed = relations_mod._write_relation(
-        conn, src, dst, args["type"], "manual", args.get("note"),
-        validate=not args.get("force", False),
+        conn, src, dst, args["type"], "session" if sess else "manual",
+        args.get("note"), validate=not args.get("force", False),
     )  # N5
+    if sess:
+        session_mod.record_event(
+            conn, "note", "relate", session=sess, purpose_note=args.get("note"),
+            detail={"src": src, "dst": dst, "type": args["type"]})
     conn.commit()
-    return {"src": src, "dst": dst, "type": args["type"], "changed": changed}
+    return {"src": src, "dst": dst, "type": args["type"], "changed": changed,
+            "session": sess["session_uid"] if sess else None}
 
 
 def _tool_annotate(conn, args):

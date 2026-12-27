@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import unicodedata
 
-SOURCE_RANK = {"scan": 0, "manifest": 1, "rule": 2, "manual": 3}
+SOURCE_RANK = {"scan": 0, "manifest": 1, "rule": 2, "manual": 3, "session": 4}
 
 
 def norm_tag(name: str) -> str:
