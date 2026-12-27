@@ -127,10 +127,20 @@ def _resolve_db(creating: bool) -> str:
             if problem:
                 print(f"ae: config db {cdb} — {problem} — if that is not the "
                       f"db you meant, run `ae doctor`", file=sys.stderr)
+                # R21 P0-4: the soft warning also rides the STRUCTURED
+                # output (agents read stdout/JSON, not stderr) — and when
+                # the checkout DB is an order of magnitude larger, the
+                # comparison names the trap outright
+                _IDENTITY.setdefault("warnings", []).append(
+                    f"config db {cdb} — {problem} ({n} assets) — if that is "
+                    f"not the db you meant, run `ae doctor`"
+                    + _checkout_db_comparison(cdb, n))
             _DB_SOURCE = "config"
             return cdb
         print(f"ae: config db {cdb} — {problem}; falling back to walk-up",
               file=sys.stderr)
+        _IDENTITY.setdefault("warnings", []).append(
+            f"config db {cdb} — {problem}; fell back to walk-up")
     d = os.path.abspath(os.getcwd())
     while True:
         if (os.path.exists(os.path.join(d, "pyproject.toml"))
@@ -158,6 +168,28 @@ def _resolve_db(creating: bool) -> str:
         "repo, or `ae init --db <path>`" + hint)
 
 
+def _checkout_db_comparison(cdb: str, n: int) -> str:
+    """R21 P0-4: the shim knows the checkout DB — when the config points
+    at a small temp DB and the checkout DB is >= 10x larger, say so."""
+    checkout = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "data", "assets.db")
+    if not os.path.exists(checkout) or os.path.realpath(checkout) == os.path.realpath(cdb):
+        return ""
+    try:
+        conn = sqlite3.connect(f"file:{checkout}?mode=ro", uri=True)
+        try:
+            m = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return ""
+    if m >= 10 * max(n, 1):
+        return (f"; checkout db {checkout} has {m} assets — "
+                f"pass --db or fix the config")
+    return ""
+
+
 def _db_path(args, creating: bool = False) -> str:
     if getattr(args, "db", None):
         global _DB_SOURCE
@@ -167,6 +199,7 @@ def _db_path(args, creating: bool = False) -> str:
 
 
 def _open_db(args) -> dbmod.sqlite3.Connection:
+    _IDENTITY["warnings"] = []   # BEFORE resolution — _resolve_db appends
     path = _db_path(args, creating=getattr(args, "command", None) == "init")
     _IDENTITY["db_path"] = path
     _IDENTITY["db_source"] = _DB_SOURCE
@@ -199,8 +232,12 @@ def _short_path(path: str, width: int = 68) -> str:
 
 def _out(args, obj, table: str | None = None) -> None:
     if getattr(args, "json", False) and isinstance(obj, dict):
-        # R18 P0-4: db identity on every --json payload
+        # R18 P0-4: db identity on every --json payload; R21 P0-4: the
+        # config-db warnings ride along (agents read JSON, not stderr)
         obj.setdefault("db_path", _IDENTITY.get("db_path"))
+        w = _IDENTITY.get("warnings")
+        if w:
+            obj.setdefault("warnings", list(w))
         if "assets" not in obj:
             conn = _IDENTITY.get("conn")
             if conn is not None:
@@ -372,54 +409,68 @@ def _cmd_infer_relations(conn, args) -> int:
     return 0
 
 
-def _cmd_search(conn, args) -> int:
-    tags = list(args.tags or [])
+def _search_kwargs(args) -> dict:
+    """The full filter surface from any args namespace carrying the
+    search parser's dests — R21 P1-4: `ae sheet` and `ae search` share
+    one surface (sheet used to take query/category/kind/limit only, so
+    `sheet --query` mixed docs into the contact sheet while `search
+    --query` did not)."""
+    tags = list(getattr(args, "tags", None) or [])
     # R18 P2 (agent feedback ④): --subject = --tag subject:X convenience
     for s in (getattr(args, "subject", None) or []):
         tags.append(f"subject:{s}")
-    resp = search_mod.search_response(
-        conn,
-        query=args.query,
+    return dict(
+        query=getattr(args, "query", None),
         tags=tags or None,
-        tag_ns=args.tag_ns,
-        tag_not=args.tag_not,
-        category=args.category,
-        kind=args.kind,
-        subtype=args.subtype,
-        topic=args.topic,
-        project=args.project,
-        root=args.root,
-        license=args.license,
-        status=args.status,
-        lifecycle=args.lifecycle,
-        rating_min=args.rating_min,
-        min_bytes=args.min_bytes,
-        max_bytes=args.max_bytes,
-        has_dims=args.has_dims,
-        publishable=args.publishable,
-        exclude_kind=args.exclude_kind,
-        media=args.media,
-        hero=args.hero,
-        curated=args.curated,
-        substring=args.substring,
-        expand=args.expand,
-        exact=args.exact,
-        diverse=args.diverse,
-        min_width=args.min_width,
-        max_width=args.max_width,
-        min_height=args.min_height,
-        max_height=args.max_height,
-        orient=args.orient,
-        era=args.era, medium=args.medium,
-        limit=args.limit,
-        offset=args.offset,
+        tag_ns=getattr(args, "tag_ns", None),
+        tag_not=getattr(args, "tag_not", None),
+        category=getattr(args, "category", None),
+        kind=getattr(args, "kind", None),
+        subtype=getattr(args, "subtype", None),
+        topic=getattr(args, "topic", None),
+        project=getattr(args, "project", None),
+        root=getattr(args, "root", None),
+        license=getattr(args, "license", None),
+        status=getattr(args, "status", None),
+        lifecycle=getattr(args, "lifecycle", None),
+        rating_min=getattr(args, "rating_min", None),
+        min_bytes=getattr(args, "min_bytes", None),
+        max_bytes=getattr(args, "max_bytes", None),
+        has_dims=getattr(args, "has_dims", False),
+        publishable=getattr(args, "publishable", False),
+        exclude_kind=getattr(args, "exclude_kind", None),
+        media=getattr(args, "media", False),
+        hero=getattr(args, "hero", False),
+        curated=getattr(args, "curated", False),
+        substring=getattr(args, "substring", False),
+        expand=getattr(args, "expand", False),
+        exact=getattr(args, "exact", False),
+        diverse=getattr(args, "diverse", False),
+        diverse_threshold=getattr(args, "diverse_threshold", 5),
+        min_width=getattr(args, "min_width", None),
+        max_width=getattr(args, "max_width", None),
+        min_height=getattr(args, "min_height", None),
+        max_height=getattr(args, "max_height", None),
+        orient=getattr(args, "orient", None),
+        era=getattr(args, "era", None),
+        medium=getattr(args, "medium", None),
     )
+
+
+def _cmd_search(conn, args) -> int:
+    resp = search_mod.search_response(
+        conn, limit=args.limit, offset=args.offset,
+        **_search_kwargs(args))
     if args.sheet:
         # R18 P1 (agent feedback ⑦): search + contact sheet in one step
         sres = sheet_mod.make_sheet(
             sheet_mod.items_from_rows(resp["rows"], conn), args.sheet,
             cols=args.cols, thumb=args.thumb)
         resp["sheet"] = sres
+    w = _IDENTITY.get("warnings")
+    if w:
+        # hints[0] is the db identity line — the config warnings follow it
+        resp["hints"][1:1] = list(w)
     rows = resp["rows"]
     if args.json:
         # R14-5: one shape for CLI --json and MCP search — {rows, hints,
@@ -475,9 +526,31 @@ def _doctor_payload(conn) -> dict:
         f"SELECT COUNT(*) FROM assets a WHERE {search_mod._CURATED_COND}"
     ).fetchone()[0]
     checkout = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    # R21 P0-4: db candidates — which path each resolution source names
+    # and how many assets it holds (the temp-db incident class: "which
+    # db am I in" should never need a second command to answer)
+    def _cand_count(p: str):
+        try:
+            c = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+            try:
+                return c.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+            finally:
+                c.close()
+        except (sqlite3.Error, OSError):
+            return None
+    cands: list[dict] = []
+    seen: set[str] = set()
+    for src_name, p in (("AE_DB", os.environ.get("AE_DB")),
+                        ("config", _read_config_db()[0]),
+                        ("checkout", os.path.join(checkout, "data", "assets.db"))):
+        if p and os.path.realpath(p) not in seen:
+            seen.add(os.path.realpath(p))
+            cands.append({"source": src_name, "path": p,
+                          "assets": _cand_count(p)})
     return {
         "db_path": _IDENTITY.get("db_path"),
         "db_source": _IDENTITY.get("db_source"),
+        "db_candidates": cands,
         "schema_version": dbmod.SCHEMA_VERSION,
         "assets": assets,
         "locations": locations,
@@ -523,6 +596,8 @@ def _cmd_doctor(conn, args) -> int:
           f"  {sj.get('events', 0)} events"
           + (f"  active {sj['active']}" if sj.get("active") else "")
           + "   [resolution: explicit > AE_SESSION > newest open]")
+    for c in out.get("db_candidates") or []:
+        print(f"db cand   {c['source']:8} {c['path']}  ({c['assets']} assets)")
     return 0
 
 
@@ -531,9 +606,13 @@ def _cmd_session(conn, args) -> int:
     docs/design/session-journal.md)."""
     act = args.session_command
     if act == "open":
-        s = session_mod.open_session(
-            conn, project=args.project, harness=args.harness,
-            harness_session_id=args.harness_session_id, purpose=args.purpose)
+        try:
+            s = session_mod.open_session(
+                conn, project=args.project, harness=args.harness,
+                harness_session_id=args.harness_session_id,
+                purpose=args.purpose, allow_multiple=args.allow_multiple)
+        except ValueError as e:      # R21 P0-2: duplicate-project guard
+            raise SystemExit(str(e))
         _out(args, s)
         return 0
     if act == "note":
@@ -554,6 +633,16 @@ def _cmd_session(conn, args) -> int:
         _out(args, s)
         return 0
     if act == "annotate":
+        if args.event is not None:
+            # R21 P0-3: the event-level repair path
+            if args.purpose is None:
+                raise SystemExit("annotate --event needs --purpose")
+            try:
+                s = session_mod.annotate_event(conn, args.event, args.purpose)
+            except ValueError as e:
+                raise SystemExit(str(e))
+            _out(args, s)
+            return 0
         if args.purpose is None and args.note is None:
             raise SystemExit("annotate needs --purpose and/or --note")
         if session_mod.resolve(conn, args.session) is None:
@@ -581,8 +670,11 @@ def _cmd_session(conn, args) -> int:
                   f"{(s.get('purpose') or '')[:48]}")
         return 0
     if act in ("show", "assets"):
-        data = (session_mod.show if act == "show"
-                else session_mod.session_assets)(conn, args.session)
+        if act == "show":
+            data = session_mod.show(conn, args.session,
+                                    include_reads=args.all)
+        else:
+            data = session_mod.session_assets(conn, args.session)
         if data is None:
             raise SystemExit(f"no such session: {args.session}")
         if args.json:
@@ -617,6 +709,9 @@ def _cmd_session(conn, args) -> int:
                 print(f"  {a['asset_id']:>6}  {a['asset'][:36]:36}  "
                       f"{a['ext'] or '':6} {dims:12} {direction:6} "
                       f"{', '.join(a['tags_snapshot'][:5])}")
+            return 0
+        if not args.all and s.get("read"):
+            print(f"  ({s['read']} read event(s) hidden — --all to show)")
         return 0
     if act == "touched":
         data = session_mod.touched(conn, args.ref)
@@ -646,7 +741,7 @@ def _cmd_session(conn, args) -> int:
         return 0
 
     # gaps
-    data = session_mod.gaps(conn)
+    data = session_mod.gaps(conn, project=args.project, since=args.since)
     if args.json:
         _out(args, data)
         return 0
@@ -657,6 +752,13 @@ def _cmd_session(conn, args) -> int:
         print(f"  {s['session_uid']}  [{s['status']}]  {s['opened_at']}  "
               f"{s.get('deposit', 0)}dep/{s.get('extract', 0)}ext/"
               f"{s.get('note', 0)}note  {_short_path(s.get('project') or '', 44)}")
+    # R21 P0-3: the event DETAIL — gaps you can repair, not just count
+    for e in data["events"]:
+        print(f"  event {e['event_id']}  {e['kind']}/{e['op'] or '-'}  "
+              f"{e.get('asset') or ''}  session {e['session_uid']}  "
+              f"{e['created_at']}  {_short_path(e.get('project') or '', 36)}")
+        print(f"    repair: ae session annotate --event {e['event_id']} "
+              f"--purpose \"…\"")
     return 0
 
 
@@ -667,7 +769,8 @@ def _cmd_fetch(conn, args) -> int:
         conn, args.query, source=args.source, limit=args.limit,
         width=args.width, out_dir=args.out, cache_dir=args.cache,
         license_=args.license, credit=args.credit, role=args.role,
-        work_id=args.work, root=args.root, purpose=args.purpose)
+        work_id=args.work, root=args.root, purpose=args.purpose,
+        session=args.session)
     _out(args, result)
     return 0
 
@@ -748,12 +851,23 @@ def _cmd_tags(conn, args) -> int:
     if conds:
         sql += " WHERE " + " AND ".join(conds)
     sql += " GROUP BY t.tag_id ORDER BY t.namespace, t.name"
+    if args.limit:                      # R21 P2-3: 3,516 tags is a lot
+        sql += " LIMIT ?"               # of output without one
+        params.append(args.limit)
     rows = [dict(r) for r in conn.execute(sql, params)]
     _out(args, rows, _table(rows, ["tag_id", "name", "namespace", "n"]))
     return 0
 
 
 def _cmd_tag(conn, args) -> int:
+    if args.tag_command == "bulk":
+        # R21 P1-6: the batch entry — importer.tag_bulk_file (shared with
+        # the MCP tag tool)
+        try:
+            _out(args, importer_mod.tag_bulk_file(conn, args.from_file))
+        except ValueError as e:
+            raise SystemExit(str(e))
+        return 0
     if args.tag_command in ("alias", "parent"):
         if args.tag_command == "alias":
             c = args.alias_command
@@ -925,9 +1039,23 @@ def _cmd_works(conn, args) -> int:
         by_role: dict[str, int] = {}
         for p in w["parts"]:
             by_role[p["role"]] = by_role.get(p["role"], 0) + 1
-        _out(args, {"work_id": w.get("work_id"), "title": w.get("title"),
-                    "kind": w.get("kind"), "status": w.get("status"),
-                    "parts": len(w["parts"]), "by_role": by_role})
+        out = {"work_id": w.get("work_id"), "title": w.get("title"),
+               "kind": w.get("kind"), "status": w.get("status"),
+               "parts": len(w["parts"]), "by_role": by_role}
+        if args.with_assets:
+            # R21 P1-7: the asset detail in one shot — id/role/note/path/
+            # license, so a publication CREDITS/purpose table generates
+            out["assets"] = [
+                dict(r) for r in conn.execute(
+                    """SELECT wp.asset_id, wp.role, wp.note,
+                              (SELECT l.path FROM locations l
+                                WHERE l.asset_id=wp.asset_id AND l.is_primary=1
+                                LIMIT 1) AS path,
+                              (SELECT r.license FROM rights r
+                                WHERE r.asset_id=wp.asset_id) AS license
+                         FROM work_parts wp WHERE wp.work_id=?
+                        ORDER BY wp.role, wp.asset_id""", (args.work_id,))]
+        _out(args, out)
     elif args.works_command == "part":
         if args.part_command == "add":
             aid = _require_ref(conn, args.ref)
@@ -1127,13 +1255,63 @@ def _cmd_report(conn, args) -> int:
                     "coverage_pct": (round(100.0 * curated / total, 1)
                                      if total else None),
                     "uncurated_by_kind": by_kind, "samples": samples})
+    elif args.report_command == "rights":
+        # R21 P1-2: rights coverage — --publishable silently drops assets
+        # without a rights row (63.5% of a real corpus); this makes the
+        # gap visible instead of mysterious
+        total = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+        with_rights = conn.execute("SELECT COUNT(*) FROM rights").fetchone()[0]
+        by_license = [
+            dict(r) for r in conn.execute(
+                "SELECT COALESCE(license, '(null)') AS license, COUNT(*) AS n "
+                "FROM rights GROUP BY license ORDER BY n DESC")]
+        missing_by_category = [
+            dict(r) for r in conn.execute(
+                """SELECT COALESCE(a.category, '?') AS category, COUNT(*) AS n
+                     FROM assets a LEFT JOIN rights r ON r.asset_id=a.asset_id
+                     WHERE r.asset_id IS NULL
+                     GROUP BY a.category ORDER BY n DESC LIMIT 10""")]
+        _out(args, {
+            "assets": total, "with_rights": with_rights,
+            "coverage_pct": (round(100.0 * with_rights / total, 1)
+                             if total else None),
+            "by_license": by_license,
+            "missing_by_category": missing_by_category})
+    elif args.report_command == "synonyms":
+        # R21 P2-2: vocabulary maintenance — which SYNONYMS/synonyms.json
+        # terms have 0 hits in THIS db (the --expand advice is only as
+        # good as the table's coverage; 7/122 were dead in a real corpus)
+        terms: set[str] = set()
+        for k, vs in rules_mod.synonyms().items():
+            terms.add(k)
+            terms.update(vs)
+        dead = []
+        for t in sorted(terms):
+            pat = "%" + search_mod.like_escape(t) + "%"
+            hit = (conn.execute(
+                       "SELECT 1 FROM locations WHERE path LIKE ? "
+                       "ESCAPE '\\' LIMIT 1", (pat,)).fetchone()
+                   or conn.execute(
+                       "SELECT 1 FROM texts WHERE body LIKE ? ESCAPE '\\' "
+                       "LIMIT 1", (pat,)).fetchone()
+                   or conn.execute(
+                       "SELECT 1 FROM tags t JOIN asset_tags at2 "
+                       "ON at2.tag_id=t.tag_id WHERE t.name LIKE ? "
+                       "ESCAPE '\\' OR t.norm LIKE ? ESCAPE '\\' LIMIT 1",
+                       (pat, pat)).fetchone())
+            if not hit:
+                dead.append(t)
+        _out(args, {"terms": len(terms), "dead_count": len(dead),
+                    "dead": dead})
     return 0
 
 
 def _cmd_stats(conn, args) -> int:
     s = search_mod.stats(conn)
     if getattr(args, "json", False):
-        print(json.dumps(s, ensure_ascii=False, indent=1, default=str))
+        # R21 P0-4: through _out — db_path/assets/warnings ride along
+        # (the temp-db incident class was first spotted ON stats)
+        _out(args, s)
         return 0
     print(f"assets={s['assets']}  locations={s['locations']}  bytes={s['bytes']}  "
           f"tags={s['tags']}  works={s['works']}  relations={s['relations']}  "
@@ -1184,7 +1362,7 @@ def _cmd_import(conn, args) -> int:
         license_=args.license_, credit=args.credit, link=args.link,
         report=args.report, recursive=args.recursive, force=args.force,
         keep_tree=args.keep_tree, dry_run=args.dry_run, dropped=dropped,
-        purpose=args.purpose,
+        purpose=args.purpose, session=args.session,
     )
     _out(args, result)
     return 0
@@ -1196,6 +1374,19 @@ def _cmd_facets(conn, args) -> int:
     fields = ([args.field] if args.field
               else ["category", "kind", "subtype", "topic", "project", "tag"])
     out: dict = {}
+    if args.meta_keys:
+        # R21 P1-5: which meta keys actually exist, and how populated
+        from collections import Counter
+        cnt: Counter = Counter()
+        for r in conn.execute(
+                "SELECT meta FROM assets WHERE meta IS NOT NULL AND meta != ''"):
+            try:
+                m = json.loads(r["meta"])
+            except (ValueError, TypeError):
+                continue
+            if isinstance(m, dict):
+                cnt.update(k for k, v in m.items() if v is not None)
+        out["meta_keys"] = {k: cnt[k] for k in sorted(cnt, key=lambda k: -cnt[k])}
     for f in fields:
         if f == "tag":
             rows = conn.execute(
@@ -1203,6 +1394,33 @@ def _cmd_facets(conn, args) -> int:
                           MIN(at.asset_id) AS sample_id
                      FROM tags t JOIN asset_tags at ON at.tag_id=t.tag_id
                      GROUP BY t.tag_id ORDER BY n DESC LIMIT ?""", (args.limit,))
+        elif f in ("era", "medium"):
+            # R21 P1-5: meta JSON fields via json_extract
+            rows = conn.execute(
+                f"""SELECT json_extract(meta, '$.{f}') AS value,
+                          COUNT(*) AS n, MIN(asset_id) AS sample_id
+                     FROM assets
+                     WHERE json_extract(meta, '$.{f}') IS NOT NULL
+                     GROUP BY value ORDER BY n DESC LIMIT ?""", (args.limit,))
+        elif f == "license":
+            rows = conn.execute(
+                """SELECT COALESCE(license, '(null)') AS value,
+                          COUNT(*) AS n, MIN(asset_id) AS sample_id
+                     FROM rights GROUP BY license ORDER BY n DESC LIMIT ?""",
+                (args.limit,))
+        elif f == "root":
+            rows = conn.execute(
+                """SELECT r.name AS value, COUNT(DISTINCT l.asset_id) AS n,
+                          MIN(l.asset_id) AS sample_id
+                     FROM locations l JOIN roots r ON r.root_id=l.root_id
+                     GROUP BY r.root_id ORDER BY n DESC LIMIT ?""",
+                (args.limit,))
+        elif f == "namespace":
+            rows = conn.execute(
+                """SELECT namespace AS value, COUNT(*) AS n,
+                          MIN(tag_id) AS sample_id
+                     FROM tags GROUP BY namespace ORDER BY n DESC LIMIT ?""",
+                (args.limit,))
         else:
             rows = conn.execute(
                 f"""SELECT {f} AS value, COUNT(*) AS n, MIN(asset_id) AS sample_id
@@ -1239,10 +1457,10 @@ def _cmd_sheet(conn, args) -> int:
                 "license": lic["license"] if lic else None,
             })
     else:
-        rows = search_mod.search(
-            conn, query=args.query, category=args.category, kind=args.kind,
-            limit=args.limit,
-        )
+        # R21 P1-4: the full search filter surface (the sheet parser
+        # carries the search dests)
+        rows = search_mod.search(conn, limit=args.limit,
+                                 **_search_kwargs(args))
         items = sheet_mod.items_from_rows(rows, conn)
         errors = []
     if not items:
@@ -1285,7 +1503,8 @@ def _cmd_checkout(conn, args) -> int:
     result = importer_mod.checkout_paths(
         conn, args.refs, to=args.to, credits=args.credits,
         work_id=args.work, role=args.role, link=args.link,
-        purpose=args.purpose,
+        purpose=args.purpose, session=args.session,
+        require_rights=args.require_rights,
     )
     _out(args, result)
     return 0
@@ -1427,6 +1646,77 @@ def _dispatch(conn, args) -> int:
 
 # ------------------------------------------------------------------ parser
 
+def _add_search_filters(p) -> None:
+    """The shared filter surface of `search` and `sheet` (R21 P1-4: one
+    surface — `sheet --query X --media` used to reject --media, so the
+    contact sheet mixed docs into the page while search did not)."""
+    p.add_argument("--query")
+    p.add_argument("--tag", action="append", dest="tags")
+    p.add_argument("--tag-ns")
+    p.add_argument("--tag-not", action="append", dest="tag_not")
+    p.add_argument("--category")
+    p.add_argument("--subtype")
+    p.add_argument("--topic")
+    p.add_argument("--project")
+    p.add_argument("--root")
+    p.add_argument("--license")
+    p.add_argument("--status")
+    p.add_argument("--lifecycle")
+    p.add_argument("--rating-min", type=float)
+    p.add_argument("--min-bytes", type=int)
+    p.add_argument("--max-bytes", type=int)
+    p.add_argument("--has-dims", action="store_true")
+    p.add_argument("--publishable", action="store_true",
+                    help="only assets with rights.publishable=1 — an asset "
+                         "without a rights row counts as not publishable "
+                         "(ae report rights shows the coverage)")
+    p.add_argument("--curated", action="store_true",
+                    help="only curated assets: has a tag, a description "
+                         "(manifest/OKF/caption), or a rating (R18-2)")
+    p.add_argument("--kind", action="append",
+                    help="repeatable/comma-joined (D1); a value naming a "
+                         "category acts as --category (R13-3)")
+    p.add_argument("--exclude-kind", action="append")
+    p.add_argument("--media", action="store_true",
+                    help="preset: visual/audio kinds only (D1) — photo, "
+                         "plate, image, vector, animation, video, font, "
+                         "music; curated hero kinds (photo/plate/vector) "
+                         "get the x2 prior (R17-1/R18-1) and rank above "
+                         "uncurated rows (R21 P2-1)")
+    p.add_argument("--hero", action="store_true",
+                    help="preset: hero kinds only — photo/plate/vector "
+                         "(R17-1; the media preset with the prior)")
+    p.add_argument("--substring", action="store_true",
+                    help="LIKE fallback for every term, not just CJK (R12-1)")
+    p.add_argument("--expand", action="store_true",
+                    help="OR synonyms: tag_aliases targets + rules.SYNONYMS "
+                         "(R12-2 cross-language bridge); plural stems too "
+                         "(students -> student, R21 P2-2)")
+    p.add_argument("--exact", action="store_true",
+                    help="FTS token/phrase match without the prefix wildcard "
+                         "(Francis must not rank francisco-rizi first); "
+                         "suppresses the LIKE-only tier for Latin terms")
+    p.add_argument("--diverse", action="store_true",
+                    help="fold near-duplicate rows out in rank order — "
+                         "dHash, shared provenance, relation edges, or "
+                         "tag-overlap + stem prefix (R21 P1-8); the kept "
+                         "row carries `also: [ids]`")
+    p.add_argument("--diverse-threshold", type=int, default=5,
+                    help="max Hamming distance for --diverse (default 5, "
+                         "the `ae similar` metric)")
+    p.add_argument("--min-width", type=int)
+    p.add_argument("--max-width", type=int)
+    p.add_argument("--min-height", type=int)
+    p.add_argument("--max-height", type=int)
+    p.add_argument("--orient", choices=["portrait", "landscape", "square"])
+    p.add_argument("--era", help="meta.era filter (annotate --meta "
+                                  '{"era": "13th"}); free-form')
+    p.add_argument("--medium", help="meta.medium filter; free-form")
+    p.add_argument("--subject", action="append",
+                    help="subject-namespace tag filter (convenience for "
+                         "--tag subject:X; repeatable)")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="ae", description="asset-engine — headless data-asset management engine"
@@ -1506,66 +1796,16 @@ def build_parser() -> argparse.ArgumentParser:
    "media_hits": 20, "hero_hits": 3, "db_path": "...", "assets": 32476}
 media_hits/hero_hits are full-set counts (null when the hint gate is
 off; hero_hits needs --media/--hero). hints[0] is the db identity line
-(R18 P0-4). Row fields: asset_id, name, path, sha256, bytes, ext,
+(R18 P0-4), then any config-db warnings (R21 P0-4); a zero-row result
+with narrowing filters (--era/--orient/--publishable/…) carries a
+filter-diagnosis hint — the filter, not the corpus, emptied it (R21
+P1-1). Row fields: asset_id, name, path, sha256, bytes, ext,
 category, kind, subtype, topic, project, status, lifecycle, rating,
 width, height, duration_ms, tags, why (R18: which field/tag/desc/
-synonym hit), curated, score, snippet.""")
-    sp.add_argument("--query")
-    sp.add_argument("--tag", action="append", dest="tags")
-    sp.add_argument("--tag-ns")
-    sp.add_argument("--tag-not", action="append", dest="tag_not")
-    sp.add_argument("--category")
-    sp.add_argument("--subtype")
-    sp.add_argument("--topic")
-    sp.add_argument("--project")
-    sp.add_argument("--root")
-    sp.add_argument("--license")
-    sp.add_argument("--status")
-    sp.add_argument("--lifecycle")
-    sp.add_argument("--rating-min", type=float)
-    sp.add_argument("--min-bytes", type=int)
-    sp.add_argument("--max-bytes", type=int)
-    sp.add_argument("--has-dims", action="store_true")
-    sp.add_argument("--publishable", action="store_true",
-                    help="only assets with rights.publishable=1")
-    sp.add_argument("--curated", action="store_true",
-                    help="only curated assets: has a tag, a description "
-                         "(manifest/OKF/caption), or a rating (R18-2)")
-    sp.add_argument("--kind", action="append",
-                    help="repeatable/comma-joined (D1); a value naming a "
-                         "category acts as --category (R13-3)")
-    sp.add_argument("--exclude-kind", action="append")
-    sp.add_argument("--media", action="store_true",
-                    help="preset: visual/audio kinds only (D1) — photo, "
-                         "plate, image, vector, animation, video, font, "
-                         "music; curated hero kinds (photo/plate/vector) "
-                         "get the x2 prior (R17-1/R18-1)")
-    sp.add_argument("--hero", action="store_true",
-                    help="preset: hero kinds only — photo/plate/vector "
-                         "(R17-1; the media preset with the prior)")
-    sp.add_argument("--substring", action="store_true",
-                    help="LIKE fallback for every term, not just CJK (R12-1)")
-    sp.add_argument("--expand", action="store_true",
-                    help="OR synonyms: tag_aliases targets + rules.SYNONYMS "
-                         "(R12-2 cross-language bridge)")
-    sp.add_argument("--exact", action="store_true",
-                    help="FTS token/phrase match without the prefix wildcard "
-                         "(Francis must not rank francisco-rizi first); "
-                         "suppresses the LIKE-only tier for Latin terms")
-    sp.add_argument("--diverse", action="store_true",
-                    help="fold near-duplicate rows out in rank order "
-                         "(dHash distance <= 5, the `ae similar` metric)")
-    sp.add_argument("--min-width", type=int)
-    sp.add_argument("--max-width", type=int)
-    sp.add_argument("--min-height", type=int)
-    sp.add_argument("--max-height", type=int)
-    sp.add_argument("--orient", choices=["portrait", "landscape", "square"])
-    sp.add_argument("--era", help="meta.era filter (annotate --meta "
-                                  '{"era": "13th"}); free-form')
-    sp.add_argument("--medium", help="meta.medium filter; free-form")
-    sp.add_argument("--subject", action="append",
-                    help="subject-namespace tag filter (convenience for "
-                         "--tag subject:X; repeatable)")
+synonym hit; R21: substring), curated, license/publishable/
+attribution_required (R21: null when no rights row), era/medium (meta
+JSON, R21), also (R21: --diverse folded ids), score, snippet.""")
+    _add_search_filters(sp)
     sp.add_argument("--sheet", metavar="PATH",
                     help="also render a contact sheet of the result page "
                          "(cells: #id, license, dims, why)")
@@ -1583,6 +1823,9 @@ synonym hit), curated, score, snippet.""")
     sp.add_argument("--namespace")
     sp.add_argument("--query")
     sp.add_argument("--asset", help="tags of this asset ref")
+    sp.add_argument("--limit", type=int, default=200,
+                    help="max rows (0 = all; R21 P2-3: 3,516 tags is a lot "
+                         "of unbounded output)")
     sp.add_argument("--json", action="store_true")
 
     tp = sub.add_parser("tag", parents=[common], help="tag add|remove")
@@ -1610,6 +1853,13 @@ synonym hit), curated, score, snippet.""")
     ar.add_argument("--json", action="store_true")
     al = asub.add_parser("list", parents=[common])
     al.add_argument("--json", action="store_true")
+    tb = tsub.add_parser("bulk", parents=[common],
+                         help="batch tag add from a jsonl file — one "
+                              "{ref|refs, tags, ns?} object per line "
+                              "(R21 P1-6: 95 photos = one file, not 95 "
+                              "commands)")
+    tb.add_argument("--from-file", required=True)
+    tb.add_argument("--json", action="store_true")
     tpz = tsub.add_parser("parent", parents=[common],
                           help="tag parent management (declarative hints; no "
                                "query-time inheritance yet)")
@@ -1671,6 +1921,10 @@ synonym hit), curated, score, snippet.""")
     wr = wsub.add_parser("report", parents=[common],
                          help="slot coverage: which roles the parts fill")
     wr.add_argument("work_id", type=int)
+    wr.add_argument("--with-assets", action="store_true",
+                    help="include the asset detail (id/role/note/path/"
+                         "license) — R21 P1-7: one-shot publication "
+                         "CREDITS/purpose table")
     wr.add_argument("--json", action="store_true")
     wpa = wsub.add_parser("part", parents=[common])
     psub = wpa.add_subparsers(dest="part_command", required=True)
@@ -1726,9 +1980,11 @@ synonym hit), curated, score, snippet.""")
     opa.add_argument("--json", action="store_true")
 
     rpp = sub.add_parser("report", parents=[common],
-                         help="duplicates|orphans|missing|uncurated")
+                         help="duplicates|orphans|missing|uncurated|"
+                              "rights|synonyms")
     rpsub = rpp.add_subparsers(dest="report_command", required=True)
-    for name in ("duplicates", "orphans", "missing", "uncurated"):
+    for name in ("duplicates", "orphans", "missing", "uncurated",
+                 "rights", "synonyms"):
         r = rpsub.add_parser(name, parents=[common])
         r.add_argument("--json", action="store_true")
         if name == "duplicates":
@@ -1815,6 +2071,8 @@ synonym hit), curated, score, snippet.""")
     sp.add_argument("--report", help="write the deposit record JSON here")
     sp.add_argument("--purpose", help="journal: why these assets entered "
                     "(session event purpose_note)")
+    sp.add_argument("--session", help="journal target (uid|id; default: "
+                    "resolve — explicit > AE_SESSION > newest open)")
     sp.add_argument("--dropped", help="JSON file: the agent's list of "
                     "deliberately dropped files ({path,bytes,reason,...}), "
                     "merged into --report (D-5)")
@@ -1834,8 +2092,13 @@ synonym hit), curated, score, snippet.""")
     fp = sub.add_parser("facets", parents=[common],
                         help="facet values + counts (D3: browse before you query)")
     fp.add_argument("--field", choices=("category", "kind", "subtype", "topic",
-                                        "project", "tag"))
+                                        "project", "tag", "era", "medium",
+                                        "license", "root", "status",
+                                        "lifecycle", "namespace"))
     fp.add_argument("--limit", type=int, default=40)
+    fp.add_argument("--meta-keys", action="store_true",
+                    help="top-level meta keys + counts (R21 P1-5: which "
+                         "meta vocabulary actually exists)")
     fp.add_argument("--json", action="store_true")
 
     dc = sub.add_parser("doctor", parents=[common],
@@ -1861,18 +2124,24 @@ synonym hit), curated, score, snippet.""")
     fc.add_argument("--work", type=int)
     fc.add_argument("--root", help="target root (out_dir must live under it)")
     fc.add_argument("--purpose", help="journal: why these assets entered")
+    fc.add_argument("--session", help="journal target (uid|id; default: "
+                    "resolve — explicit > AE_SESSION > newest open)")
     fc.add_argument("--json", action="store_true")
 
-    shp = sub.add_parser("sheet", parents=[common],
-                         help="Pillow contact sheet (D4): refs or a filtered selection")
+    shp = sub.add_parser(
+        "sheet", parents=[common],
+        help="Pillow contact sheet (D4): refs or a filtered selection",
+        epilog="""--json fields: {"out", "cols", "rows", "cells",
+"placeholder_cells" (docs/missing thumbs rendered as grey placeholders),
+"errors" (unresolved refs), "db_path", "assets"}.
+With no refs, the FULL search filter surface applies (R21 P1-4) —
+`sheet --query X --media` no longer mixes docs into the sheet.""")
     shp.add_argument("refs", nargs="*",
                      help="asset refs (positional; --refs is an alias — "
                           "positional wins when both are given)")
     shp.add_argument("--refs", nargs="*", dest="refs_opt",
                      help="alias for the positional refs")
-    shp.add_argument("--category")
-    shp.add_argument("--kind")
-    shp.add_argument("--query")
+    _add_search_filters(shp)
     shp.add_argument("--limit", type=int, default=100)
     shp.add_argument("--out", required=True)
     shp.add_argument("--cols", type=int, default=5)
@@ -1893,7 +2162,16 @@ synonym hit), curated, score, snippet.""")
     co.add_argument("--work", type=int)
     co.add_argument("--role", default="reference")
     co.add_argument("--link", choices=("copy", "hardlink", "move"), default="copy")
-    co.add_argument("--purpose", help="journal: why these assets left")
+    co.add_argument("--purpose", help="journal: why these assets left "
+                    "(without it the event inherits the session's purpose, "
+                    "or lands in `ae session gaps`)")
+    co.add_argument("--session", help="journal target (uid|id; default: "
+                    "resolve — explicit > AE_SESSION > newest open)")
+    co.add_argument("--require-rights", action="store_true",
+                    help="refuse the whole checkout when a ref has no "
+                         "rights row (or a NULL license) — without it, "
+                         "each gap is named in the result's warnings "
+                         "(R21 P1-3)")
     co.add_argument("--json", action="store_true")
 
     sp = sub.add_parser("session", parents=[common],
@@ -1905,6 +2183,9 @@ synonym hit), curated, score, snippet.""")
     so.add_argument("--harness")
     so.add_argument("--harness-session-id")
     so.add_argument("--purpose")
+    so.add_argument("--allow-multiple", action="store_true",
+                    help="permit a second open session for the same "
+                         "project (parallel agents; R21 P0-2)")
     so.add_argument("--json", action="store_true")
     sn = ssub.add_parser("note", parents=[common],
                          help="note on the active (or given) session")
@@ -1916,10 +2197,14 @@ synonym hit), curated, score, snippet.""")
     sc.add_argument("session", nargs="?")
     sc.add_argument("--json", action="store_true")
     sa = ssub.add_parser("annotate", parents=[common],
-                         help="fill in the purpose (and/or a note)")
+                         help="fill in the purpose (and/or a note; "
+                              "--event fills an event's purpose_note — "
+                              "the gaps repair path, R21 P0-3)")
     sa.add_argument("session", nargs="?")
     sa.add_argument("--purpose")
     sa.add_argument("--note")
+    sa.add_argument("--event", type=int,
+                    help="event id (from `session gaps`) — needs --purpose")
     sa.add_argument("--json", action="store_true")
     sl = ssub.add_parser("list", parents=[common])
     sl.add_argument("--project")
@@ -1927,8 +2212,11 @@ synonym hit), curated, score, snippet.""")
     sl.add_argument("--status", choices=("open", "closed"))
     sl.add_argument("--json", action="store_true")
     sh = ssub.add_parser("show", parents=[common],
-                         help="the session timeline (default: active)")
+                         help="the session timeline (default: active; "
+                              "read events hide unless --all, R21 P2-4)")
     sh.add_argument("session", nargs="?")
+    sh.add_argument("--all", action="store_true",
+                    help="include the read events")
     sh.add_argument("--json", action="store_true")
     sa2 = ssub.add_parser("assets", parents=[common],
                           help="the assets a session moved")
@@ -1941,7 +2229,10 @@ synonym hit), curated, score, snippet.""")
     st.add_argument("--json", action="store_true")
     sg = ssub.add_parser("gaps", parents=[common],
                          help="the ask-user queue: sessions/events without "
-                              "a purpose")
+                              "a purpose (with the repair command per "
+                              "event, R21 P0-3)")
+    sg.add_argument("--project")
+    sg.add_argument("--since")
     sg.add_argument("--json", action="store_true")
 
     sf = ssub.add_parser("find", parents=[common],

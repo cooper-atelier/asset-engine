@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **R21 trust/contract round** (agent-feedback review): session refs
+  STRICT (a bogus ref errors instead of silently closing the active
+  session), duplicate-project open guarded (`--allow-multiple`),
+  `gaps` returns the event DETAIL with per-line repair commands
+  (`annotate --event <id> --purpose`), purpose inheritance
+  (`purpose_inherited`) + backfill on annotate, `--session` on
+  import/checkout/fetch, `show` hides reads unless `--all`; the
+  config-db soft warning rides the structured output (`warnings` on
+  every `--json`, search hints, doctor `db_candidates`, ≥10×
+  checkout-DB comparison); zero-row FILTER DIAGNOSIS (a narrowing
+  filter that emptied the result is named as such + meta/rights
+  coverage + exact sub-hints); search rows carry rights
+  (license/publishable/attribution_required) + era/medium;
+  `report rights` / `report synonyms`; `--diverse` folds on provenance/
+  relations/tag-overlap+stem too (`also: [ids]`, over-fetch, threshold
+  flag); `--exact` demotion by default (`why:substring`); hero preset
+  ranks curated above uncurated (`why:uncurated`); `--expand` fires on
+  probe-hit terms + plural stems; `sheet` carries the full filter
+  surface; `facets` era/medium/license/root/status/lifecycle/namespace
+  + `--meta-keys`; `tag bulk --from-file`; checkout rights warnings +
+  `--require-rights`; `works report --with-assets` (+ purpose in the
+  part note); `tags --limit`.
 - **Session journal** — schema v4 (`sessions` + `asset_events`): the
   engine journals what moved and why, pi-harness style. `ae import`/
   `fetch` record `deposit` events (tag snapshot at event time),

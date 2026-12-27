@@ -218,7 +218,7 @@ def fetch(conn, query: str, *, source: str = "commons", limit: int = 10,
           cache_dir: str | None = None, license_: str | None = None,
           credit: str | None = None, role: str = "source",
           work_id: int | None = None, root: str | None = None,
-          purpose: str | None = None,
+          purpose: str | None = None, session: str | None = None,
           api: str = COMMONS_API,
           ua: str | None = None, search_fn=None, fetch_fn=None) -> dict:
     """search → download (cache) → import (hardlink into out_dir) →
@@ -267,7 +267,8 @@ def fetch(conn, query: str, *, source: str = "commons", limit: int = 10,
                for it, d in zip(items, downloaded)}
     result = importer_mod.import_paths(
         conn, [d["path"] for d in downloaded], to=out_dir, root=root,
-        link="hardlink", role=role, work_id=work_id, purpose=purpose)
+        link="hardlink", role=role, work_id=work_id, purpose=purpose,
+        session=session)
     conn.commit()
 
     now = dbmod.now_iso()

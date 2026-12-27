@@ -207,7 +207,8 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
                  recursive: bool = False, force: bool = False,
                  keep_tree: bool = False, dry_run: bool = False,
                  dropped: list | None = None,
-                 purpose: str | None = None) -> dict:
+                 purpose: str | None = None,
+                 session: str | None = None) -> dict:
     root_row = _resolve_root(conn, root)
     root_id = root_row["root_id"]
     root_name = root_row["name"]
@@ -390,7 +391,9 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
                if it.get("asset_id")
                and it.get("status") in ("imported", "relocated")]
         if dep:
-            sess = session_mod.resolve_or_open(conn)
+            # R21 P0-2: --session pins the journal target (explicit >
+            # AE_SESSION > newest open); parallel agents disambiguate
+            sess = session_mod.resolve_or_open(conn, session)
             for it in dep:
                 session_mod.record_event(
                     conn, "deposit", "import", asset_id=it["asset_id"],
@@ -434,7 +437,8 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
 def checkout_paths(conn: sqlite3.Connection, refs: list[str], to: str,
                    credits: str | None = None, work_id: int | None = None,
                    role: str = "reference", link: str = "copy",
-                   purpose: str | None = None) -> dict:
+                   purpose: str | None = None, session: str | None = None,
+                   require_rights: bool = False) -> dict:
     """The reverse of import: take assets OUT with their rights trail.
 
     Each ref resolves (asset_id/sha/path) -> primary location -> copy (or
@@ -451,7 +455,26 @@ def checkout_paths(conn: sqlite3.Connection, refs: list[str], to: str,
             raise ValueError(f"no such work: {work_id}")
     items: list[dict] = []
     errors: list[dict] = []
+    warnings: list[str] = []
     from . import search as search_mod
+    # R21 P1-3: the rights pre-check — 63.5% of a real corpus has no
+    # rights row, and a blank license cell in CREDITS.md reads as
+    # "checked" downstream. --require-rights refuses the whole checkout
+    # BEFORE any file moves; otherwise each gap is named in warnings.
+    if require_rights:
+        missing = []
+        for ref in refs:
+            aid = search_mod.resolve_ref(conn, ref)
+            r = (conn.execute(
+                    "SELECT license FROM rights WHERE asset_id=?",
+                    (aid,)).fetchone() if aid is not None else None)
+            if r is None or r["license"] is None:
+                missing.append(str(ref))
+        if missing:
+            raise ValueError(
+                f"{len(missing)} ref(s) have no rights row (or a NULL "
+                f"license) — --require-rights refuses: {', '.join(missing[:10])}"
+                + (" …" if len(missing) > 10 else ""))
     for ref in refs:
         aid = search_mod.resolve_ref(conn, ref)
         if aid is None:
@@ -467,6 +490,14 @@ def checkout_paths(conn: sqlite3.Connection, refs: list[str], to: str,
         rights = conn.execute(
             "SELECT license, credit FROM rights WHERE asset_id=?", (aid,)
         ).fetchone()
+        if rights is None:
+            warnings.append(
+                f"asset {aid} ({os.path.basename(path)}) has no rights row "
+                f"— credit left blank (ae report rights)")
+        elif rights["license"] is None:
+            warnings.append(
+                f"asset {aid} ({os.path.basename(path)}) has a rights row "
+                f"with license NULL — credit left blank")
         dest = _unique_dest(to, os.path.basename(path), row["sha256"])
         if link == "hardlink":
             try:
@@ -485,15 +516,17 @@ def checkout_paths(conn: sqlite3.Connection, refs: list[str], to: str,
         })
         if work_id is not None:
             # R18 P2 (agent feedback ⑥): the consumption trail — the work
-            # part note names the checkout, so `works report` can show
-            # what was actually used and where it went
-            adopt_mod.work_part_add(
-                conn, work_id, aid, role,
-                note=f"used_for {now_iso()} -> {to}")
+            # part note names the checkout (+ the R21 purpose), so
+            # `works report --with-assets` shows what was used, where it
+            # went, and for which slot
+            note = f"used_for {now_iso()} -> {to}"
+            if purpose:
+                note += f" | {purpose}"
+            adopt_mod.work_part_add(conn, work_id, aid, role, note=note)
     # P0 extract hook: one event per checked-out ref (the implicit open
     # rides the same transaction; the commit below covers it).
     if items:
-        sess = session_mod.resolve_or_open(conn)
+        sess = session_mod.resolve_or_open(conn, session)
         for it in items:
             session_mod.record_event(
                 conn, "extract", "checkout", asset_id=it["asset_id"],
@@ -513,11 +546,44 @@ def checkout_paths(conn: sqlite3.Connection, refs: list[str], to: str,
             for it in items:
                 title = os.path.basename(it["dest"])
                 f.write(
-                    f"| {title} | {title} | {it['license'] or ''} "
+                    f"| {title} | {title} | {it['license'] or '⚠ no license recorded'} "
                     f"| {it['credit'] or ''} | {it['asset_id']} "
                     f"| {it['sha256'][:12]} | {now_iso()} |\n"
                 )
     return {"to": to, "link": link, "checkout": len(items),
             "credits": credits if (credits and items) else None,
             "work_id": work_id, "role": role if work_id else None,
-            "errors": errors, "items": items}
+            "errors": errors, "warnings": warnings, "items": items}
+
+
+def tag_bulk_file(conn: sqlite3.Connection, path: str) -> dict:
+    """R21 P1-6: batch tag add from a jsonl file — one
+    ``{ref|refs, tags, ns?}`` object per line. "95 photos need subject:*
+    tags" was 95 `tag add` calls; this is one file, one commit. Shared
+    by the CLI (`ae tag bulk --from-file`) and the MCP tag tool."""
+    from . import search as search_mod  # deferred: search imports session
+    items = []
+    with open(os.path.abspath(os.path.expanduser(path)), encoding="utf-8") as f:
+        for i, line in enumerate(f, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                items.append(json.loads(line))
+            except ValueError:
+                raise ValueError(f"{path}:{i}: bad JSON line")
+    added = 0
+    errors: list[dict] = []
+    for it in items:
+        refs = it.get("refs") or ([it["ref"]] if it.get("ref") is not None else [])
+        names = it.get("tags") or []
+        for ref in refs:
+            aid = search_mod.resolve_ref(conn, ref)
+            if aid is None:
+                errors.append({"ref": ref, "error": "unresolved ref"})
+                continue
+            search_mod.edit_tags(conn, aid, "add", names,
+                                 namespace=it.get("ns"))
+            added += len(names)
+    conn.commit()
+    return {"items": len(items), "added": added, "errors": errors}

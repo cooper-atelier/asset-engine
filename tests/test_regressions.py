@@ -927,7 +927,7 @@ PARITY_MAP = {
     "scan": [["scan"]],
     "search": [["search"]],
     "get": [["get"]],
-    "tag": [["tag", "add"], ["tag", "remove"],
+    "tag": [["tag", "add"], ["tag", "remove"], ["tag", "bulk"],
             ["tag", "alias", "add"], ["tag", "alias", "remove"], ["tag", "alias", "list"],
             ["tag", "parent", "add"], ["tag", "parent", "remove"], ["tag", "parent", "list"]],
     "rate": [["rate"]],
@@ -963,6 +963,7 @@ PARITY_RENAME = {
     "works": {"root": "root_id"},
     "import": {"work": "work_id", "license_": "license"},
     "fetch": {"work": "work_id"},
+    "tag": {"from_file": "file"},   # R21: the bulk jsonl path
 }
 
 

@@ -254,14 +254,16 @@ def _hit_count(conn: sqlite3.Connection, kinds, *, query=None,
                substring=False, expand=False, exact=False, curated=False,
                hero_curated=False, **filters) -> int:
     """Count of `kinds` over the FULL hit set (same filters + query terms,
-    no pagination) — media_hits (R14-1) and hero_hits (R17-1) share this.
+    no pagination) — media_hits (R14-1) and hero_hits (R17-1) share this;
+    ``kinds=None`` drops the kind test (R21 P1-1: the filter-diagnosis
+    re-count).
     ``curated`` adds the R18-2 filter (tag/description/rating);
     ``hero_curated`` swaps the kind test for the R18-1 hero signal
     (kind + curation signal incl. the non-hash name) — hero_hits counts
     the rows the x2 prior would actually lift."""
     conds, params = _filter_where(conn, **{
         k: v for k, v in filters.items() if k in _HIT_FILTER_KEYS})
-    fts_conds, group_parts, like_parts, _, _ = _query_groups(
+    fts_conds, group_parts, like_parts, _, _, _ = _query_groups(
         conn, query, substring, expand, exact)
     cond_sql, ps = [], []
     if group_parts:
@@ -282,8 +284,9 @@ def _hit_count(conn: sqlite3.Connection, kinds, *, query=None,
     if hero_curated:
         cond_sql.append(_hero_curated_sql())
     else:
-        cond_sql.append(f"a.kind IN ({','.join('?' * len(kinds))})")
-        ps += list(kinds)
+        if kinds:
+            cond_sql.append(f"a.kind IN ({','.join('?' * len(kinds))})")
+            ps += list(kinds)
         if curated:
             cond_sql.append(_CURATED_COND)
     join = (" JOIN assets_fts ON assets_fts.rowid=a.asset_id"
@@ -311,6 +314,15 @@ def hero_hits(conn: sqlite3.Connection, *, query=None, substring=False,
     exactly the hint that tells the agent to fetch externally)."""
     return _hit_count(conn, HERO_KINDS, query=query, substring=substring,
                       expand=expand, exact=exact, hero_curated=True, **filters)
+
+
+# R21 P1-1: the narrowing filters — when one of these empties a zero-row
+# result, the hint must say "the filter", not "the corpus lacks this
+# subject" (the 8-round misjudge class: --era on a db with zero meta.era
+# values returned 0 rows + "fetch externally")
+_NARROW_KEYS = ("era", "medium", "orient", "min_width", "max_width",
+                "min_height", "max_height", "publishable", "license",
+                "curated", "rating_min")
 
 
 def search_response(conn: sqlite3.Connection, **filters) -> dict:
@@ -352,6 +364,72 @@ def search_response(conn: sqlite3.Connection, **filters) -> dict:
     # semantics and stay quiet.
     if not rows and filters.get("query") and (gate or pgate):
         extra: list[str] = []
+        # R21 P1-1: filter diagnosis FIRST — a narrowing filter emptied
+        # the result; say so before any "the corpus lacks this subject"
+        # advice (the review's exact shape: --era 14th on a db with zero
+        # meta.era values -> "fetch externally")
+        diag: list[str] = []
+        narrow = [k for k in _NARROW_KEYS if filters.get(k)]
+        sub = {k: v for k, v in filters.items()
+               if k not in _NARROW_KEYS
+               and k not in ("query", "substring", "expand", "exact",
+                             "limit", "offset")}
+        if narrow:
+            n = _hit_count(conn, None, query=filters["query"],
+                           substring=filters.get("substring", False),
+                           expand=filters.get("expand", False),
+                           exact=filters.get("exact", False), **sub)
+            if n:
+                names = ", ".join("--" + k.replace("_", "-") for k in narrow)
+                diag.append(f"{n} rows without {names} — the filter, not "
+                            f"the corpus, emptied the result")
+        for k in ("era", "medium"):
+            if filters.get(k):
+                cnt = conn.execute(
+                    f"SELECT COUNT(*) FROM assets WHERE "
+                    f"json_extract(meta, '$.{k}') IS NOT NULL").fetchone()[0]
+                if cnt == 0:
+                    diag.append(f"meta.{k} has 0 values in this db — "
+                                f"ae annotate <ref> --meta "
+                                f"'{{\"{k}\": …}}' first "
+                                f"(ae facets --field {k} shows the vocabulary)")
+        if filters.get("publishable"):
+            na = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+            nr = conn.execute("SELECT COUNT(*) FROM rights").fetchone()[0]
+            diag.append(f"--publishable: {nr}/{na} assets have a rights row "
+                        f"— assets without one count as not publishable "
+                        f"(ae report rights)")
+        if filters.get("exact"):
+            n = _hit_count(conn, None, query=filters["query"],
+                           substring=filters.get("substring", False),
+                           expand=filters.get("expand", False),
+                           exact=False, **sub)
+            if n:
+                diag.append(f"{n} rows without --exact — the exact-token "
+                            f"filter emptied the result")
+        if diag:
+            # hints[0] is the db identity line — the diagnosis follows it,
+            # ahead of media_hint's coverage advice
+            hints[1:1] = diag
+    # R21 P1-6: namespace coverage — a --tag/--subject filter naming a
+    # namespace with 0 tags in this db (the empty `subject:` namespace
+    # used to return a silent 0 rows; fires with or without a query)
+    if not rows:
+        used_ns = {(str(t).split(":", 1)[0] if ":" in str(t) else "tag")
+                   for t in (filters.get("tags") or [])} - {"tag"}
+        if used_ns:
+            ns_counts = {r["namespace"]: r["n"] for r in conn.execute(
+                "SELECT namespace, COUNT(*) AS n FROM tags "
+                "GROUP BY namespace")}
+            for ns in sorted(used_ns):
+                if not ns_counts.get(ns):
+                    hints.append(
+                        f"{ns}: namespace has 0 tags in this db (namespaces: "
+                        f"{', '.join(sorted(ns_counts)) or '—'}) — create "
+                        f"with ae tag add <ref> {ns}:… (ae tag bulk for a "
+                        f"batch)")
+                    break
+    if not rows and filters.get("query") and (gate or pgate):
         top = [r["name"] for r in conn.execute(
             "SELECT t.name FROM asset_tags at JOIN tags t ON t.tag_id=at.tag_id "
             "GROUP BY at.tag_id ORDER BY COUNT(*) DESC, t.name LIMIT 5")]
@@ -362,7 +440,20 @@ def search_response(conn: sqlite3.Connection, **filters) -> dict:
             "GROUP BY category ORDER BY COUNT(*) DESC LIMIT 3")]
         if cats:
             extra.append("categories: " + ", ".join(cats))
-        if len(filters["query"].split()) == 1 and not filters.get("expand"):
+        if filters.get("expand"):
+            def _syn_count(term: str) -> int:
+                s = list(expand_terms(conn, term))
+                if term.endswith("s") and len(term) > 3:
+                    stem = term[:-1]
+                    s += [x for x in [stem] + expand_terms(conn, stem)
+                          if x not in s]
+                return len(s)
+            n_syn = sum(_syn_count(t.strip().strip('"'))
+                        for t in filters["query"].split())
+            extra.append(f"--expand added {n_syn} synonym/stem variants — "
+                         f"still 0 rows (ae report synonyms lists dead "
+                         f"vocabulary)")
+        elif len(filters["query"].split()) == 1 and not narrow:
             extra.append("single term — try --expand")
         if extra:
             hints.append("zero rows — " + "; ".join(extra))
@@ -396,20 +487,65 @@ def _asset_dhash(conn: sqlite3.Connection, asset_id: int,
     return None
 
 
-def _dedupe_by_dhash(conn: sqlite3.Connection, rows: list[dict],
-                     threshold: int = 5) -> list[dict]:
-    """R18 P1 (--diverse, agent feedback ⑥): greedy near-dup removal in
-    rank order — a row whose dHash sits within `threshold` of an
-    already-kept row is dropped (the `ae similar` distance), so #50/#52/
-    #53 same-scene crops stop flooding one page. Rows without a dhash
-    (non-raster) always stay. Page-scoped, not full-set."""
-    kept: list[int] = []
+def _fold_diverse(conn: sqlite3.Connection, rows: list[dict],
+                  threshold: int = 5) -> list[dict]:
+    """R18 P1 (--diverse) + R21 P1-8: greedy near-dup folding in rank
+    order. Four signals fold a row into an already-kept one: dHash within
+    `threshold` (the `ae similar` metric), the same provenance
+    source_path, a part-of/variant-of relation edge, or tag Jaccard >= 0.8
+    with an >= 8-char filename-stem prefix (the same-work-crops case
+    dHash misses — fine-art crops sit > 5 apart). The kept row carries
+    `also: [ids]` — folded, not vanished. Page-scoped, not full-set."""
+    if len(rows) < 2:
+        return rows
+    ids = [r["asset_id"] for r in rows]
+    qm = ",".join("?" * len(ids))
+    dhs = {r["asset_id"]: _asset_dhash(conn, r["asset_id"], r.get("path"))
+           for r in rows}
+    prov = {r["asset_id"]: r["source_path"] for r in conn.execute(
+        f"SELECT asset_id, source_path FROM provenance "
+        f"WHERE asset_id IN ({qm}) AND source_path IS NOT NULL", ids)}
+    rel: set[tuple[int, int]] = set()
+    for r in conn.execute(
+            f"SELECT src_id, dst_id FROM relations WHERE type IN "
+            f"('part-of','variant-of') "
+            f"AND (src_id IN ({qm}) OR dst_id IN ({qm}))", ids + ids):
+        rel.add((r["src_id"], r["dst_id"]))
+
+    def folds(a: dict, b: dict) -> bool:
+        da, db_ = dhs.get(a["asset_id"]), dhs.get(b["asset_id"])
+        if (da is not None and db_ is not None
+                and _hamming(da, db_) <= threshold):
+            return True
+        pa, pb = prov.get(a["asset_id"]), prov.get(b["asset_id"])
+        if pa is not None and pa == pb:
+            return True
+        ia, ib = a["asset_id"], b["asset_id"]
+        if (ia, ib) in rel or (ib, ia) in rel:
+            return True
+        ta = {t.casefold() for t in (a.get("tags") or []) if t}
+        tb = {t.casefold() for t in (b.get("tags") or []) if t}
+        if ta and tb and len(ta & tb) / len(ta | tb) >= 0.8:
+            # leading numbering strips first — "22_boom-met-…" and
+            # "24_boom-met-…" ARE the same work's crops (the number is
+            # the plate order, not the subject)
+            sa = re.sub(r"^[^a-z]+", "", os.path.splitext(
+                os.path.basename(a.get("path") or ""))[0].casefold())
+            sb = re.sub(r"^[^a-z]+", "", os.path.splitext(
+                os.path.basename(b.get("path") or ""))[0].casefold())
+            if len(os.path.commonprefix([sa, sb])) >= 8:
+                return True
+        return False
+
+    kept: list[dict] = []
     out: list[dict] = []
     for row in rows:
-        d = _asset_dhash(conn, row["asset_id"], row.get("path"))
-        if d is None or not any(_hamming(d, k) <= threshold for k in kept):
-            if d is not None:
-                kept.append(d)
+        for k in kept:
+            if folds(k, row):
+                k.setdefault("also", []).append(row["asset_id"])
+                break
+        else:
+            kept.append(row)
             out.append(row)
     return out
 
@@ -954,19 +1090,24 @@ def _filter_where(conn: sqlite3.Connection, *, category=None, kind=None,
 
 
 def _query_groups(conn: sqlite3.Connection, query, substring: bool,
-                  expand: bool, exact: bool = False) -> tuple[list, list, list, list, list]:
+                  expand: bool, exact: bool = False) -> tuple[list, list, list, list, list, list]:
     """The query-term conditions (R10 refactor; R12-1): one AND-combined
     group per term. Latin len>=2: probe -> MATCH, miss -> LIKE (P0-1
     semantics). CJK (or --substring): (MATCH OR LIKE) per term. --expand
-    adds synonym LIKEs (path/body/tags) inside the term's group.
-    Returns (fts_conds, group_parts, like_parts, all_terms, desc_phrases)
-    — desc_phrases are the CJK bigram phrases for the description-layer
-    index (R13 §2.3), OR-joined into the score subquery."""
+    adds synonym LIKEs (path/body/tags) inside the term's group, plus a
+    light plural stem (students -> student, R21 P2-2).
+    Returns (fts_conds, group_parts, like_parts, all_terms, desc_phrases,
+    subdrop) — desc_phrases are the CJK bigram phrases for the
+    description-layer index (R13 §2.3), OR-joined into the score
+    subquery; subdrop is the R21 P1-9 (term, exact_expr) list for Latin
+    terms whose prefix match ALSO has whole-word hits — rows matching
+    only via the prefix get demoted + why:substring."""
     fts_conds: list[str] = []          # bare Latin probe hits (AND-combined)
     group_parts: list[tuple[str, list, str | None]] = []  # (sql, params, fts expr|None)
     like_parts: list[tuple[str, list]] = []
     all_terms: list[str] = []
     desc_phrases: list[str] = []
+    subdrop: list[tuple[str, str]] = []
     if query:
         for term in query.split():
             tt = term.strip().strip('"')
@@ -984,6 +1125,14 @@ def _query_groups(conn: sqlite3.Connection, query, substring: bool,
                     "SELECT 1 FROM assets_fts WHERE assets_fts MATCH ? LIMIT 1", (expr,)
                 ).fetchone()
             syns = expand_terms(conn, tt) if expand else []
+            if expand and tt.endswith("s") and len(tt) > 3:
+                # R21 P2-2: the light plural stem — "students" also tries
+                # "student" AND its vocabulary (the stem alone missed the
+                # scholastic bridge; 7/122 terms were dead in a real db)
+                stem = tt[:-1]
+                extra = [stem] + [s for s in expand_terms(conn, stem)
+                                  if s != stem]
+                syns = syns + [s for s in extra if s not in syns]
             if expr and (_has_cjk(tt) or substring):
                 # R12-1 group: FTS probe OR LIKE (OR synonyms). The MATCH
                 # lives in its own subquery — FTS5 rejects "MATCH in the
@@ -1005,7 +1154,32 @@ def _query_groups(conn: sqlite3.Connection, query, substring: bool,
                     g.append(frag); gp += fp
                 group_parts.append(("(" + " OR ".join(g) + ")", gp, expr))
             elif probe:
-                fts_conds.append(expr)
+                if syns:
+                    # R21 P2-2: --expand must bridge even when the probe
+                    # hits — the term's own tokens match but the page
+                    # (e.g. under --media) comes back empty, and the
+                    # synonyms ARE the point (student -> scholastic).
+                    # Group form: MATCH membership OR syns LIKEs.
+                    g = ["a.asset_id IN (SELECT rowid FROM assets_fts "
+                         "WHERE assets_fts MATCH ?)"]
+                    gp = [expr]
+                    for s in syns:
+                        frag, fp = _like_frag(s, tags=True)
+                        g.append(frag)
+                        gp += fp
+                    group_parts.append(("(" + " OR ".join(g) + ")", gp, expr))
+                else:
+                    fts_conds.append(expr)
+                    if not exact:
+                        # R21 P1-9: the whole-word probe — when "francis"
+                        # matches as a token too, prefix-only rows
+                        # ("Francis" -> francisco-rizi) get demoted
+                        # instead of winning
+                        ex = expr[:-1]
+                        if ex and conn.execute(
+                                "SELECT 1 FROM assets_fts WHERE assets_fts "
+                                "MATCH ? LIMIT 1", (ex,)).fetchone():
+                            subdrop.append((tt, ex))
             elif not exact:
                 # R18: --exact suppresses the LIKE-only tier for Latin
                 # terms — exact means index tokens, not substrings
@@ -1018,7 +1192,8 @@ def _query_groups(conn: sqlite3.Connection, query, substring: bool,
                     frag = "(" + frag + " OR " + " OR ".join(extra) + ")"
                     fp = fp + xp
                 like_parts.append((frag, fp))
-    return fts_conds, group_parts, like_parts, all_terms, desc_phrases
+    return (fts_conds, group_parts, like_parts, all_terms, desc_phrases,
+            subdrop)
 
 
 def _rank_score(conn: sqlite3.Connection, terms: list[str],
@@ -1086,6 +1261,7 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
            curated: bool = False,
            substring: bool = False, expand: bool = False,
            exact: bool = False, diverse: bool = False,
+           diverse_threshold: int = 5,
            min_width: int | None = None, max_width: int | None = None,
            min_height: int | None = None, max_height: int | None = None,
            orient: str | None = None,
@@ -1105,17 +1281,35 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
         min_height=min_height, max_height=max_height, orient=orient,
         era=era, medium=medium)
 
-    fts_conds, group_parts, like_parts, all_terms, desc_phrases = _query_groups(
-        conn, query, substring, expand, exact)
+    fts_conds, group_parts, like_parts, all_terms, desc_phrases, subdrop = (
+        _query_groups(conn, query, substring, expand, exact))
 
     # R17-1: the media/hero preset multiplies hero rows' scores by 2 —
     # negative bm25 -> more negative -> ranked higher (Paris: photo 54
     # 33rd -> 1st among 340 media hits, no regression elsewhere).
     hero_preset = bool(media or hero)
     # R18-1: the x2 prior applies to CURATED hero rows only — a tag, a
-    # description, or a non-hash name.
+    # description, or a non-hash name. R21 P2-1: the preset also orders
+    # curated hero rows ABOVE uncurated ones (hash-named SVG caches stop
+    # taking the top-5) and marks the rest why:uncurated.
     hero_mult = (f"(CASE WHEN {_hero_curated_sql()} "
                  "THEN 2.0 ELSE 1.0 END) * " if hero_preset else "")
+    hero_tier = (f"(CASE WHEN {_hero_curated_sql()} THEN 0 ELSE 1 END), "
+                 if hero_preset else "")
+    # R21 P1-9: whole-word beats substring — when a Latin term's prefix
+    # match also has whole-word hits, rows matching ONLY via the prefix
+    # get the score halved (and why:substring)
+    demote_sql = ""
+    demote_params: list = []
+    if subdrop and not exact and not substring:
+        demote_sql = ("(CASE WHEN " + " AND ".join(
+            "a.asset_id IN (SELECT rowid FROM assets_fts "
+            "WHERE assets_fts MATCH ?)" for _, e in subdrop)
+            + " THEN 1.0 ELSE 0.5 END) * ")
+        demote_params = [e for _, e in subdrop]
+    # R21 P1-8: over-fetch under --diverse so the fold cannot under-fill
+    # (limit 3 of six near-dupes used to return 2)
+    fetch_limit = limit * 3 if diverse else limit
 
     page: list[dict] = []
     if group_parts or fts_conds or like_parts:
@@ -1151,12 +1345,13 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
             if score_parts:
                 # NULLIF: a real bm25 match is strictly negative, so 0
                 # means "neither index matched" -> LIKE-only tier (NULL)
-                score_sql = f"{hero_mult}NULLIF({' + '.join(score_parts)}, 0) AS score"
+                score_sql = (f"{hero_mult}{demote_sql}"
+                             f"NULLIF({' + '.join(score_parts)}, 0) AS score")
             else:
                 score_sql = "NULL AS score"
             rank_sql, rank_params = _rank_score(conn, all_terms, hero_preset) \
                 if all_terms else ("", [])
-            order_sql = " ORDER BY (score IS NULL)"
+            order_sql = f" ORDER BY {hero_tier}(score IS NULL)"
             if rank_sql:
                 order_sql += (f", CASE WHEN score IS NULL THEN ({rank_sql}) "
                               f"END DESC")
@@ -1166,8 +1361,9 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
                 f"SELECT a.asset_id, {score_sql} FROM assets a{where_sql}"
                 f"{order_sql} LIMIT ? OFFSET ?"
             )
-            for r in conn.execute(sql, score_params + q_params + params
-                                  + rank_params + [limit, offset]):
+            for r in conn.execute(sql, demote_params + score_params
+                                  + q_params + params + rank_params
+                                  + [fetch_limit, offset]):
                 page.append({"asset_id": r["asset_id"], "score": r["score"], "snippet": ""})
             if rank_sql:
                 # R18-6: the evidence table served its ORDER BY — drop it
@@ -1185,23 +1381,24 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
             all_conds = q_conds + conds
             where_sql = (" WHERE " + " AND ".join(all_conds)) if all_conds else ""
             join_sql = " JOIN assets_fts ON assets_fts.rowid=a.asset_id" if fts_conds else ""
-            score_sql = (f"{hero_mult}{BM25} AS score" if fts_conds
-                         else "NULL AS score")
-            order_sql = (" ORDER BY score, a.asset_id" if fts_conds
-                         else " ORDER BY a.asset_id")
+            score_sql = (f"{hero_mult}{demote_sql}{BM25} AS score"
+                         if fts_conds else "NULL AS score")
+            order_sql = (f" ORDER BY {hero_tier}score, a.asset_id"
+                         if fts_conds else f" ORDER BY {hero_tier}a.asset_id")
             sql = (
                 f"SELECT a.asset_id, {score_sql} FROM assets a{join_sql}"
                 f"{where_sql}{order_sql} LIMIT ? OFFSET ?"
             )
-            for r in conn.execute(sql, q_params + params + [limit, offset]):
+            for r in conn.execute(sql, demote_params + q_params + params
+                                  + [fetch_limit, offset]):
                 page.append({"asset_id": r["asset_id"], "score": r["score"], "snippet": ""})
     else:
         where_sql = (" WHERE " + " AND ".join(conds)) if conds else ""
         sql = (
             f"SELECT a.asset_id, NULL AS score FROM assets a{where_sql}"
-            " ORDER BY a.asset_id LIMIT ? OFFSET ?"
+            f" ORDER BY {hero_tier}a.asset_id LIMIT ? OFFSET ?"
         )
-        for r in conn.execute(sql, params + [limit, offset]):
+        for r in conn.execute(sql, params + [fetch_limit, offset]):
             page.append({"asset_id": r["asset_id"], "score": None, "snippet": ""})
 
     ids = [p["asset_id"] for p in page]
@@ -1224,13 +1421,23 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
     out: list[dict] = []
     if ids:
         qmarks = ",".join("?" * len(ids))
+        # R21 P1-2: rights + meta ride the row — `--publishable` used to
+        # drop 63.5% of a real corpus with no rights row while the row
+        # itself showed no license (null = no rights row, not "checked")
+        hero_col = (f", ({_hero_curated_sql()}) AS hero_curated"
+                    if hero_preset else "")
         asset_rows = {
             r["asset_id"]: dict(r)
             for r in conn.execute(
                 f"""SELECT a.asset_id, a.sha256, a.bytes, a.ext, a.category, a.kind, a.subtype,
                            a.topic, a.project, a.status, a.lifecycle, a.rating,
                            a.width, a.height, a.duration_ms,
-                           ({_CURATED_COND}) AS curated,
+                           (SELECT r.license FROM rights r WHERE r.asset_id=a.asset_id) AS license,
+                           (SELECT r.publishable FROM rights r WHERE r.asset_id=a.asset_id) AS publishable,
+                           (SELECT r.attribution_required FROM rights r WHERE r.asset_id=a.asset_id) AS attribution_required,
+                           json_extract(a.meta, '$.era') AS era,
+                           json_extract(a.meta, '$.medium') AS medium,
+                           ({_CURATED_COND}) AS curated{hero_col},
                            COALESCE((SELECT l.path FROM locations l WHERE l.asset_id=a.asset_id AND l.is_primary=1 LIMIT 1),
                                     (SELECT l.path FROM locations l WHERE l.asset_id=a.asset_id ORDER BY l.location_id LIMIT 1), '') AS path
                       FROM assets a WHERE a.asset_id IN ({qmarks})""",
@@ -1254,12 +1461,30 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
             row["snippet"] = p["snippet"]
             out.append(row)
     if diverse and out:
-        # R18 P1: --diverse — near-dup rows fold out in rank order (rows
-        # carry their path, so the dHash can be computed on demand)
-        out = _dedupe_by_dhash(conn, out)
+        # R18 P1 + R21 P1-8: --diverse — near-dup rows fold out in rank
+        # order (dHash, provenance, relations, tag-overlap+stem); the
+        # over-fetched page truncates back to the limit afterwards
+        out = _fold_diverse(conn, out, diverse_threshold)[:limit]
     if out and all_terms:
         _attach_why(conn, out, all_terms, bodies,
                     {t: expand_terms(conn, t) for t in all_terms} if expand else None)
+    # R21 P1-9: the demoted rows say so — a row whose only match for some
+    # term came through the prefix wildcard (not the whole word) is
+    # marked why:substring (the score already carries the 0.5 factor)
+    if subdrop and out and not exact and not substring:
+        exact_sets = [{r[0] for r in conn.execute(
+            "SELECT rowid FROM assets_fts WHERE assets_fts MATCH ?", (ex,))}
+            for _, ex in subdrop]
+        for row in out:
+            if not all(row["asset_id"] in s for s in exact_sets):
+                row.setdefault("why", []).append("substring")
+    # R21 P2-1: under a media/hero preset, hero-kind rows without the
+    # curation signal are marked (they rank below curated heroes anyway)
+    if hero_preset:
+        for row in out:
+            if (row.get("kind") in HERO_KINDS and not row.get("hero_curated")
+                    and "uncurated" not in (row.get("why") or [])):
+                row.setdefault("why", []).append("uncurated")
     return out
 
 

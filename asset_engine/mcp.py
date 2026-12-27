@@ -67,6 +67,10 @@ _TOOLS = [
             "publishable": {"type": "boolean"},
             "has_dims": {"type": "boolean"},
             "exact": {"type": "boolean"}, "diverse": {"type": "boolean"},
+            "diverse_threshold": {"type": "integer",
+                                  "description": "max Hamming distance for "
+                                  "diverse (default 5, the `ae similar` "
+                                  "metric; R21 P1-8)"},
             "min_width": {"type": "integer"}, "max_width": {"type": "integer"},
             "min_height": {"type": "integer"}, "max_height": {"type": "integer"},
             "orient": {"type": "string",
@@ -84,13 +88,15 @@ _TOOLS = [
     {
         "name": "tag",
         "description": "Tag management: add/remove (ref+tags, source='manual'; "
-                       "manual beats rule/manifest/scan) or alias_add/alias_remove/"
+                       "manual beats rule/manifest/scan), alias_add/alias_remove/"
                        "alias_list/parent_add/parent_remove/parent_list (name+target; "
-                       "parents are declarative hints, no query-time inheritance).",
+                       "parents are declarative hints, no query-time inheritance), "
+                       "or bulk (file: a jsonl of {ref|refs, tags, ns?} lines — "
+                       "the batch entry, R21 P1-6).",
         "inputSchema": _schema({
             "action": {"type": "string", "enum": [
                 "add", "remove", "alias_add", "alias_remove", "alias_list",
-                "parent_add", "parent_remove", "parent_list"]},
+                "parent_add", "parent_remove", "parent_list", "bulk"]},
             "ref": {"type": "string"}, "name": {"type": "string"},
             "target": {"type": "string"},
             "tags": {"type": "array", "items": {"type": "string"}},
@@ -98,6 +104,9 @@ _TOOLS = [
             # add/remove need ref+tags; the alias_/parent_ actions need
             # name+target (required is the union: "action" only)
             "note": {"type": "string"},
+            "file": {"type": "string",
+                     "description": "action=bulk: jsonl file path on the "
+                                    "server's filesystem"},
         }, ["action"]),
     },
     {
@@ -159,6 +168,10 @@ _TOOLS = [
             "force": {"type": "boolean"},
             "purpose": {"type": "string",
                         "description": "journal: why these assets entered"},
+            "session": {"type": "string",
+                        "description": "journal target (uid|id; default: "
+                                       "resolve — explicit > AE_SESSION > "
+                                       "newest open; R21 P0-2)"},
         }, ["paths"]),
     },
     {
@@ -211,11 +224,15 @@ _TOOLS = [
             "root": {"type": "string"},
             "purpose": {"type": "string",
                         "description": "journal: why these assets entered"},
+            "session": {"type": "string",
+                        "description": "journal target (uid|id; default: "
+                                       "resolve — explicit > AE_SESSION > "
+                                       "newest open; R21 P0-2)"},
         }, ["query"]),
     },
     {
         "name": "session",
-        "description": "Session journal: what moved, when, why. open/note/close/annotate write; list/show/assets/touched/find/gaps read (find = LIKE over purposes and notes). Active-session resolution: explicit `session` ref > AE_SESSION env > newest open. import/checkout/get/relate hooks journal automatically (deposit/extract/read events + note/relate); note is the on-demand '在储存之前做了什么' entry; gaps is the ask-user queue (sessions without a purpose).",
+        "description": "Session journal: what moved, when, why. open/note/close/annotate write; list/show/assets/touched/find/gaps read (find = LIKE over purposes and notes). Active-session resolution: explicit `session` ref > AE_SESSION env > newest open; an explicit ref is STRICT (a bogus one errors, R21 P0-1). A second open for a project with one open errors unless allow_multiple (R21 P0-2). import/checkout/get/relate hooks journal automatically (deposit/extract/read events + note/relate); note is the on-demand '在储存之前做了什么' entry; gaps is the ask-user queue — sessions AND events without a purpose, with the repair path annotate --event (R21 P0-3); show hides read events unless all.",
         "inputSchema": _schema({
             "action": {"type": "string",
                        "enum": ["open", "note", "close", "annotate", "list",
@@ -231,6 +248,14 @@ _TOOLS = [
                                     "to search (action=find)"},
             "note": {"type": "string",
                      "description": "note event text (action=annotate)"},
+            "event": {"type": "integer",
+                      "description": "event id (action=annotate, from gaps) "
+                                     "- fills the event's purpose_note"},
+            "allow_multiple": {"type": "boolean",
+                               "description": "action=open: permit a second "
+                               "open session for the same project"},
+            "all": {"type": "boolean",
+                    "description": "action=show: include read events"},
             "since": {"type": "string"},
             "status": {"type": "string", "enum": ["open", "closed"]},
             "ref": {"type": "string",
@@ -270,6 +295,7 @@ def _tool_scan(conn, args):
 def _tool_search(conn, args):
     keys = ("query", "tags", "tag_ns", "tag_not", "category", "kind", "exclude_kind",
             "media", "hero", "curated", "substring", "expand", "exact", "diverse",
+            "diverse_threshold",
             "subtype", "topic",
             "project", "root", "license", "status", "lifecycle", "rating_min", "min_bytes",
             "max_bytes", "has_dims", "publishable", "min_width", "max_width",
@@ -287,6 +313,12 @@ def _tool_search(conn, args):
     resp = search_mod.search_response(conn, **kw)
     resp["db_path"] = conn.execute("PRAGMA database_list").fetchone()[2]
     resp["assets"] = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+    # R21 P0-4: config-db warnings ride hints (same plumbing as the CLI;
+    # the server shares the process, so _IDENTITY is current)
+    from . import cli as cli_mod  # lazy: cli imports mcp at dispatch time
+    w = cli_mod._IDENTITY.get("warnings")
+    if w:
+        resp["hints"][1:1] = list(w)
     return resp
 
 
@@ -304,7 +336,8 @@ def _tool_fetch(conn, args):
         cache_dir=args.get("cache_dir"),
         license_=args.get("license"), credit=args.get("credit"),
         role=args.get("role", "source"), work_id=args.get("work_id"),
-        root=args.get("root"), purpose=args.get("purpose"))
+        root=args.get("root"), purpose=args.get("purpose"),
+        session=args.get("session"))
 
 
 def _tool_similar(conn, args):
@@ -321,7 +354,8 @@ def _tool_session(conn, args):
         return session_mod.open_session(
             conn, project=args.get("project"), harness=args.get("harness"),
             harness_session_id=args.get("harness_session_id"),
-            purpose=args.get("purpose"))
+            purpose=args.get("purpose"),
+            allow_multiple=bool(args.get("allow_multiple", False)))
     if action == "note":
         text = args.get("text")
         if not text:
@@ -334,6 +368,12 @@ def _tool_session(conn, args):
             raise ValueError(f"no such session: {ref}")
         return s
     if action == "annotate":
+        if args.get("event") is not None:
+            # R21 P0-3: the event-level repair path
+            if args.get("purpose") is None:
+                raise ValueError("annotate --event needs purpose")
+            return session_mod.annotate_event(
+                conn, int(args["event"]), args["purpose"])
         if args.get("purpose") is None and args.get("note") is None:
             raise ValueError("annotate needs purpose and/or note")
         if session_mod.resolve(conn, ref) is None and ref is None:
@@ -348,7 +388,8 @@ def _tool_session(conn, args):
             conn, project=args.get("project"), since=args.get("since"),
             status=args.get("status"))}
     if action == "show":
-        data = session_mod.show(conn, ref)
+        data = session_mod.show(conn, ref,
+                                include_reads=bool(args.get("all", False)))
         if data is None:
             raise ValueError(f"no such session: {ref}")
         return data
@@ -371,7 +412,8 @@ def _tool_session(conn, args):
         return {"matches": session_mod.find(conn, args["text"])}
 
     if action == "gaps":
-        return session_mod.gaps(conn)
+        return session_mod.gaps(conn, project=args.get("project"),
+                                since=args.get("since"))
     raise ValueError(f"unknown session action: {action}")
 
 
@@ -384,6 +426,12 @@ def _tool_get(conn, args):
 
 def _tool_tag(conn, args):
     action = args.get("action")
+    if action == "bulk":
+        from . import importer as importer_mod
+        try:
+            return importer_mod.tag_bulk_file(conn, args["file"])
+        except (ValueError, OSError) as e:
+            raise ValueError(str(e))
     if action in ("alias_add", "alias_remove", "alias_list",
                   "parent_add", "parent_remove", "parent_list"):
         if action == "alias_add":
@@ -497,7 +545,7 @@ def _tool_import(conn, args):
         keep_tree=bool(args.get("keep_tree")), dry_run=bool(args.get("dry_run")),
         dropped=args.get("dropped"),
         recursive=bool(args.get("recursive")), force=bool(args.get("force")),
-        purpose=args.get("purpose"),
+        purpose=args.get("purpose"), session=args.get("session"),
     )
 
 

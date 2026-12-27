@@ -126,7 +126,10 @@ SYNONYMS: dict[str, list[str]] = {
     "Abelard": ["阿贝拉尔", "eloise", "sic et non"],
     "bull": ["bulla", "seal", "papal"],
     "school": ["scola", "schola", "academy"],
-    "student": ["scolastic", "scholar", "studentes"],
+    # R21 P2-2: scolastic/studentes measured 0 hits against a real corpus
+    # (ae report synonyms lists the dead); the plural stem rule covers
+    # students -> student (991 hits)
+    "student": ["scholastic", "scholastica", "scholar"],
     "巴黎圣母院": ["notre dame", "cathedral"],
 }
 

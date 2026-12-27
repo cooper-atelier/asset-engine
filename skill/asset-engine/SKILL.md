@@ -14,10 +14,13 @@ truth; `.ae/*.json` sidecars are exported mirrors.
 **Read `references/commands.md` for the full command table,
 `references/contract.md` for the semantics (refs, query, priorities,
 sidecars, works, MCP), `references/pitfalls.md` before anything unusual.**
-From a directory other than the engine repo, invoke as
-`uv run --directory <engine-path> ae …` (or connect the MCP server) —
-the `no database found` error prints the exact command for your
-checkout, and `uv tool install -e <engine-path>` gives a global `ae`.
+From a directory other than the engine repo, invoke via the shim
+`<engine-path>/bin/ae …` or `uv run --project <engine-path> ae …` (or
+connect the MCP server) — NOT `uv run --directory`: `--directory` chdirs
+into the checkout, so relative `--to`/`--credits`/`--out` would land
+inside the engine repo (R19-1). The `no database found` error prints
+the exact command for your checkout, and `uv tool install -e
+<engine-path>` gives a global `ae`.
 
 ## Hard rules
 
@@ -162,22 +165,42 @@ the plan as `needs.json` in the project folder and loop the slots:
 ```
 
 1. **Motif slots** — `ae search --media --query <q> --json`: read the
-   `why` field per row (tag:/path/body/desc/synonym/like — why this row,
-   not just a score) and `curated`. `media_hits: 0` + the fetch hint →
-   the corpus lacks the subject; that is a SUPPLY gap, not a search
-   failure — `--expand` will not save it.
+   `why` field per row (tag:/path/body/desc/synonym/like/substring —
+   why this row, not just a score) and `curated`. Zero rows? Read the
+   hints in order: a FILTER-DIAGNOSIS line means a narrowing filter
+   (`--era`/`--orient`/`--publishable`/…) emptied the result — the
+   filter, not the corpus (R21 P1-1). `media_hits: 0` + the fetch hint
+   → the corpus lacks the subject; that is a SUPPLY gap, not a search
+   failure — `--expand` will not save it (an expand line that says
+   "added N variants — still 0 rows" agrees).
 2. **Entity slots** — `ae fetch --query <q> --out <root>/fetch-out
    --root <R> --license <L> --credit <C>` (Commons adapter: cache +
    backoff + per-file rights/provenance), or the web-fetch recipe above
    + `ae import`. A slot empty from BOTH library and fetch: record it
    and move on.
 3. **Style pass** — `--orient portrait --min-width 800 --license
-   CC0,PD` narrows; `--diverse` folds same-scene crops; `--exact` for
-   person names; `--subject X` for the subject namespace.
+   CC0,PD` narrows; `--diverse` folds same-scene crops (dHash, shared
+   provenance, relations, tag-overlap+stem — the kept row carries
+   `also`); `--exact` for person names; `--subject X` for the subject
+   namespace.
 4. **Decide** — `ae search … --sheet candidates.jpg` (cells: #id,
    license, dims, why), then `ae checkout <ids> --to assets/ --credits
-   CREDITS.md --work <id> --role reference` — the work part note records
-   `used_for`, and `ae works report <id>` shows the slot coverage.
+   CREDITS.md --work <id> --role reference --purpose "slot: motif
+   rose-window"` — the work part note records `used_for` + the purpose,
+   and `ae works report <id> --with-assets` is the one-shot coverage
+   table (id/role/note/path/license).
+5. **Write the slots back** — the episode's entities become
+   `subject:` tags so the next search finds them by subject. One
+   jsonl, one commit (`ae tag bulk`):
+
+```jsonl
+{"refs": [49, 50, 52], "tags": ["seal"], "ns": "subject"}
+{"ref": 53, "tags": ["abelard"]}
+```
+
+   (`ns` applies to BARE tags — `"seal"` + `ns:subject` stores
+   `subject:seal`. A `subject:` namespace with 0 tags makes search
+   say so — the namespace hint tells you to create it here.)
 
 Episode-shaped projects: `works add <title> --kind episode`, one part
 per slot role; `works report` is the coverage dashboard.
@@ -212,13 +235,25 @@ asset), `ae session find <text>` (LIKE over purposes + notes),
 `ae session list --project <dir>`.
 
 **The gaps flow.** Purpose is the field most likely missing, so absence
-is a visible state: `ae session gaps` lists sessions without purpose +
-deposit/extract events without a purpose_note. When the user finishes
+is a visible state: `ae session gaps` lists sessions without purpose
+AND the deposit/extract events without a purpose_note — with the event
+detail and its repair command per line. An event without its own
+`--purpose` inherits the session's (marked `purpose_inherited`);
+`annotate <uid> --purpose` backfills the session's events;
+`annotate --event <id> --purpose "…"` fills one. When the user finishes
 reviewing a project's assets (or gaps is non-empty), ask: *"N assets
 entered during <project> <dates> — what were they for, and where did
-each come from?"* then `ae session annotate <uid> --purpose "…"`.
-Purpose text is free text (it can quote the conversation) and stays
-local — no export ships it.
+each come from?"* then fill in via `annotate`. Purpose text is free
+text (it can quote the conversation) and stays local — no export ships
+it.
+
+Integrity rules worth knowing: an explicit session ref is STRICT (`close
+999` with a bogus ref errors instead of silently closing the active
+session); a second `open` for a project with one open errors naming the
+uid (parallel agents: `--allow-multiple` + `AE_SESSION`);
+`--session <uid>` on import/checkout/fetch pins the journal target
+instead of racing the newest-open fallback; `session show` hides `read`
+events unless `--all`.
 
 ## Deposit triage
 

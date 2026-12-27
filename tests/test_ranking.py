@@ -57,6 +57,10 @@ MATERIAL = [
     ("photos/14_gratian-decretum-tree.jpg", []),
     ("photos/15_king-edward-iv-portrait.jpg", []),
     ("plates/16_nave-preview.png", ["subject:cathedral"]),
+    # R21 P2-2: the --expand plural-stem target — "students" reaches it
+    # via student -> scholastic (the dead scolastic/studentes entry used
+    # to leave the bridge unreachable)
+    ("photos/18_scholastic-register.jpg", ["subject:scholastic"]),
 ]
 
 # Book figures: untagged, kind=image — the burial mass (real corpus:
@@ -74,6 +78,10 @@ DOCS = {
     "books/intro.md": "# 大学\n\n大学的兴起：石头的座堂，砌成拱顶与回廊。\n",
     "books/notes.md": "# Notes\n\nmedieval notes on the university.\n",
     "photos/17_vault-砌成墙.jpg": None,  # path carries 砌成 (R18-6 evidence)
+    # R21 P1-9: the whole-word vs substring pair — "Francis" must not
+    # rank francisco-rizi (prefix hit) above francis (token hit)
+    "books/francis.md": "# Francis\n\nfrancis of the chapter.\n",
+    "books/francisco-rizi.md": "# Francisco Rizi\n\nfrancisco rizi painting.\n",
 }
 
 GOLDEN = [
@@ -314,3 +322,58 @@ def test_coverage_shape(gold):
     assert resp["media_hits"] == 0
     actions = [h for h in resp["hints"] if not h.startswith("using db")]
     assert actions and "fetch externally" in actions[0]
+
+# ------------------------------------------------- R21: the feedback golden set
+
+def test_exact_substring_demotion(gold):
+    """R21 P1-9: whole-word beats substring by default — `Francis` no
+    longer ranks francisco-rizi (prefix hit) above francis (token hit);
+    the demoted row says why. --exact stays the hard filter."""
+    francis = gold.ids["francis.md"]
+    francisco = gold.ids["francisco-rizi.md"]
+    rows = search_mod.search(gold.conn, query="Francis", limit=10)
+    ids = [r["asset_id"] for r in rows]
+    assert francis in ids and francisco in ids
+    assert ids.index(francis) < ids.index(francisco)
+    frow = next(r for r in rows if r["asset_id"] == francisco)
+    assert "substring" in (frow.get("why") or [])
+    # the whole-word row is NOT marked
+    prow = next(r for r in rows if r["asset_id"] == francis)
+    assert "substring" not in (prow.get("why") or [])
+    # --exact: the hard filter — prefix-only rows drop out
+    rows2 = search_mod.search(gold.conn, query="Francis", exact=True,
+                              limit=10)
+    assert francisco not in [r["asset_id"] for r in rows2]
+    assert francis in [r["asset_id"] for r in rows2]
+
+
+def test_students_expand_stem(gold):
+    """R21 P2-2: `students` reaches the scholastic register via the
+    plural stem + the fixed vocabulary (student -> scholastic); plain
+    `students` does not (the dead scolastic/studentes entry used to
+    make the bridge unreachable)."""
+    aid = gold.ids["18_scholastic-register.jpg"]
+    plain = search_mod.search(gold.conn, query="students", limit=20)
+    assert aid not in [r["asset_id"] for r in plain]
+    exp = search_mod.search(gold.conn, query="students", expand=True,
+                            limit=20)
+    assert aid in [r["asset_id"] for r in exp]
+
+
+def test_hero_tier_uncurated(gold):
+    """R21 P2-1: under a media/hero preset, curated hero rows rank above
+    uncurated ones — hash-named SVG caches stop taking the top of the
+    page, and the demoted rows say why:uncurated."""
+    rows = search_mod.search(gold.conn, query="book", media=True, limit=8)
+    ids = [r["asset_id"] for r in rows]
+    book13 = gold.ids["13_book-of-hours-horas.jpg"]   # tagged -> curated
+    assert book13 in ids
+    svg_ids = {gold.ids[f"{h}.svg"] for h in (
+        "015f6582a5e98511", "02ab9c3d4e5f6071", "aa11bb22cc33dd44",
+        "ee55ff66aa77bb88", "cc99dd00ee11ff22")}
+    in_page = [s for s in svg_ids if s in ids]
+    assert in_page, "the SVG cache should still be reachable, just ranked"
+    assert ids.index(book13) < min(ids.index(s) for s in in_page)
+    for r in rows:
+        if r["asset_id"] in svg_ids:
+            assert "uncurated" in (r.get("why") or [])

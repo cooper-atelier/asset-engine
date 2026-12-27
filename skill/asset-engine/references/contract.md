@@ -42,19 +42,41 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
   constrains bare tags to NS. Namespaced tags (`style:gothic`) match on
   namespace+norm; a bare tag matches any namespace. `tag_aliases` resolve.
   `--subject X` is the `--tag subject:X` convenience (R18 P2).
-- R18 response anatomy: `hints[0]` is the db identity line
+- R18/R21 response anatomy: `hints[0]` is the db identity line
   (`using db <path> (N assets)` — "the environment is the first
-  filter"); every `--json` payload on both surfaces carries `db_path` +
-  `assets`. Rows carry `why` (which field hit: `tag:<name>`,
-  `synonym:<a>→<b>`, `path`, `body`, `desc`, `like`) and `curated`
-  (the R18-2 signal). `--exact` matches FTS tokens without the prefix
-  wildcard and suppresses the LIKE tier for Latin (Francis ≠
-  francisco); `--diverse` folds dHash-near-dup rows out in rank order
-  (threshold 5, the `ae similar` metric; on-demand dhash); `--sheet
-  PATH` (+ `--cols`/`--thumb`) renders the result page as a contact
-  sheet with a dims+why third label line (CLI-only — MCP agents read
-  rows). Zero-row queries additionally get top-tags/categories/
-  `--expand` guidance (agent feedback ⑩).
+  filter"), then any config-db warnings (R21 P0-4); every `--json`
+  payload on both surfaces carries `db_path` + `assets` (+ `warnings`
+  when the config db is soft-suspect). Rows carry `why` (which field
+  hit: `tag:<name>`, `synonym:<a>→<b>`, `path`, `body`, `desc`, `like`,
+  `substring` (R21 P1-9: prefix-only match), `uncurated` (R21 P2-1,
+  under a media/hero preset)), `curated` (the R18-2 signal), and the
+  rights/meta fields (R21 P1-2): `license`/`publishable`/
+  `attribution_required` (null = **no rights row** — not "checked") +
+  `era`/`medium` (meta JSON). `--publishable` keeps only
+  `rights.publishable=1` — an asset without a rights row counts as not
+  publishable (`ae report rights` shows the coverage). `--exact`
+  matches FTS tokens without the prefix wildcard and suppresses the
+  LIKE tier for Latin (Francis ≠ francisco); the DEFAULT demotes
+  prefix-only rows instead (score ×0.5 + `why:substring`) so a
+  whole-word hit wins but the page still fills. `--diverse` folds
+  near-dups out in rank order on FOUR signals — dHash ≤
+  `--diverse-threshold` (5, the `ae similar` metric), shared
+  provenance `source_path`, a `part-of`/`variant-of` relation edge, or
+  tag Jaccard ≥ 0.8 with an ≥8-char filename-stem prefix (numbering
+  stripped); the kept row carries `also: [ids]`; the page over-fetches
+  ×3 so the fold cannot under-fill (R21 P1-8). Under a media/hero
+  preset, curated hero rows rank ABOVE uncurated ones (R21 P2-1).
+  `--sheet PATH` (+ `--cols`/`--thumb`) renders the result page as a
+  contact sheet with a dims+why third label line (CLI-only — MCP agents
+  read rows). Zero-row queries get: **filter diagnosis** — when a
+  narrowing filter (`era/medium/orient/min|max width|height/
+  publishable/license/curated/rating_min`) emptied the result,
+  "N rows without --X — the filter, not the corpus" + meta-coverage
+  (`meta.era has 0 values…`) + rights-coverage + exact sub-hints (R21
+  P1-1); a tag filter naming an EMPTY namespace gets the namespace
+  coverage hint (R21 P1-6); `--expand` reports its actual effect
+  ("added N synonym/stem variants — still 0 rows", R21 P2-2); plus
+  top-tags/categories guidance (agent feedback ⑩).
 - Free text (`--query`): one AND-combined group per term. len≥2 Latin:
   FTS5 probe (`"term"*` prefix); probe hits AND-combine into one `MATCH`,
   a miss becomes a LIKE condition. **CJK terms (or `--substring` on any
@@ -224,15 +246,30 @@ when none is active; `record_event` never commits — the caller's
 transaction covers it (the get hook commits its own read branch).
 
 Queries: `list` (project/since/status filters, per-kind counts) ·
-`show` (the timeline: events with asset name + tag snapshot) · `assets`
-(the assets a session moved, deposited/extracted flags) · `touched
-<ref>` (reverse: every session that touched one asset, with purposes) ·
-`find <text>` (LIKE over `sessions.purpose` + event `purpose_note` —
-the journal is hundreds of rows a year; FTS here would be dead weight) ·
-`gaps` (the ask-user queue: sessions without purpose + deposit/extract
-events without purpose_note — absence is a visible state, not a silent
-hole). `--purpose` on import/checkout/fetch stamps the event why at
-write time; `annotate` fills session purposes after the fact.
+`show` (the timeline: events with asset name + tag snapshot; `read`
+events hide unless `--all` — R21 P2-4) · `assets` (the assets a session
+moved, deposited/extracted flags) · `touched <ref>` (reverse: every
+session that touched one asset, with purposes) · `find <text>` (LIKE
+over `sessions.purpose` + event `purpose_note` — the journal is
+hundreds of rows a year; FTS here would be dead weight) · `gaps
+[--project P] [--since ISO]` (the ask-user queue: sessions without
+purpose + the deposit/extract events without purpose_note — WITH the
+event detail (id/asset/kind/project), each line printing its repair
+command; absence is a visible state, not a silent hole — R21 P0-3).
+`--purpose` on import/checkout/fetch stamps the event why at write
+time; an event WITHOUT its own purpose inherits the session's (marked
+`purpose_inherited` — one forgotten flag no longer opens a permanent
+gap); `annotate` fills session purposes after the fact AND backfills
+the session's events; `annotate --event <id> --purpose "…"` fills a
+single event (the gaps repair path).
+R21 P0 integrity: **an explicit session ref is STRICT** — `close 999`
+with a bogus ref errors instead of falling through to the active
+session (the old fallback sealed provenance on the wrong boundary,
+exit 0 and reporting the wrong session as changed); a second `open`
+for a project that already has one open errors naming the uid unless
+`--allow-multiple` (parallel agents disambiguate via `AE_SESSION`);
+`--session <uid|id>` on import/checkout/fetch pins the journal target
+instead of racing the newest-open fallback.
 
 P2 additions: a relate made **while a session is active** is stamped
 `relations.source='session'` (rank above manual; `model.SOURCE_RANK`)
@@ -268,21 +305,45 @@ the report echoes `params: {dhash, blocks, threshold, bucket_cap}`
 
 ## Discovery + checkout (D3/D4/D5) + OKF (G.4)
 
-- `ae facets [--field F]` — values + counts + a sample asset_id per value
-  for category/kind/subtype/topic/project/tag. Browse before you query:
-  agents stop guessing filter strings (R12-5).
-- `ae sheet <refs…> | --query/--category/--kind --out FILE [--cols N]
+- `ae facets [--field F] [--meta-keys]` — values + counts + a sample
+  asset_id per value for category/kind/subtype/topic/project/tag +
+  (R21 P1-5) `era`/`medium` (meta JSON), `license` (rights), `root`,
+  `status`, `lifecycle`, `namespace` (tag namespaces); `--meta-keys`
+  lists the top-level meta keys with counts (which vocabulary actually
+  exists). Browse before you query: agents stop guessing filter strings
+  (R12-5).
+- `ae sheet <refs…> | <full search filter surface> --out FILE [--cols N]
   [--thumb PX]` — Pillow contact sheet, each cell labelled
   `#asset_id + license + basename`; ids go straight back into `get` /
   `checkout`. Non-raster sources (svg, missing files) get a placeholder
-  cell. Zero new dependencies.
+  cell. With no refs, the FULL search filter surface applies (R21
+  P1-4 — `sheet --query X --media` used to die on unrecognized
+  arguments while `sheet --query X` mixed docs into the sheet).
 - `ae preview <ref> [--open]` — path + dims + rights + tags of one asset.
 - `ae checkout <refs…> --to DIR [--credits CREDITS.md] [--work ID]
-  [--role reference] [--link copy|hardlink|move]` — the reverse of
-  `import`: copies (default) assets out and appends a Markdown credits row
-  per checkout (file/title/license/credit/asset_id/sha256/timestamp);
-  `--work` records the consumption. Re-checkout gets a `-2` name, never
-  an overwrite.
+  [--role reference] [--link copy|hardlink|move] [--purpose S]
+  [--session UID] [--require-rights]` — the reverse of `import`: copies
+  (default) assets out and appends a Markdown credits row per checkout
+  (file/title/license/credit/asset_id/sha256/timestamp; a rights gap
+  writes `⚠ no license recorded` instead of a blank cell and is named
+  in the result's `warnings` — R21 P1-3; `--require-rights` refuses
+  the whole checkout BEFORE any file moves); `--work` records the
+  consumption (the note carries the `--purpose`, R21 P1-7);
+  `--session` pins the journal target. Re-checkout gets a `-2` name,
+  never an overwrite.
+- `ae tag bulk --from-file F` — batch tag add from a jsonl
+  (`{ref|refs, tags, ns?}` per line; `ns` applies to BARE tags —
+  `"seal"` + `ns:subject` stores `subject:seal`). "95 photos need
+  subject:* tags" was 95 commands; this is one file, one commit (R21
+  P1-6). The MCP tag tool takes the same file via `file`.
+- `ae report rights` — rights coverage: assets/with_rights/
+  coverage_pct + by_license + missing_by_category (symmetric with
+  `report uncurated`; R21 P1-2). `ae report synonyms` — the vocabulary
+  maintenance report: every SYNONYMS/synonyms.json term with 0 hits in
+  THIS db (the `--expand` advice is only as good as the table's
+  coverage; R21 P2-2). `ae tags --limit N` (default 200, 0 = all).
+  `ae works report <id> --with-assets` — the part detail (id/role/
+  note/path/license) in one shot (R21 P1-7).
 - `ae export-okf [--root R] [--only-tagged] [--out DIR]` / `ae adopt-okf
   BUNDLE [--overwrite]` — OKF description-layer mirror: one `.md` per asset
   (`type: Asset`, title/description/tags/resource/sources[]←rights/
@@ -309,10 +370,15 @@ the report echoes `params: {dhash, blocks, threshold, bucket_cap}`
   a manual `init --db ./t.db` from /tmp persisted and every command on
   the machine searched an empty db — falls back to walk-up with a
   stderr warning; a temp db WITH assets or a fresh empty db warns and
-  keeps. `ae init` names an overwrite (`old → new`, P0-3). `ae doctor`
-  (P0-5, CLI + MCP): db_path + resolution source, roots with location
-  counts, assets/locations, curated coverage, FTS drift, last_seen,
-  config contents, shim status.
+  keeps — and (R21 P0-4) the soft warning rides the STRUCTURED output:
+  `warnings` on every `--json` payload, search `hints[1:]`, and a
+  checkout-DB comparison when it is ≥10× larger ("config db has 2
+  assets; checkout db … has 32476 — pass --db or fix the config").
+  `ae init` names an overwrite (`old → new`, P0-3). `ae doctor`
+  (P0-5, CLI + MCP): db_path + resolution source, `db_candidates`
+  (each resolution source's path + asset count — R21 P0-4), roots with
+  location counts, assets/locations, curated coverage, FTS drift,
+  last_seen, config contents, shim status.
 
 ## Formats registry (`asset_engine/formats.py`)
 
@@ -388,26 +454,29 @@ same flags (`dropped` as an array argument).
 
 Newline-delimited JSON-RPC 2.0 over stdio, protocolVersion `2024-11-05`.
 18 tools: `scan`, `search` (same `{rows, hints, media_hits, hero_hits,
-db_path, assets}` shape as the CLI; R18 flags: exact/diverse/min_width/
-max_width/min_height/max_height/orient/subject), `get`, `tag` (add/remove
-+ alias_/parent_ actions), `rate`, `relate`, `annotate` (meta | text_file),
-`works` (list/show/add/part_add/merge), `import`, `optimize_report`,
-`optimize_apply`, `stats`, `export_sidecars`, `db` (info | reindex_fts |
-check_fts | gc), `similar` (R12-6 find-similar over the cached dHash
-pairs — R15-3: seed mode enumerates only the seed's 8 buckets, same
-pairs as full mode filtered to the seed), `doctor` (R18 P0-5 — the same
-payload as `ae doctor --json`), `fetch` (R18 §2.8 — the Commons adapter),
-`session` (P0/P2 — the journal: open/note/close/annotate write;
-list/show/assets/touched/find/gaps read; a mid-session relate stamps
-`relations.source='session'`).
+db_path, assets}` shape as the CLI; R18 flags: exact/diverse/
+diverse_threshold/min_width/max_width/min_height/max_height/orient/
+subject), `get`, `tag` (add/remove + alias_/parent_ actions + `bulk`
+(file: a jsonl of {ref|refs, tags, ns?} lines — R21 P1-6)), `rate`,
+`relate`, `annotate` (meta | text_file), `works` (list/show/add/
+part_add/merge), `import` (+ `session` journal target, R21 P0-2),
+`optimize_report`, `optimize_apply`, `stats`, `export_sidecars`, `db`
+(info | reindex_fts | check_fts | gc), `similar` (R12-6 find-similar
+over the cached dHash pairs — R15-3: seed mode enumerates only the
+seed's 8 buckets, same pairs as full mode filtered to the seed),
+`doctor` (R18 P0-5 — the same payload as `ae doctor --json`), `fetch`
+(R18 §2.8 — the Commons adapter, + `session`), `session` (P0/P2/R21 —
+the journal: open(+allow_multiple)/note/close/annotate(+event) write;
+list/show(+all)/assets/touched/find/gaps read; strict refs; a
+mid-session relate stamps `relations.source='session'`).
 `tools/call` → `{content:[{type:"text", text:<json>}]}`; tool errors →
 `isError:true`; **unknown argument keys → `isError`**; unknown method →
 `-32601`; bad JSON line → `-32700`. CLI-only commands (no tool): root/init/
 tags/path/adopt/infer-relations/collections/report/stats-sidecars/export/
-import-sidecars.
+import-sidecars/sheet.
 
 ```json
-{"mcpServers": {"asset-engine": {"command": "uv", "args": ["run", "--directory",
+{"mcpServers": {"asset-engine": {"command": "uv", "args": ["run", "--project",
   "/path/to/asset-engine", "ae", "mcp"],
   "env": {"AE_DB": "/path/to/asset-engine/data/assets.db"}}}}
 ```

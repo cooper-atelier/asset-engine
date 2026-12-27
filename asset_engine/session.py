@@ -68,10 +68,13 @@ def _fetch(conn: sqlite3.Connection, ref) -> sqlite3.Row | None:
 
 
 def resolve(conn: sqlite3.Connection, ref=None) -> sqlite3.Row | None:
-    """explicit ref > AE_SESSION env > newest open session."""
-    r = _fetch(conn, ref)
-    if r is not None:
-        return r
+    """R21 P0-1: an explicit ref is STRICT — `close 999` with a bogus
+    ref must error, not silently fall through to the active session and
+    seal provenance on the wrong boundary (the old fallback answered
+    exit 0 *and* reported which session it changed, so the wrong write
+    was invisible). ref None -> AE_SESSION env > newest open."""
+    if ref is not None:
+        return _fetch(conn, ref)
     env = os.environ.get("AE_SESSION")
     if env:
         r = _fetch(conn, env)
@@ -86,10 +89,15 @@ def resolve_or_open(conn: sqlite3.Connection, ref=None,
                     project: str | None = None) -> sqlite3.Row:
     """The hook helper: the resolved session, or a fresh implicit one
     (project = cwd unless given). Commits the new row (open_session
-    does); the events recorded under it ride the caller's transaction."""
+    does); the events recorded under it ride the caller's transaction.
+    An explicit ref that does not resolve is an error, not a fallback
+    (R21 P0-1)."""
     r = resolve(conn, ref)
     if r is not None:
         return r
+    if ref is not None:
+        raise ValueError(
+            f"no such session: {ref} — ae session list --status open")
     open_session(conn, project=project or os.getcwd())
     return resolve(conn)
 
@@ -107,7 +115,22 @@ def open_session(conn: sqlite3.Connection, project: str | None = None,
                  harness: str | None = None,
                  harness_session_id: str | None = None,
                  purpose: str | None = None,
-                 uid: str | None = None) -> dict:
+                 uid: str | None = None,
+                 allow_multiple: bool = False) -> dict:
+    """R21 P0-2: a second `open` for a project that already has one open
+    is a forgotten close or a retry — both silently steal the next
+    events (the write path resolves to the NEWEST open). Guard unless
+    --allow-multiple (parallel agents disambiguate via AE_SESSION)."""
+    key = os.path.normpath(project or os.getcwd())
+    if not allow_multiple:
+        for r in conn.execute(
+                "SELECT session_uid, project FROM sessions "
+                "WHERE status='open'"):
+            if os.path.normpath(r["project"] or "") == key:
+                raise ValueError(
+                    f"a session is already open for this project: "
+                    f"{r['session_uid']} — close it, or pass "
+                    f"--allow-multiple for parallel agents")
     row_id = conn.execute(
         """INSERT INTO sessions(session_uid, project, harness,
                                 harness_session_id, purpose, status, opened_at)
@@ -144,10 +167,31 @@ def annotate_session(conn: sqlite3.Connection, ref, purpose: str | None = None,
     if purpose is not None:
         conn.execute("UPDATE sessions SET purpose=? WHERE session_id=?",
                      (purpose, row["session_id"]))
+        # R21 P0-3: backfill — events written while the session had no
+        # purpose inherit it now (record_event inherits at write time;
+        # this closes the gaps queue retroactively)
+        conn.execute(
+            "UPDATE asset_events SET purpose_note=? "
+            "WHERE session_id=? AND (purpose_note IS NULL OR purpose_note='')",
+            (purpose, row["session_id"]))
     if note is not None:
         record_event(conn, "note", session=row, purpose_note=note, source="user")
     conn.commit()
     return dict(_fetch(conn, row["session_id"]))
+
+
+def annotate_event(conn: sqlite3.Connection, event_id: int,
+                   purpose: str) -> dict:
+    """R21 P0-3: the event-level repair path — gaps lists the events,
+    annotate --event fills one. Strict: a bogus event id errors."""
+    e = conn.execute("SELECT event_id FROM asset_events WHERE event_id=?",
+                     (event_id,)).fetchone()
+    if e is None:
+        raise ValueError(f"no such event: {event_id}")
+    conn.execute("UPDATE asset_events SET purpose_note=? WHERE event_id=?",
+                 (purpose, event_id))
+    conn.commit()
+    return {"event_id": event_id, "purpose_note": purpose}
 
 
 # ------------------------------------------------------------------ events
@@ -174,12 +218,22 @@ def record_event(conn: sqlite3.Connection, kind: str, op: str | None = None,
     was recorded (read with no active session)."""
     if isinstance(session, sqlite3.Row):
         row = session
+    elif session is not None:
+        # R21 P0-1: an explicit --session ref is strict — a bad one
+        # errors instead of silently opening a fresh session
+        row = resolve_or_open(conn, session)
     else:
-        row = resolve(conn, session)
+        row = resolve(conn)
         if row is None and implicit:
             row = resolve_or_open(conn)
     if row is None:
         return None
+    # R21 P0-3: a deposit/extract/read without its own --purpose inherits
+    # the session's, marked — one forgotten flag no longer opens a
+    # permanent event-level gap
+    if purpose_note is None and row["purpose"]:
+        purpose_note = row["purpose"]
+        detail = {**(detail or {}), "purpose_inherited": True}
     cur = conn.execute(
         """INSERT INTO asset_events(session_id, asset_id, kind, op, detail,
                                     purpose_note, source, created_at)
@@ -240,20 +294,25 @@ def list_sessions(conn: sqlite3.Connection, project: str | None = None,
     return out
 
 
-def show(conn: sqlite3.Connection, ref) -> dict | None:
-    row = _fetch(conn, ref) or resolve(conn, ref)
+def show(conn: sqlite3.Connection, ref, include_reads: bool = False) -> dict | None:
+    """R21 P0-1: an explicit ref is strict (no fall-through to active).
+    R21 P2-4: `read` events hide by default — a long session's timeline
+    is its deposits and extracts; --all brings the reads back."""
+    row = _fetch(conn, ref) if ref is not None else resolve(conn)
     if row is None:
         return None
     events = [_event_row(conn, e) for e in conn.execute(
         """SELECT * FROM asset_events WHERE session_id=?
             ORDER BY event_id""", (row["session_id"],))]
+    if not include_reads:
+        events = [e for e in events if e["kind"] != "read"]
     d = dict(row)
     d.update(_counts(conn, row["session_id"]))
     return {"session": d, "events": events}
 
 
 def session_assets(conn: sqlite3.Connection, ref) -> dict | None:
-    row = _fetch(conn, ref) or resolve(conn, ref)
+    row = _fetch(conn, ref) if ref is not None else resolve(conn)
     if row is None:
         return None
     assets: dict[int, dict] = {}
@@ -319,23 +378,49 @@ def touched(conn: sqlite3.Connection, ref) -> dict | None:
             "events": out}
 
 
-def gaps(conn: sqlite3.Connection) -> dict:
+def gaps(conn: sqlite3.Connection, project: str | None = None,
+         since: str | None = None) -> dict:
     """The ask-user queue: sessions without a purpose, and the deposit/
-    extract events that would gain one. Absence is a visible state, not a
-    silent hole."""
+    extract events that would gain one — with the event DETAIL (R21
+    P0-3: gaps you can repair via `annotate --event <id> --purpose`,
+    not just count). Absence is a visible state, not a silent hole."""
+    s_sql = """SELECT * FROM sessions
+                WHERE purpose IS NULL OR purpose=''"""
+    s_args: list = []
+    e_sql = """SELECT e.event_id, e.session_id, e.kind, e.op, e.asset_id,
+                      e.created_at, s.session_uid, s.project
+                 FROM asset_events e JOIN sessions s ON s.session_id=e.session_id
+                WHERE e.kind IN ('deposit','extract')
+                  AND (e.purpose_note IS NULL OR e.purpose_note='')"""
+    e_args: list = []
+    if project:
+        s_sql += " AND project LIKE ?"
+        e_sql += " AND s.project LIKE ?"
+        s_args.append(f"%{project}%")
+        e_args.append(f"%{project}%")
+    if since:
+        s_sql += " AND opened_at >= ?"
+        e_sql += " AND e.created_at >= ?"
+        s_args.append(since)
+        e_args.append(since)
     out = []
-    for row in conn.execute(
-            """SELECT * FROM sessions
-                WHERE purpose IS NULL OR purpose=''
-                ORDER BY session_id"""):
+    for row in conn.execute(s_sql + " ORDER BY session_id", s_args):
         d = dict(row)
         d.update(_counts(conn, row["session_id"]))
         out.append(d)
-    n = conn.execute(
-        """SELECT COUNT(*) FROM asset_events
-            WHERE kind IN ('deposit','extract')
-              AND (purpose_note IS NULL OR purpose_note='')""").fetchone()[0]
-    return {"sessions": out, "events_without_purpose": n}
+    events = []
+    for e in conn.execute(e_sql + " ORDER BY e.event_id", e_args):
+        d = {
+            "event_id": e["event_id"], "session_uid": e["session_uid"],
+            "project": e["project"], "kind": e["kind"], "op": e["op"],
+            "asset_id": e["asset_id"], "created_at": e["created_at"],
+        }
+        if e["asset_id"] is not None:
+            path = dbmod.primary_path(conn, e["asset_id"])
+            d["asset"] = os.path.basename(path) if path else str(e["asset_id"])
+        events.append(d)
+    return {"sessions": out, "events": events,
+            "events_without_purpose": len(events)}
 
 
 def find(conn: sqlite3.Connection, text: str) -> list[dict]:

@@ -9,6 +9,8 @@ it. Every test here exercises the journal through the real funnels
 import json
 import os
 
+import pytest
+
 from asset_engine import cli as cli_mod
 from asset_engine import importer as imp_mod
 from asset_engine import mcp as mcp_mod
@@ -156,7 +158,9 @@ def test_note_annotate_gaps(env, tmp_path):
     sess_mod.annotate_session(conn, None, purpose="the rose-window chapter")
     g2 = sess_mod.gaps(conn)
     assert g2["sessions"] == []  # purpose filled
-    assert g2["events_without_purpose"] == 1  # event-level note still open
+    # R21 P0-3: annotate backfills — the event-level gap closes with the
+    # session's (the old assertion pinned "unrepairable" as the contract)
+    assert g2["events_without_purpose"] == 0
     data = sess_mod.show(conn, None)
     kinds = [e["kind"] for e in data["events"]]
     # note_session adds one event; annotate(purpose=…) only fills the
@@ -370,3 +374,119 @@ def test_relate_mid_session(env, capsys):
                         "AND dst_id=? AND type='source-of'",
                         (a, c)).fetchone()["source"] == "session"
     assert len(_events(conn)) == 2
+
+# ------------------------------------------------- R21: strict refs, guards, gaps
+
+def test_strict_session_ref(env):
+    """R21 P0-1: an explicit ref that does not resolve is an ERROR —
+    `close 999` used to fall through to the active session and seal
+    provenance on the wrong boundary, exit 0 and all."""
+    conn = env.conn
+    s = sess_mod.open_session(conn, project="/w/one", purpose="first")
+    assert sess_mod.close_session(conn, "999") is None
+    assert sess_mod.show(conn, "999") is None
+    assert sess_mod.session_assets(conn, "zz-bogus-uid") is None
+    # the active session survived untouched
+    assert sess_mod.resolve(conn)["session_id"] == s["session_id"]
+    assert sess_mod.resolve(conn)["status"] == "open"
+    # resolve_or_open with a bogus explicit ref errors instead of opening
+    with pytest.raises(ValueError, match="no such session"):
+        sess_mod.resolve_or_open(conn, "999")
+
+
+def test_strict_ref_cli(env, capsys):
+    dbp = str(env.tmp_path / "assets.db")
+    assert cli_mod.main(["session", "open", "--project", "/w/cli",
+                         "--purpose", "p", "--json", "--db", dbp]) == 0
+    uid = json.loads(capsys.readouterr().out)["session_uid"]
+    with pytest.raises(SystemExit):
+        cli_mod.main(["session", "close", "999", "--json", "--db", dbp])
+    with pytest.raises(SystemExit):
+        cli_mod.main(["session", "show", "999", "--json", "--db", dbp])
+    with pytest.raises(SystemExit):
+        cli_mod.main(["session", "annotate", "999", "--purpose", "WRONG",
+                      "--json", "--db", dbp])
+    # the real session is still open and unannotated
+    data = sess_mod.show(env.conn, uid)
+    assert data["session"]["status"] == "open"
+    assert data["session"]["purpose"] == "p"
+
+
+def test_duplicate_open_guard(env):
+    """R21 P0-2: a second open for a project with one open is a forgotten
+    close — guard it; --allow-multiple is the parallel-agent escape."""
+    conn = env.conn
+    s1 = sess_mod.open_session(conn, project="/w/proj", purpose="first")
+    with pytest.raises(ValueError, match="already open"):
+        sess_mod.open_session(conn, project="/w/proj")
+    with pytest.raises(ValueError, match="already open"):
+        sess_mod.open_session(conn, project="/w/proj/")  # normpath-equal
+    s2 = sess_mod.open_session(conn, project="/w/proj",
+                               allow_multiple=True)
+    assert s2["session_id"] != s1["session_id"]
+    sess_mod.open_session(conn, project="/w/other")   # no guard across projects
+
+
+def test_import_session_flag(env, tmp_path):
+    """R21 P0-2: --session pins the journal target — parallel agents
+    disambiguate without racing the newest-open fallback."""
+    conn = env.conn
+    s1 = sess_mod.open_session(conn, project="/w/a", purpose="slot one")
+    s2 = sess_mod.open_session(conn, project="/w/a", purpose="slot two",
+                               allow_multiple=True)
+    src = _new_file(tmp_path, "pin.md", "pinned\n")
+    imp_mod.import_paths(conn, [src], root="corpus", to="pin",
+                         session=s1["session_uid"])
+    dep = [e for e in _events(conn) if e["kind"] == "deposit"]
+    assert len(dep) == 1
+    assert dep[0]["session_id"] == s1["session_id"]   # not s2 (newest)
+    # R21 P0-3: the session's purpose inherits (marked)
+    assert dep[0]["purpose_note"] == "slot one"
+    assert json.loads(dep[0]["detail"])["purpose_inherited"] is True
+
+
+def test_gaps_event_detail_and_repair(env, tmp_path):
+    """R21 P0-3: gaps lists the EVENTS (with the repair command), and
+    annotate --event closes one."""
+    conn = env.conn
+    src = _new_file(tmp_path, "gap.md", "g\n")
+    imp_mod.import_paths(conn, [src], root="corpus", to="gap")
+    g = sess_mod.gaps(conn)
+    assert g["events_without_purpose"] == 1
+    ev = g["events"][0]
+    assert ev["kind"] == "deposit" and ev["op"] == "import"
+    assert ev.get("asset") and ev["session_uid"]
+    sess_mod.annotate_event(conn, ev["event_id"], "the seal plate slot")
+    assert sess_mod.gaps(conn)["events_without_purpose"] == 0
+    with pytest.raises(ValueError, match="no such event"):
+        sess_mod.annotate_event(conn, 99999, "x")
+
+
+def test_purpose_inheritance(env, tmp_path):
+    """R21 P0-3: a deposit without --purpose inherits the session's,
+    marked purpose_inherited — one forgotten flag no longer opens a
+    permanent gap."""
+    conn = env.conn
+    sess_mod.open_session(conn, project="/w/h", purpose="chapter build")
+    src = _new_file(tmp_path, "inh.md", "i\n")
+    imp_mod.import_paths(conn, [src], root="corpus", to="inh")
+    ev = _events(conn)[0]
+    assert ev["purpose_note"] == "chapter build"
+    assert json.loads(ev["detail"])["purpose_inherited"] is True
+
+
+def test_show_hides_reads(env, tmp_path):
+    """R21 P2-4: the timeline is deposits and extracts — reads hide
+    unless --all."""
+    conn = env.conn
+    sess_mod.open_session(conn, project="/w/r")
+    src = _new_file(tmp_path, "rd.md", "r\n")
+    imp_mod.import_paths(conn, [src], root="corpus", to="rd")
+    aid = _events(conn)[0]["asset_id"]
+    assert search_mod.asset_bundle(conn, aid) is not None   # a read event
+    data = sess_mod.show(conn, None)
+    assert [e["kind"] for e in data["events"]] == ["deposit"]
+    data_all = sess_mod.show(conn, None, include_reads=True)
+    assert [e["kind"] for e in data_all["events"]] == ["deposit", "read"]
+    # the counts still see the read (the header line stays honest)
+    assert data["session"]["read"] == 1
