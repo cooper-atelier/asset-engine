@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **R22 round** (post-R21 retest review): `session gaps` filters bind
+  the whole purpose-less predicate (a NULL-purpose session bypassed
+  `--project`/`--since` — the exact population gaps exists for); an
+  explicit `--session` onto a CLOSED session errors ("the seal
+  boundary") unless `--allow-closed` on import/checkout/fetch (note/
+  annotate stay allowed — user intent); `--diverse`'s tag+stem fold
+  went opt-in `--diverse-stem` (a real corpus cannot tell same-work
+  crops from a figure series without user intent), folded rows carry
+  `+N also` in the sheet cell, and the fold window covers the offset
+  (stable pages); `tag add/bulk --ns` strips an already-prefixed name
+  (idempotent) and `added` counts the real attachment delta;
+  subdrop covers every probe-hit branch (`--expand`/`--substring`
+  keep `why:substring` + the demotion), the demoted class orders by
+  prefix-token length difference, and prefix-only terms (no whole-word
+  hits under the active filters) get the "top rows are prefix matches"
+  hint; the zero-row filter diagnosis REPLACES the "fetch externally"
+  coverage advice instead of ranking ahead of it; session/tag errors
+  follow the exit-2 convention (`ValueError`, not `SystemExit`'s 1);
+  `--db`/`AE_DB` paths that do not exist error instead of letting
+  sqlite silently create an empty 0-asset db (verification find — the
+  0-rows-incident family; only `ae init` creates).
 - **R21 trust/contract round** (agent-feedback review): session refs
   STRICT (a bogus ref errors instead of silently closing the active
   session), duplicate-project open guarded (`--allow-multiple`),

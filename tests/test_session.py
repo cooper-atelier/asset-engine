@@ -399,13 +399,13 @@ def test_strict_ref_cli(env, capsys):
     assert cli_mod.main(["session", "open", "--project", "/w/cli",
                          "--purpose", "p", "--json", "--db", dbp]) == 0
     uid = json.loads(capsys.readouterr().out)["session_uid"]
-    with pytest.raises(SystemExit):
-        cli_mod.main(["session", "close", "999", "--json", "--db", dbp])
-    with pytest.raises(SystemExit):
-        cli_mod.main(["session", "show", "999", "--json", "--db", dbp])
-    with pytest.raises(SystemExit):
-        cli_mod.main(["session", "annotate", "999", "--purpose", "WRONG",
-                      "--json", "--db", dbp])
+    # R22 N7: session-side errors follow main()'s exit-2 convention
+    assert cli_mod.main(["session", "close", "999", "--json",
+                         "--db", dbp]) == 2
+    assert cli_mod.main(["session", "show", "999", "--json",
+                         "--db", dbp]) == 2
+    assert cli_mod.main(["session", "annotate", "999", "--purpose", "WRONG",
+                         "--json", "--db", dbp]) == 2
     # the real session is still open and unannotated
     data = sess_mod.show(env.conn, uid)
     assert data["session"]["status"] == "open"

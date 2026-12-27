@@ -348,32 +348,19 @@ def search_response(conn: sqlite3.Connection, **filters) -> dict:
         hints.append(f"using db {dbp} ({n} assets)")
     except sqlite3.Error:
         pass
-    # R16-1: the hint also fires on ZERO rows (media_hint's rows==[]
-    # branch) — the gate is query+shape, not "counts exist"
-    hint = (media_hint(filters.get("query"), rows, mh, hh,
-                       category=filters.get("category"),
-                       kind=filters.get("kind"),
-                       exclude_kind=filters.get("exclude_kind"),
-                       tags=filters.get("tags"))
-            if (filters.get("query") and (gate or pgate)) else None)
-    if hint:
-        hints.append(hint)
-    # R18 P2 (agent feedback ⑩): zero-row guidance beyond the generic
-    # branch — the top tags/categories of the corpus + --expand advice.
-    # Same gate as media_hint: kind/category shapes carry their own
-    # semantics and stay quiet.
+    # R21 P1-1 / R22 N6: the filter diagnosis is computed BEFORE the
+    # coverage hint — when a narrowing filter (or --exact) emptied the
+    # result, the diagnosis REPLACES media_hint's generic "the corpus
+    # lacks this subject (fetch externally …)" advice instead of merely
+    # ranking ahead of it (the review's shape: a correct diagnosis with
+    # "fetch externally" still appended below it)
+    diag: list[str] = []
+    narrow = [k for k in _NARROW_KEYS if filters.get(k)]
+    sub = {k: v for k, v in filters.items()
+           if k not in _NARROW_KEYS
+           and k not in ("query", "substring", "expand", "exact",
+                         "limit", "offset")}
     if not rows and filters.get("query") and (gate or pgate):
-        extra: list[str] = []
-        # R21 P1-1: filter diagnosis FIRST — a narrowing filter emptied
-        # the result; say so before any "the corpus lacks this subject"
-        # advice (the review's exact shape: --era 14th on a db with zero
-        # meta.era values -> "fetch externally")
-        diag: list[str] = []
-        narrow = [k for k in _NARROW_KEYS if filters.get(k)]
-        sub = {k: v for k, v in filters.items()
-               if k not in _NARROW_KEYS
-               and k not in ("query", "substring", "expand", "exact",
-                             "limit", "offset")}
         if narrow:
             n = _hit_count(conn, None, query=filters["query"],
                            substring=filters.get("substring", False),
@@ -408,9 +395,51 @@ def search_response(conn: sqlite3.Connection, **filters) -> dict:
                 diag.append(f"{n} rows without --exact — the exact-token "
                             f"filter emptied the result")
         if diag:
-            # hints[0] is the db identity line — the diagnosis follows it,
-            # ahead of media_hint's coverage advice
+            # hints[0] is the db identity line — the diagnosis follows it
             hints[1:1] = diag
+    # R16-1: the hint also fires on ZERO rows (media_hint's rows==[]
+    # branch) — the gate is query+shape, not "counts exist"
+    hint = (media_hint(filters.get("query"), rows, mh, hh,
+                       category=filters.get("category"),
+                       kind=filters.get("kind"),
+                       exclude_kind=filters.get("exclude_kind"),
+                       tags=filters.get("tags"),
+                       suppress_coverage=bool(diag))
+            if (filters.get("query") and (gate or pgate)) else None)
+    if hint:
+        hints.append(hint)
+    # R22 N5: prefix-only terms — under THESE filters a query term has
+    # prefix hits but no whole-word hits (the Francis shape: the 304
+    # whole-word book rows drop out under --hero, and francisco-rizi
+    # tops the page). The hint says the page is prefix matches; the
+    # demote CASE already ordered the class by token shape.
+    if rows and filters.get("query") and not filters.get("exact"):
+        pw: list[str] = []
+        for term in filters["query"].split():
+            tt = term.strip().strip('"')
+            if len(tt) < 2 or _has_cjk(tt):
+                continue
+            if not _hit_count(conn, None, query=tt,
+                              substring=filters.get("substring", False),
+                              expand=filters.get("expand", False), **sub):
+                continue
+            if not _hit_count(conn, None, query=tt, exact=True,
+                              substring=filters.get("substring", False),
+                              expand=filters.get("expand", False), **sub):
+                pw.append(tt)
+        if pw:
+            hints.append(
+                "no whole-word hit for "
+                + ", ".join(f"'{t}'" for t in pw)
+                + " under these filters — the top rows are prefix matches "
+                  "(why:substring); whole-word hits rank above them, "
+                  "--exact requires them")
+    # R18 P2 (agent feedback ⑩): zero-row guidance beyond the generic
+    # branch — the top tags/categories of the corpus + --expand advice.
+    # Same gate as media_hint: kind/category shapes carry their own
+    # semantics and stay quiet.
+    if not rows and filters.get("query") and (gate or pgate):
+        extra: list[str] = []
     # R21 P1-6: namespace coverage — a --tag/--subject filter naming a
     # namespace with 0 tags in this db (the empty `subject:` namespace
     # used to return a silent 0 rows; fires with or without a query)
@@ -488,14 +517,21 @@ def _asset_dhash(conn: sqlite3.Connection, asset_id: int,
 
 
 def _fold_diverse(conn: sqlite3.Connection, rows: list[dict],
-                  threshold: int = 5) -> list[dict]:
+                  threshold: int = 5, stem: bool = False) -> list[dict]:
     """R18 P1 (--diverse) + R21 P1-8: greedy near-dup folding in rank
-    order. Four signals fold a row into an already-kept one: dHash within
-    `threshold` (the `ae similar` metric), the same provenance
-    source_path, a part-of/variant-of relation edge, or tag Jaccard >= 0.8
-    with an >= 8-char filename-stem prefix (the same-work-crops case
-    dHash misses — fine-art crops sit > 5 apart). The kept row carries
-    `also: [ids]` — folded, not vanished. Page-scoped, not full-set."""
+    order. Signals: dHash within `threshold` (the `ae similar` metric),
+    the same provenance source_path, a part-of/variant-of relation edge —
+    and, with --diverse-stem only (R22 N2), tag Jaccard >= 0.8 with an
+    >= 8-char filename-stem prefix. The kept row carries `also: [ids]`
+    — folded, not vanished (the sheet cell says so too).
+
+    R22 N2 — why stem is opt-in: on a real corpus the tag+stem signal
+    cannot tell same-work crops (the Aquinas quadrant photos: identical
+    tag sets, dHash 30+ apart, distinct source_paths) from a chapter's
+    figure series (figure-2-1..2-10: the SAME shape — identical tags,
+    dHash 20-35, distinct source_paths). No threshold separates them;
+    the opt-in IS the discriminator — the agent who knows these are
+    crops of one work asks for it."""
     if len(rows) < 2:
         return rows
     ids = [r["asset_id"] for r in rows]
@@ -525,7 +561,7 @@ def _fold_diverse(conn: sqlite3.Connection, rows: list[dict],
             return True
         ta = {t.casefold() for t in (a.get("tags") or []) if t}
         tb = {t.casefold() for t in (b.get("tags") or []) if t}
-        if ta and tb and len(ta & tb) / len(ta | tb) >= 0.8:
+        if stem and ta and tb and len(ta & tb) / len(ta | tb) >= 0.8:
             # leading numbering strips first — "22_boom-met-…" and
             # "24_boom-met-…" ARE the same work's crops (the number is
             # the plate order, not the subject)
@@ -606,7 +642,7 @@ def _attach_why(conn: sqlite3.Connection, out: list[dict], all_terms: list[str],
 
 def media_hint(query, rows, media_hits: int | None,
                hero_hits: int | None, *, category, kind, exclude_kind,
-               tags=None) -> str | None:
+               tags=None, suppress_coverage: bool = False) -> str | None:
     """D1/R14-1/R16-1/R17-4: one hint builder for every zero-media shape.
     - zero rows: --tag guidance (R16-1) or coverage/external-fetch
     - media/hero preset: media_hits==0 -> corpus lacks the subject, fetch
@@ -623,6 +659,10 @@ def media_hint(query, rows, media_hits: int | None,
             return (f"0 rows for --tag {tl!r} + query — no asset has both; "
                     f"check the tag (ae tags --query {tl}), try --expand / "
                     f"synonyms.json, or the index is stale (ae db check-fts)")
+        if suppress_coverage:
+            # R22 N6: the filter diagnosis already fired above — it
+            # replaces the generic coverage/fetch advice, not appends
+            return None
         return ("0 rows — the term may lack coverage (ae tags --query / "
                 "--expand / synonyms.json) or the corpus lacks this subject "
                 "(fetch externally: curl + ae import --license --credit)")
@@ -1108,6 +1148,21 @@ def _query_groups(conn: sqlite3.Connection, query, substring: bool,
     all_terms: list[str] = []
     desc_phrases: list[str] = []
     subdrop: list[tuple[str, str]] = []
+
+    def _collect_subdrop(t: str, expr_: str | None) -> None:
+        """R21 P1-9 / R22 N5: a term whose prefix match ALSO has
+        whole-word hits — rows matching only via the prefix get demoted
+        + why:substring. Collected from EVERY probe-hit branch: R22 N5
+        found it wired into exactly one (probe-hit, no-synonyms, no
+        substring), so --expand/--substring silently lost the demotion."""
+        if exact or not expr_:
+            return
+        ex = expr_[:-1] if expr_.endswith("*") else expr_
+        if ex and conn.execute(
+                "SELECT 1 FROM assets_fts WHERE assets_fts MATCH ? LIMIT 1",
+                (ex,)).fetchone():
+            subdrop.append((t, ex))
+
     if query:
         for term in query.split():
             tt = term.strip().strip('"')
@@ -1153,6 +1208,7 @@ def _query_groups(conn: sqlite3.Connection, query, substring: bool,
                     frag, fp = _like_frag(s, tags=True)
                     g.append(frag); gp += fp
                 group_parts.append(("(" + " OR ".join(g) + ")", gp, expr))
+                _collect_subdrop(tt, expr)
             elif probe:
                 if syns:
                     # R21 P2-2: --expand must bridge even when the probe
@@ -1168,18 +1224,14 @@ def _query_groups(conn: sqlite3.Connection, query, substring: bool,
                         g.append(frag)
                         gp += fp
                     group_parts.append(("(" + " OR ".join(g) + ")", gp, expr))
+                    _collect_subdrop(tt, expr)
                 else:
                     fts_conds.append(expr)
-                    if not exact:
-                        # R21 P1-9: the whole-word probe — when "francis"
-                        # matches as a token too, prefix-only rows
-                        # ("Francis" -> francisco-rizi) get demoted
-                        # instead of winning
-                        ex = expr[:-1]
-                        if ex and conn.execute(
-                                "SELECT 1 FROM assets_fts WHERE assets_fts "
-                                "MATCH ? LIMIT 1", (ex,)).fetchone():
-                            subdrop.append((tt, ex))
+                    # R21 P1-9: the whole-word probe — when "francis"
+                    # matches as a token too, prefix-only rows
+                    # ("Francis" -> francisco-rizi) get demoted
+                    # instead of winning
+                    _collect_subdrop(tt, expr)
             elif not exact:
                 # R18: --exact suppresses the LIKE-only tier for Latin
                 # terms — exact means index tokens, not substrings
@@ -1268,7 +1320,7 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
            curated: bool = False,
            substring: bool = False, expand: bool = False,
            exact: bool = False, diverse: bool = False,
-           diverse_threshold: int = 5,
+           diverse_threshold: int = 5, diverse_stem: bool = False,
            min_width: int | None = None, max_width: int | None = None,
            min_height: int | None = None, max_height: int | None = None,
            orient: str | None = None,
@@ -1308,15 +1360,29 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
     # get the score halved (and why:substring)
     demote_sql = ""
     demote_params: list = []
-    if subdrop and not exact and not substring:
-        demote_sql = ("(CASE WHEN " + " AND ".join(
-            "a.asset_id IN (SELECT rowid FROM assets_fts "
-            "WHERE assets_fts MATCH ?)" for _, e in subdrop)
-            + " THEN 1.0 ELSE 0.5 END) * ")
-        demote_params = [e for _, e in subdrop]
+    if subdrop and not exact:
+        # R22 N5: per-term CASE — whole-word rows keep 1.0; prefix-only
+        # rows get 0.5 plus a tiny length-difference nudge (the review's
+        # cheapest shape ranking: within the demoted class, a prefix
+        # token closer in length to the term ranks first; bm25 ties
+        # break by word shape, not asset_id). R22 N5 also lifted the
+        # `not substring` gate — --substring/--expand keep the demotion.
+        parts: list[str] = []
+        for tt, e in subdrop:
+            parts.append(
+                "CASE WHEN a.asset_id IN (SELECT rowid FROM assets_fts "
+                "WHERE assets_fts MATCH ?) THEN 1.0 "
+                "ELSE 0.5 + 0.0001 * MAX(10 - COALESCE((SELECT "
+                "MIN(ABS(LENGTH(t6.name) - ?)) FROM asset_tags at6 "
+                "JOIN tags t6 ON t6.tag_id=at6.tag_id "
+                "WHERE at6.asset_id = a.asset_id AND t6.name LIKE ? "
+                "ESCAPE '\\'), 999), 0) END")
+            demote_params += [e, len(tt), like_escape(tt) + "%"]
+        demote_sql = "(" + " * ".join(parts) + ") * "
     # R21 P1-8: over-fetch under --diverse so the fold cannot under-fill
-    # (limit 3 of six near-dupes used to return 2)
-    fetch_limit = limit * 3 if diverse else limit
+    # (limit 3 of six near-dupes used to return 2). R22 N2: the window
+    # covers the offset too — fold-then-slice over the fetched range
+    fetch_limit = (offset + limit) * 3 if diverse else limit
 
     page: list[dict] = []
     if group_parts or fts_conds or like_parts:
@@ -1370,7 +1436,7 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
             )
             for r in conn.execute(sql, demote_params + score_params
                                   + q_params + params + rank_params
-                                  + [fetch_limit, offset]):
+                                  + [fetch_limit, 0 if diverse else offset]):
                 page.append({"asset_id": r["asset_id"], "score": r["score"], "snippet": ""})
             if rank_sql:
                 # R18-6: the evidence table served its ORDER BY — drop it
@@ -1397,7 +1463,7 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
                 f"{where_sql}{order_sql} LIMIT ? OFFSET ?"
             )
             for r in conn.execute(sql, demote_params + q_params + params
-                                  + [fetch_limit, offset]):
+                                  + [fetch_limit, 0 if diverse else offset]):
                 page.append({"asset_id": r["asset_id"], "score": r["score"], "snippet": ""})
     else:
         where_sql = (" WHERE " + " AND ".join(conds)) if conds else ""
@@ -1405,7 +1471,7 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
             f"SELECT a.asset_id, NULL AS score FROM assets a{where_sql}"
             f" ORDER BY {hero_tier}a.asset_id LIMIT ? OFFSET ?"
         )
-        for r in conn.execute(sql, params + [fetch_limit, offset]):
+        for r in conn.execute(sql, params + [fetch_limit, 0 if diverse else offset]):
             page.append({"asset_id": r["asset_id"], "score": None, "snippet": ""})
 
     ids = [p["asset_id"] for p in page]
@@ -1468,17 +1534,19 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
             row["snippet"] = p["snippet"]
             out.append(row)
     if diverse and out:
-        # R18 P1 + R21 P1-8: --diverse — near-dup rows fold out in rank
-        # order (dHash, provenance, relations, tag-overlap+stem); the
-        # over-fetched page truncates back to the limit afterwards
-        out = _fold_diverse(conn, out, diverse_threshold)[:limit]
+        # R18 P1 + R21 P1-8 + R22 N2: --diverse — near-dup rows fold out
+        # in rank order (dHash, provenance, relations; tag+stem only with
+        # --diverse-stem); the over-fetched window is sliced back to
+        # [offset, offset+limit) so paginated pages stay stable
+        out = _fold_diverse(conn, out, diverse_threshold,
+                            stem=diverse_stem)[offset:offset + limit]
     if out and all_terms:
         _attach_why(conn, out, all_terms, bodies,
                     {t: expand_terms(conn, t) for t in all_terms} if expand else None)
     # R21 P1-9: the demoted rows say so — a row whose only match for some
     # term came through the prefix wildcard (not the whole word) is
     # marked why:substring (the score already carries the 0.5 factor)
-    if subdrop and out and not exact and not substring:
+    if subdrop and out and not exact:
         exact_sets = [{r[0] for r in conn.execute(
             "SELECT rowid FROM assets_fts WHERE assets_fts MATCH ?", (ex,))}
             for _, ex in subdrop]

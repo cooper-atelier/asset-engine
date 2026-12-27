@@ -208,7 +208,8 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
                  keep_tree: bool = False, dry_run: bool = False,
                  dropped: list | None = None,
                  purpose: str | None = None,
-                 session: str | None = None) -> dict:
+                 session: str | None = None,
+                 allow_closed: bool = False) -> dict:
     root_row = _resolve_root(conn, root)
     root_id = root_row["root_id"]
     root_name = root_row["name"]
@@ -393,7 +394,8 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
         if dep:
             # R21 P0-2: --session pins the journal target (explicit >
             # AE_SESSION > newest open); parallel agents disambiguate
-            sess = session_mod.resolve_or_open(conn, session)
+            sess = session_mod.resolve_or_open(conn, session,
+                                               allow_closed=allow_closed)
             for it in dep:
                 session_mod.record_event(
                     conn, "deposit", "import", asset_id=it["asset_id"],
@@ -438,7 +440,8 @@ def checkout_paths(conn: sqlite3.Connection, refs: list[str], to: str,
                    credits: str | None = None, work_id: int | None = None,
                    role: str = "reference", link: str = "copy",
                    purpose: str | None = None, session: str | None = None,
-                   require_rights: bool = False) -> dict:
+                   require_rights: bool = False,
+                   allow_closed: bool = False) -> dict:
     """The reverse of import: take assets OUT with their rights trail.
 
     Each ref resolves (asset_id/sha/path) -> primary location -> copy (or
@@ -526,7 +529,8 @@ def checkout_paths(conn: sqlite3.Connection, refs: list[str], to: str,
     # P0 extract hook: one event per checked-out ref (the implicit open
     # rides the same transaction; the commit below covers it).
     if items:
-        sess = session_mod.resolve_or_open(conn, session)
+        sess = session_mod.resolve_or_open(conn, session,
+                                           allow_closed=allow_closed)
         for it in items:
             session_mod.record_event(
                 conn, "extract", "checkout", asset_id=it["asset_id"],
@@ -582,8 +586,15 @@ def tag_bulk_file(conn: sqlite3.Connection, path: str) -> dict:
             if aid is None:
                 errors.append({"ref": ref, "error": "unresolved ref"})
                 continue
+            # R22 N4: the real attachment delta — a repeated tag used
+            # to count (added: 1, actually 0 new)
+            before = conn.execute(
+                "SELECT COUNT(*) FROM asset_tags WHERE asset_id=?",
+                (aid,)).fetchone()[0]
             search_mod.edit_tags(conn, aid, "add", names,
                                  namespace=it.get("ns"))
-            added += len(names)
+            added += conn.execute(
+                "SELECT COUNT(*) FROM asset_tags WHERE asset_id=?",
+                (aid,)).fetchone()[0] - before
     conn.commit()
     return {"items": len(items), "added": added, "errors": errors}

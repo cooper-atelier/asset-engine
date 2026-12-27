@@ -341,6 +341,12 @@ def ensure_tag(conn: sqlite3.Connection, name: str, namespace: str | None = None
     else:
         ns = str(namespace).strip()
         local = str(name).strip()
+        # R22 N4: explicit ns + an already-prefixed name -> strip the
+        # prefix (idempotent). "tag add 51 subject:zzz --ns subject"
+        # used to produce name='subject:subject:zzz' / norm='subject:zzz'
+        # — the --subject filter then missed it.
+        if local.casefold().startswith(ns.casefold() + ":"):
+            local = local[len(ns) + 1:]
     norm = norm_tag(local)
     if not norm:
         raise ValueError("empty tag name")  # N7

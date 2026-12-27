@@ -119,7 +119,7 @@ def _resolve_db(creating: bool) -> str:
     env = os.environ.get("AE_DB")
     if env:
         _DB_SOURCE = "AE_DB"
-        return env
+        return _require_db_exists(env, creating, "AE_DB")
     cdb, cfg = _read_config_db()
     if cdb:
         problem, hard, n = _config_db_problem(cdb)
@@ -190,11 +190,24 @@ def _checkout_db_comparison(cdb: str, n: int) -> str:
     return ""
 
 
+def _require_db_exists(path: str, creating: bool, what: str) -> str:
+    """R22 (verification find): sqlite CREATES a missing file on connect
+    — a typo'd `--db` or a stale `AE_DB` silently became an empty
+    0-asset db with no warning (the 0-rows-incident family the config
+    path already guards: missing/foreign/temp-with-0-assets fall back).
+    Only `ae init` creates."""
+    if not creating and not os.path.exists(path):
+        raise ValueError(
+            f"{what} {path} does not exist — only `ae init` creates a db "
+            f"(ae init --db {path}, or point {what} at an existing one)")
+    return path
+
+
 def _db_path(args, creating: bool = False) -> str:
     if getattr(args, "db", None):
         global _DB_SOURCE
         _DB_SOURCE = "flag"
-        return args.db
+        return _require_db_exists(args.db, creating, "--db")
     return _resolve_db(creating)
 
 
@@ -255,7 +268,7 @@ def _out(args, obj, table: str | None = None) -> None:
 def _require_ref(conn, ref) -> int:
     aid = search_mod.resolve_ref(conn, ref)
     if aid is None:
-        raise SystemExit(f"unresolved ref: {ref}")
+        raise ValueError(f"unresolved ref: {ref}")
     return aid
 
 
@@ -323,7 +336,7 @@ def _cmd_root(conn, args) -> int:
             dup = conn.execute("SELECT root_id, name FROM roots WHERE path=?",
                                (args.path,)).fetchone()
             if dup is not None:
-                raise SystemExit(
+                raise ValueError(
                     f"path already registered as root {dup['name']!r} "
                     f"(root_id={dup['root_id']}) — remove it first or reuse the name")
             rid = conn.execute(
@@ -338,12 +351,12 @@ def _cmd_root(conn, args) -> int:
     elif args.root_command == "remove":
         r = conn.execute("SELECT * FROM roots WHERE name=?", (args.name,)).fetchone()
         if r is None:
-            raise SystemExit(f"unknown root: {args.name}")
+            raise ValueError(f"unknown root: {args.name}")
         n = conn.execute(
             "SELECT COUNT(*) FROM locations WHERE root_id=?", (r["root_id"],)
         ).fetchone()[0]
         if n and not args.force:
-            raise SystemExit(
+            raise ValueError(
                 f"root {args.name!r} has {n} location(s) — pass --force to detach "
                 f"(assets stay; re-add the root and rescan to relink)")
         detached = 0
@@ -447,6 +460,7 @@ def _search_kwargs(args) -> dict:
         exact=getattr(args, "exact", False),
         diverse=getattr(args, "diverse", False),
         diverse_threshold=getattr(args, "diverse_threshold", 5),
+        diverse_stem=getattr(args, "diverse_stem", False),
         min_width=getattr(args, "min_width", None),
         max_width=getattr(args, "max_width", None),
         min_height=getattr(args, "min_height", None),
@@ -606,13 +620,12 @@ def _cmd_session(conn, args) -> int:
     docs/design/session-journal.md)."""
     act = args.session_command
     if act == "open":
-        try:
-            s = session_mod.open_session(
-                conn, project=args.project, harness=args.harness,
-                harness_session_id=args.harness_session_id,
-                purpose=args.purpose, allow_multiple=args.allow_multiple)
-        except ValueError as e:      # R21 P0-2: duplicate-project guard
-            raise SystemExit(str(e))
+        # R21 P0-2 duplicate-project guard + R22 N7: ValueError flows
+        # straight to main()'s exit-2 convention
+        s = session_mod.open_session(
+            conn, project=args.project, harness=args.harness,
+            harness_session_id=args.harness_session_id,
+            purpose=args.purpose, allow_multiple=args.allow_multiple)
         _out(args, s)
         return 0
     if act == "note":
@@ -622,34 +635,31 @@ def _cmd_session(conn, args) -> int:
         elif pos:
             ref, text = None, " ".join(pos)
         else:
-            raise SystemExit("usage: ae session note [<session>] <text>")
+            raise ValueError("usage: ae session note [<session>] <text>")
         s = session_mod.note_session(conn, ref, text)
         _out(args, s)
         return 0
     if act == "close":
         s = session_mod.close_session(conn, args.session)
         if s is None:
-            raise SystemExit(f"no such session: {args.session}")
+            raise ValueError(f"no such session: {args.session}")
         _out(args, s)
         return 0
     if act == "annotate":
         if args.event is not None:
             # R21 P0-3: the event-level repair path
             if args.purpose is None:
-                raise SystemExit("annotate --event needs --purpose")
-            try:
-                s = session_mod.annotate_event(conn, args.event, args.purpose)
-            except ValueError as e:
-                raise SystemExit(str(e))
+                raise ValueError("annotate --event needs --purpose")
+            s = session_mod.annotate_event(conn, args.event, args.purpose)
             _out(args, s)
             return 0
         if args.purpose is None and args.note is None:
-            raise SystemExit("annotate needs --purpose and/or --note")
+            raise ValueError("annotate needs --purpose and/or --note")
         if session_mod.resolve(conn, args.session) is None:
             if args.session is None:
                 session_mod.resolve_or_open(conn)  # implicit open
             else:
-                raise SystemExit(f"no such session: {args.session}")
+                raise ValueError(f"no such session: {args.session}")
         s = session_mod.annotate_session(
             conn, args.session, purpose=args.purpose, note=args.note)
         _out(args, s)
@@ -676,7 +686,7 @@ def _cmd_session(conn, args) -> int:
         else:
             data = session_mod.session_assets(conn, args.session)
         if data is None:
-            raise SystemExit(f"no such session: {args.session}")
+            raise ValueError(f"no such session: {args.session}")
         if args.json:
             _out(args, data)
             return 0
@@ -716,7 +726,7 @@ def _cmd_session(conn, args) -> int:
     if act == "touched":
         data = session_mod.touched(conn, args.ref)
         if data is None:
-            raise SystemExit(f"unresolved ref: {args.ref}")
+            raise ValueError(f"unresolved ref: {args.ref}")
         if args.json:
             _out(args, data)
             return 0
@@ -770,7 +780,7 @@ def _cmd_fetch(conn, args) -> int:
         width=args.width, out_dir=args.out, cache_dir=args.cache,
         license_=args.license, credit=args.credit, role=args.role,
         work_id=args.work, root=args.root, purpose=args.purpose,
-        session=args.session)
+        session=args.session, allow_closed=args.allow_closed)
     _out(args, result)
     return 0
 
@@ -778,7 +788,7 @@ def _cmd_fetch(conn, args) -> int:
 def _cmd_get(conn, args) -> int:
     bundle = search_mod.asset_bundle(conn, args.ref)
     if bundle is None:
-        raise SystemExit(f"unresolved ref: {args.ref}")
+        raise ValueError(f"unresolved ref: {args.ref}")
     if getattr(args, "json", False):
         print(json.dumps(bundle, ensure_ascii=False, indent=1, default=str))
         return 0
@@ -863,10 +873,7 @@ def _cmd_tag(conn, args) -> int:
     if args.tag_command == "bulk":
         # R21 P1-6: the batch entry — importer.tag_bulk_file (shared with
         # the MCP tag tool)
-        try:
-            _out(args, importer_mod.tag_bulk_file(conn, args.from_file))
-        except ValueError as e:
-            raise SystemExit(str(e))
+        _out(args, importer_mod.tag_bulk_file(conn, args.from_file))
         return 0
     if args.tag_command in ("alias", "parent"):
         if args.tag_command == "alias":
@@ -1019,7 +1026,7 @@ def _cmd_works(conn, args) -> int:
         if args.root:
             rr = conn.execute("SELECT root_id FROM roots WHERE name=?", (args.root,)).fetchone()
             if rr is None:
-                raise SystemExit(f"unknown root: {args.root}")
+                raise ValueError(f"unknown root: {args.root}")
             root_id = rr["root_id"]
         work_id = adopt.works_add(conn, args.title, kind=args.kind, dirpath=args.dir,
                                   root_id=root_id)
@@ -1028,14 +1035,14 @@ def _cmd_works(conn, args) -> int:
     elif args.works_command == "show":
         w = adopt.works_show(conn, args.work_id)
         if w is None:
-            raise SystemExit(f"no such work: {args.work_id}")
+            raise ValueError(f"no such work: {args.work_id}")
         _out(args, w)
     elif args.works_command == "report":
         # R18 P2 (agent feedback ⑨): slot coverage — which roles the
         # work's parts actually fill
         w = adopt.works_show(conn, args.work_id)
         if w is None:
-            raise SystemExit(f"no such work: {args.work_id}")
+            raise ValueError(f"no such work: {args.work_id}")
         by_role: dict[str, int] = {}
         for p in w["parts"]:
             by_role[p["role"]] = by_role.get(p["role"], 0) + 1
@@ -1079,7 +1086,7 @@ def _resolve_collection(conn, ref) -> int:
     if row is None:
         row = conn.execute("SELECT collection_id FROM collections WHERE name=?", (s,)).fetchone()
     if row is None:
-        raise SystemExit(f"no such collection: {ref}")
+        raise ValueError(f"no such collection: {ref}")
     return row["collection_id"]
 
 
@@ -1342,7 +1349,7 @@ def _cmd_export_sidecars(conn, args) -> int:
 def _cmd_path(conn, args) -> int:
     aid = search_mod.resolve_ref(conn, args.ref)
     if aid is None:
-        raise SystemExit(f"unresolved ref: {args.ref}")
+        raise ValueError(f"unresolved ref: {args.ref}")
     path = dbmod.primary_path(conn, aid)  # C.2: single source
     if getattr(args, "json", False):
         print(json.dumps({"asset_id": aid, "path": path}, ensure_ascii=False))
@@ -1363,6 +1370,7 @@ def _cmd_import(conn, args) -> int:
         report=args.report, recursive=args.recursive, force=args.force,
         keep_tree=args.keep_tree, dry_run=args.dry_run, dropped=dropped,
         purpose=args.purpose, session=args.session,
+        allow_closed=args.allow_closed,
     )
     _out(args, result)
     return 0
@@ -1474,7 +1482,7 @@ def _cmd_sheet(conn, args) -> int:
 def _cmd_preview(conn, args) -> int:
     bundle = search_mod.asset_bundle(conn, args.ref)
     if bundle is None:
-        raise SystemExit(f"unresolved ref: {args.ref}")
+        raise ValueError(f"unresolved ref: {args.ref}")
     rights = bundle.get("rights") or {}
     info = {
         "asset_id": bundle["asset_id"],
@@ -1505,6 +1513,7 @@ def _cmd_checkout(conn, args) -> int:
         work_id=args.work, role=args.role, link=args.link,
         purpose=args.purpose, session=args.session,
         require_rights=args.require_rights,
+        allow_closed=args.allow_closed,
     )
     _out(args, result)
     return 0
@@ -1641,7 +1650,7 @@ def _dispatch(conn, args) -> int:
         return _cmd_similar(conn, args)
     if cmd == "mcp":
         return _cmd_mcp(conn, args)
-    raise SystemExit(f"unknown command: {cmd}")
+    raise ValueError(f"unknown command: {cmd}")
 
 
 # ------------------------------------------------------------------ parser
@@ -1698,12 +1707,17 @@ def _add_search_filters(p) -> None:
                          "suppresses the LIKE-only tier for Latin terms")
     p.add_argument("--diverse", action="store_true",
                     help="fold near-duplicate rows out in rank order — "
-                         "dHash, shared provenance, relation edges, or "
-                         "tag-overlap + stem prefix (R21 P1-8); the kept "
-                         "row carries `also: [ids]`")
+                         "dHash, shared provenance, relation edges "
+                         "(R21 P1-8); the kept row carries `also: [ids]` "
+                         "(the sheet cell says so too)")
     p.add_argument("--diverse-threshold", type=int, default=5,
                     help="max Hamming distance for --diverse (default 5, "
                          "the `ae similar` metric)")
+    p.add_argument("--diverse-stem", action="store_true",
+                    help="--diverse: also fold on tag-overlap + filename-"
+                         "stem prefix — opt-in because a real corpus "
+                         "cannot tell same-work crops from a chapter's "
+                         "figure series without user intent (R22 N2)")
     p.add_argument("--min-width", type=int)
     p.add_argument("--max-width", type=int)
     p.add_argument("--min-height", type=int)
@@ -2073,6 +2087,9 @@ JSON, R21), also (R21: --diverse folded ids), score, snippet.""")
                     "(session event purpose_note)")
     sp.add_argument("--session", help="journal target (uid|id; default: "
                     "resolve — explicit > AE_SESSION > newest open)")
+    sp.add_argument("--allow-closed", action="store_true",
+                    help="with --session: append to a closed session "
+                         "instead of erroring (R22 N3)")
     sp.add_argument("--dropped", help="JSON file: the agent's list of "
                     "deliberately dropped files ({path,bytes,reason,...}), "
                     "merged into --report (D-5)")
@@ -2126,6 +2143,9 @@ JSON, R21), also (R21: --diverse folded ids), score, snippet.""")
     fc.add_argument("--purpose", help="journal: why these assets entered")
     fc.add_argument("--session", help="journal target (uid|id; default: "
                     "resolve — explicit > AE_SESSION > newest open)")
+    fc.add_argument("--allow-closed", action="store_true",
+                    help="with --session: append to a closed session "
+                         "instead of erroring (R22 N3)")
     fc.add_argument("--json", action="store_true")
 
     shp = sub.add_parser(
@@ -2167,6 +2187,9 @@ With no refs, the FULL search filter surface applies (R21 P1-4) —
                     "or lands in `ae session gaps`)")
     co.add_argument("--session", help="journal target (uid|id; default: "
                     "resolve — explicit > AE_SESSION > newest open)")
+    co.add_argument("--allow-closed", action="store_true",
+                    help="with --session: append to a closed session "
+                         "instead of erroring (R22 N3)")
     co.add_argument("--require-rights", action="store_true",
                     help="refuse the whole checkout when a ref has no "
                          "rights row (or a NULL license) — without it, "

@@ -271,12 +271,13 @@ def test_tag_bulk(env, tmp_path, capsys):
     assert res["added"] == 3 and res["errors"] == []
     names_a = {t["name"] for t in dbmod.tags_of(conn, a)}
     assert {"subject:seal", "style:gothic"} <= names_a
-    # CLI + MCP surfaces
+    # CLI + MCP surfaces — R22 N4: the re-run of the SAME file is
+    # idempotent, and `added` counts the real attachment delta (0 now)
     assert cli_mod.main(["tag", "bulk", "--from-file", str(f), "--json",
                          "--db", dbp]) == 0
-    assert json.loads(capsys.readouterr().out)["added"] == 3
+    assert json.loads(capsys.readouterr().out)["added"] == 0
     r = mcp_mod._tool_tag(conn, {"action": "bulk", "file": str(f)})
-    assert r["added"] == 3
+    assert r["added"] == 0
     # bad line: a clean error, not a traceback
     (tmp_path / "bad.jsonl").write_text("not json\n", encoding="utf-8")
     with pytest.raises(ValueError, match="bad JSON line"):
@@ -343,14 +344,21 @@ def test_diverse_signals(env, tmp_path):
         aid = env.asset_at(f"dv/{base}")
         search_mod.edit_tags(conn, aid, "add", [grp, pair_tag])
         aids[base] = aid
+    # R22 N2: the tag+stem signal is opt-in (--diverse-stem) — a real
+    # corpus cannot tell same-work crops from a figure series without
+    # user intent
     rows = search_mod.search(conn, tags=["subject:grp"], diverse=True,
-                             limit=10)
+                             diverse_stem=True, limit=10)
     assert len(rows) == 3                      # three pairs, three kept
     for r in rows:
         assert len(r.get("also", [])) == 1     # folded, not vanished
+    # R22 N2: without the opt-in the six docs stay unfolded (the signal
+    # is off; dHash/provenance/relations cannot fold them)
+    assert len(search_mod.search(conn, tags=["subject:grp"], diverse=True,
+                                 limit=10)) == 6
     # over-fetch: limit 3 of six rows still fills (old code: <= 2)
     rows3 = search_mod.search(conn, tags=["subject:grp"], diverse=True,
-                              limit=3)
+                              diverse_stem=True, limit=3)
     assert len(rows3) == 3
     # no --diverse: all six
     assert len(search_mod.search(conn, tags=["subject:grp"], limit=10)) == 6

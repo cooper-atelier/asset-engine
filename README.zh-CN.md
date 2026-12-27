@@ -3,7 +3,7 @@
 [![CI](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License](https://img.shields.io/badge/license-MITNC--1.1-orange)
-![Tests](https://img.shields.io/badge/tests-235-brightgreen)
+![Tests](https://img.shields.io/badge/tests-245-brightgreen)
 ![Deps](https://img.shields.io/badge/deps-Pillow%20%2B%20SQLite-lightgrey)
 
 **一个本地、无头的素材库——AI agent 真的搜得到，也用得安全。**
@@ -179,8 +179,8 @@ ae session close         # 或者让下一次入库自己开下一个会话
 
 ## 状态
 
-v0.1.0。235 个测试（fixture 语料黄金排序集、写→读回矩阵、格式注册表
-守卫、不变量序列、CLI↔MCP 平价、fuzz）。经十六轮对抗性复审构建并反复
+v0.1.0。245 个测试（fixture 语料黄金排序集、写→读回矩阵、格式注册表
+守卫、不变量序列、CLI↔MCP 平价、fuzz）。经十七轮对抗性复审构建并反复
 打磨；QA 账本留在公开仓库之外。已知限制：LIKE 兜底是线性的、hero 先验
 要有策展信号才出彩、没有 embeddings。
 

@@ -58,13 +58,20 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
   matches FTS tokens without the prefix wildcard and suppresses the
   LIKE tier for Latin (Francis ≠ francisco); the DEFAULT demotes
   prefix-only rows instead (score ×0.5 + `why:substring`) so a
-  whole-word hit wins but the page still fills. `--diverse` folds
-  near-dups out in rank order on FOUR signals — dHash ≤
-  `--diverse-threshold` (5, the `ae similar` metric), shared
-  provenance `source_path`, a `part-of`/`variant-of` relation edge, or
-  tag Jaccard ≥ 0.8 with an ≥8-char filename-stem prefix (numbering
-  stripped); the kept row carries `also: [ids]`; the page over-fetches
-  ×3 so the fold cannot under-fill (R21 P1-8). Under a media/hero
+  whole-word hit wins but the page still fills; the demoted class
+  orders by prefix-token length difference (R22 N5), and when a term
+  has prefix hits but NO whole-word hits under the active filters the
+  hint says "the top rows are prefix matches". `--diverse` folds
+  near-dups out in rank order on dHash ≤ `--diverse-threshold` (5, the
+  `ae similar` metric), shared provenance `source_path`, or a
+  `part-of`/`variant-of` relation edge — tag Jaccard ≥ 0.8 with an
+  ≥8-char filename-stem prefix folds only with `--diverse-stem` (R22
+  N2: a real corpus cannot tell same-work crops from a chapter's
+  figure series without user intent — the opt-in IS the
+  discriminator); the kept row carries `also: [ids]` and the sheet
+  cell says `+N also`; the page over-fetches ×3 (window covering the
+  offset) and slices `[offset, offset+limit)` AFTER folding, so
+  paginated pages stay stable (R21 P1-8, R22 N2). Under a media/hero
   preset, curated hero rows rank ABOVE uncurated ones (R21 P2-1).
   `--sheet PATH` (+ `--cols`/`--thumb`) renders the result page as a
   contact sheet with a dims+why third label line (CLI-only — MCP agents
@@ -255,7 +262,10 @@ hundreds of rows a year; FTS here would be dead weight) · `gaps
 [--project P] [--since ISO]` (the ask-user queue: sessions without
 purpose + the deposit/extract events without purpose_note — WITH the
 event detail (id/asset/kind/project), each line printing its repair
-command; absence is a visible state, not a silent hole — R21 P0-3).
+  command; absence is a visible state, not a silent hole — R21 P0-3.
+  The filters bind the WHOLE purpose-less predicate — parens matter,
+  a NULL-purpose session used to bypass `--project`/`--since` entirely
+  (R22 N1)).
 `--purpose` on import/checkout/fetch stamps the event why at write
 time; an event WITHOUT its own purpose inherits the session's (marked
 `purpose_inherited` — one forgotten flag no longer opens a permanent
@@ -269,7 +279,10 @@ exit 0 and reporting the wrong session as changed); a second `open`
 for a project that already has one open errors naming the uid unless
 `--allow-multiple` (parallel agents disambiguate via `AE_SESSION`);
 `--session <uid|id>` on import/checkout/fetch pins the journal target
-instead of racing the newest-open fallback.
+instead of racing the newest-open fallback. R22 N3: an explicit ref
+onto a CLOSED session is a post-hoc append across the seal boundary —
+it errors ("pass --allow-closed") unless `--allow-closed`; `note`/
+`annotate` are user intent and stay allowed on closed sessions.
 
 P2 additions: a relate made **while a session is active** is stamped
 `relations.source='session'` (rank above manual; `model.SOURCE_RANK`)
@@ -333,7 +346,9 @@ the report echoes `params: {dhash, blocks, threshold, bucket_cap}`
   never an overwrite.
 - `ae tag bulk --from-file F` — batch tag add from a jsonl
   (`{ref|refs, tags, ns?}` per line; `ns` applies to BARE tags —
-  `"seal"` + `ns:subject` stores `subject:seal`). "95 photos need
+  `"seal"` + `ns:subject` stores `subject:seal`; an ALREADY-prefixed
+  name with `ns` strips the prefix — idempotent, R22 N4). `added`
+  counts the real attachment delta (a re-run adds 0). "95 photos need
   subject:* tags" was 95 commands; this is one file, one commit (R21
   P1-6). The MCP tag tool takes the same file via `file`.
 - `ae report rights` — rights coverage: assets/with_rights/
@@ -455,11 +470,13 @@ same flags (`dropped` as an array argument).
 Newline-delimited JSON-RPC 2.0 over stdio, protocolVersion `2024-11-05`.
 18 tools: `scan`, `search` (same `{rows, hints, media_hits, hero_hits,
 db_path, assets}` shape as the CLI; R18 flags: exact/diverse/
-diverse_threshold/min_width/max_width/min_height/max_height/orient/
-subject), `get`, `tag` (add/remove + alias_/parent_ actions + `bulk`
+diverse_threshold/diverse_stem/min_width/max_width/min_height/
+max_height/orient/subject), `get`, `tag` (add/remove + alias_/parent_
+actions + `bulk`
 (file: a jsonl of {ref|refs, tags, ns?} lines — R21 P1-6)), `rate`,
 `relate`, `annotate` (meta | text_file), `works` (list/show/add/
-part_add/merge), `import` (+ `session` journal target, R21 P0-2),
+`part_add/merge), `import` (+ `session` journal target + `allow_closed`,
+R21 P0-2 / R22 N3),
 `optimize_report`, `optimize_apply`, `stats`, `export_sidecars`, `db`
 (info | reindex_fts | check_fts | gc), `similar` (R12-6 find-similar
 over the cached dHash pairs — R15-3: seed mode enumerates only the

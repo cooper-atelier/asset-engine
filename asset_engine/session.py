@@ -86,7 +86,8 @@ def resolve(conn: sqlite3.Connection, ref=None) -> sqlite3.Row | None:
 
 
 def resolve_or_open(conn: sqlite3.Connection, ref=None,
-                    project: str | None = None) -> sqlite3.Row:
+                    project: str | None = None,
+                    allow_closed: bool = False) -> sqlite3.Row:
     """The hook helper: the resolved session, or a fresh implicit one
     (project = cwd unless given). Commits the new row (open_session
     does); the events recorded under it ride the caller's transaction.
@@ -94,6 +95,15 @@ def resolve_or_open(conn: sqlite3.Connection, ref=None,
     (R21 P0-1)."""
     r = resolve(conn, ref)
     if r is not None:
+        # R22 N3: an explicit ref onto a CLOSED session is a post-hoc
+        # append — the seal boundary P0-1 protects. Error unless the
+        # caller opts in (note/annotate are explicit user intent and
+        # pass allow_closed; import/checkout/fetch carry --allow-closed).
+        if (ref is not None and r["status"] == "closed"
+                and not allow_closed):
+            raise ValueError(
+                f"session {r['session_uid']} is closed — pass "
+                f"--allow-closed to append, or use the active session")
         return r
     if ref is not None:
         raise ValueError(
@@ -154,8 +164,10 @@ def close_session(conn: sqlite3.Connection, ref=None) -> dict | None:
 
 def note_session(conn: sqlite3.Connection, ref, text: str) -> dict | None:
     """A kind=note event — the '在储存之前做了什么' entry. Implicit open
-    when no session resolves (an explicit note command is intent enough)."""
-    row = resolve_or_open(conn, ref)
+    when no session resolves (an explicit note command is intent enough).
+    A closed ref is allowed: an explicit note on a sealed session is
+    user intent, not a hook (R22 N3)."""
+    row = resolve_or_open(conn, ref, allow_closed=True)
     record_event(conn, "note", session=row, purpose_note=text, source="user")
     conn.commit()
     return dict(row)
@@ -163,7 +175,7 @@ def note_session(conn: sqlite3.Connection, ref, text: str) -> dict | None:
 
 def annotate_session(conn: sqlite3.Connection, ref, purpose: str | None = None,
                      note: str | None = None) -> dict | None:
-    row = resolve_or_open(conn, ref)
+    row = resolve_or_open(conn, ref, allow_closed=True)
     if purpose is not None:
         conn.execute("UPDATE sessions SET purpose=? WHERE session_id=?",
                      (purpose, row["session_id"]))
@@ -385,7 +397,7 @@ def gaps(conn: sqlite3.Connection, project: str | None = None,
     P0-3: gaps you can repair via `annotate --event <id> --purpose`,
     not just count). Absence is a visible state, not a silent hole."""
     s_sql = """SELECT * FROM sessions
-                WHERE purpose IS NULL OR purpose=''"""
+                WHERE (purpose IS NULL OR purpose='')"""
     s_args: list = []
     e_sql = """SELECT e.event_id, e.session_id, e.kind, e.op, e.asset_id,
                       e.created_at, s.session_uid, s.project

@@ -71,6 +71,10 @@ _TOOLS = [
                                   "description": "max Hamming distance for "
                                   "diverse (default 5, the `ae similar` "
                                   "metric; R21 P1-8)"},
+            "diverse_stem": {"type": "boolean",
+                             "description": "diverse: also fold on "
+                             "tag-overlap + filename-stem prefix — opt-in "
+                             "(R22 N2)"},
             "min_width": {"type": "integer"}, "max_width": {"type": "integer"},
             "min_height": {"type": "integer"}, "max_height": {"type": "integer"},
             "orient": {"type": "string",
@@ -170,8 +174,11 @@ _TOOLS = [
                         "description": "journal: why these assets entered"},
             "session": {"type": "string",
                         "description": "journal target (uid|id; default: "
-                                       "resolve — explicit > AE_SESSION > "
-                                       "newest open; R21 P0-2)"},
+                                      "resolve — explicit > AE_SESSION > "
+                                      "newest open; R21 P0-2)"},
+            "allow_closed": {"type": "boolean",
+                             "description": "with session: append to a "
+                             "closed session instead of erroring (R22 N3)"},
         }, ["paths"]),
     },
     {
@@ -226,8 +233,11 @@ _TOOLS = [
                         "description": "journal: why these assets entered"},
             "session": {"type": "string",
                         "description": "journal target (uid|id; default: "
-                                       "resolve — explicit > AE_SESSION > "
-                                       "newest open; R21 P0-2)"},
+                                      "resolve — explicit > AE_SESSION > "
+                                      "newest open; R21 P0-2)"},
+            "allow_closed": {"type": "boolean",
+                             "description": "with session: append to a "
+                             "closed session instead of erroring (R22 N3)"},
         }, ["query"]),
     },
     {
@@ -295,7 +305,7 @@ def _tool_scan(conn, args):
 def _tool_search(conn, args):
     keys = ("query", "tags", "tag_ns", "tag_not", "category", "kind", "exclude_kind",
             "media", "hero", "curated", "substring", "expand", "exact", "diverse",
-            "diverse_threshold",
+            "diverse_threshold", "diverse_stem",
             "subtype", "topic",
             "project", "root", "license", "status", "lifecycle", "rating_min", "min_bytes",
             "max_bytes", "has_dims", "publishable", "min_width", "max_width",
@@ -337,7 +347,8 @@ def _tool_fetch(conn, args):
         license_=args.get("license"), credit=args.get("credit"),
         role=args.get("role", "source"), work_id=args.get("work_id"),
         root=args.get("root"), purpose=args.get("purpose"),
-        session=args.get("session"))
+        session=args.get("session"),
+        allow_closed=bool(args.get("allow_closed", False)))
 
 
 def _tool_similar(conn, args):
@@ -546,6 +557,7 @@ def _tool_import(conn, args):
         dropped=args.get("dropped"),
         recursive=bool(args.get("recursive")), force=bool(args.get("force")),
         purpose=args.get("purpose"), session=args.get("session"),
+        allow_closed=bool(args.get("allow_closed", False)),
     )
 
 

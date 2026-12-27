@@ -252,8 +252,18 @@ Integrity rules worth knowing: an explicit session ref is STRICT (`close
 session); a second `open` for a project with one open errors naming the
 uid (parallel agents: `--allow-multiple` + `AE_SESSION`);
 `--session <uid>` on import/checkout/fetch pins the journal target
-instead of racing the newest-open fallback; `session show` hides `read`
-events unless `--all`.
+instead of racing the newest-open fallback; a ref onto a CLOSED session
+is a post-hoc append across the seal boundary — it errors unless
+`--allow-closed` (note/annotate stay allowed: user intent); `session
+show` hides `read` events unless `--all`; `gaps --project/--since`
+filter the whole purpose-less predicate.
+
+**Verifying against a production library: use a copy.** Session/
+checkout/fetch probes WRITE (events, extracted files, work parts) — a
+retest run against the live db leaves test sessions in the journal
+permanently (one did, for a round). `cp data/assets.db /tmp/ae_v/t.db`
++ `--db /tmp/ae_v/t.db` (or `AE_DB`) for every write probe; read-only
+surfaces (search/show/list/gaps) are safe on the live db.
 
 ## Deposit triage
 

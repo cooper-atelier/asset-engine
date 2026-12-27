@@ -89,6 +89,10 @@ def make_sheet(items: list[dict], out_path: str, cols: int = 5,
             extras.append(f"{it['width']}x{it['height']}")
         if it.get("why"):
             extras.append(" ".join(it["why"][:3]))
+        # R22 N2: folded rows say so on the face — "folded, not
+        # vanished" has to hold at the LOOKING layer, not just JSON
+        if it.get("also"):
+            extras.append(f"+{len(it['also'])} also")
         draw.text((cx + 6, cy + thumb + 4), _fit_label(line1, font, thumb - 12), fill=(235, 235, 238), font=font)
         draw.text((cx + 6, cy + thumb + 21), _fit_label(line2, font, thumb - 12), fill=(160, 160, 168), font=font)
         if extras:
@@ -118,5 +122,6 @@ def items_from_rows(rows: list[dict], conn: sqlite3.Connection) -> list[dict]:
             "license": lic["license"] if lic else None,
             "width": r.get("width"), "height": r.get("height"),
             "why": r.get("why"),
+            "also": r.get("also"),
         })
     return items

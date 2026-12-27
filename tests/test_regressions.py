@@ -106,9 +106,9 @@ def test_p0_4_inplace_change(env):
 def test_p0_5_root_remove_readd(env):
     conn = env.conn
     dbpath = _db(env)
-    # without locations? it has them -> refuses
-    with pytest.raises(SystemExit):
-        cli_mod.main(["root", "remove", "corpus", "--db", dbpath])
+    # without locations? it has them -> refuses (R22 N7: the clean
+    # message + exit 2 convention, not SystemExit's 1)
+    assert cli_mod.main(["root", "remove", "corpus", "--db", dbpath]) == 2
     assert cli_mod.main(["root", "remove", "corpus", "--force", "--db", dbpath]) == 0
     assert cli_mod.main(["root", "add", "corpus", str(env.root), "--db", dbpath]) == 0
     s = scan_mod.scan(conn)
@@ -287,8 +287,8 @@ def test_p2_20_works_merge_self(env):
 
 
 def test_p2_20_root_dup_path(env):
-    with pytest.raises(SystemExit):
-        cli_mod.main(["root", "add", "corpus2", str(env.root), "--db", _db(env)])
+    assert cli_mod.main(["root", "add", "corpus2", str(env.root),
+                         "--db", _db(env)]) == 2
 
 
 def test_p2_20_norm_tag_nfc(env):

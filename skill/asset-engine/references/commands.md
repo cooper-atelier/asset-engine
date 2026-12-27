@@ -21,7 +21,7 @@ ae search [--query T] [--tag T]… [--tag-ns NS] [--tag-not T]… [--category C]
           [--lifecycle L] [--rating-min R] [--min-bytes N] [--max-bytes N] [--has-dims]
           [--publishable] [--curated] [--exclude-kind K] [--media] [--hero]
           [--substring] [--expand] [--exact] [--diverse]
-          [--diverse-threshold N] [--subject T]…
+          [--diverse-threshold N] [--diverse-stem] [--subject T]…
           [--min-width N] [--max-width N] [--min-height N] [--max-height N]
           [--orient portrait|landscape|square] [--era E] [--medium M]
           [--sheet FILE] [--cols N] [--thumb PX] [--limit N] [--offset N] [--json]
@@ -31,10 +31,17 @@ ae search [--query T] [--tag T]… [--tag-ns NS] [--tag-not T]… [--category C]
           # only; --curated: tag ∨ description ∨ rating (R18-2);
           # --exact: FTS token match, no prefix wildcard (Francis ≠ Francisco);
           # the default DEMOTES prefix-only rows (×0.5 + why:substring, R21
-          # P1-9); --diverse: fold near-dups out in rank order on dHash OR
-          # shared provenance OR relation edges OR tag-overlap+stem (R21
-          # P1-8) — the kept row carries also:[ids]; --diverse-threshold: the
-          # dHash distance (default 5); --subject: the subject-namespace tag
+          # P1-9; the demoted class orders by prefix-token length difference
+          # and a term with prefix hits but no whole-word hits under the
+          # filters gets the "top rows are prefix matches" hint, R22 N5);
+          # --diverse: fold near-dups out in rank order on dHash OR shared
+          # provenance OR relation edges (R21 P1-8); tag-overlap+stem folds
+          # only with --diverse-stem (R22 N2 — a real corpus cannot tell
+          # same-work crops from a figure series without user intent) — the
+          # kept row carries also:[ids] (the sheet cell says "+N also");
+          # --diverse-threshold: the dHash distance (default 5); the fold
+          # window covers the offset and slices AFTER folding (stable
+          # pages); --subject: the subject-namespace tag
           # filter; --license accepts comma-joined values;
           # --sheet: render the result page as a contact sheet (dims+why labels);
           # --json -> {rows, hints, media_hits, hero_hits, db_path, assets}
@@ -49,6 +56,8 @@ ae tags [--namespace NS] [--query T] [--asset <ref>] [--limit N] [--json]
 ae tag add|remove <ref> <tag>… [--ns NS] [--note S] [--json]
 ae tag bulk --from-file F [--json]  # jsonl: {ref|refs, tags, ns?} per line —
           # ns applies to BARE tags ("seal" + ns=subject stores subject:seal);
+          # an already-prefixed name with ns strips the prefix (idempotent,
+          # R22 N4); `added` counts the real attachment delta;
           # one file, one commit (R21 P1-6)
 ae tag alias add <alias> <target> | alias remove <alias> | alias list [--json]
 ae tag parent add <child> <parent> | parent remove <child> <parent> | parent list [--json]
@@ -82,7 +91,8 @@ ae session find <text> [--json]                # LIKE over purposes + notes
 ae session gaps [--project P] [--since ISO] [--json]
           # the ask-user queue: sessions without purpose + deposit/extract
           # events without purpose_note — WITH the event detail, each line
-          # printing its repair command (R21 P0-3)
+          # printing its repair command (R21 P0-3); the filters bind
+          # the whole purpose-less predicate (R22 N1)
           # import/checkout/get journal automatically (deposit/extract/read);
           # an explicit ref is STRICT (a bogus one errors, R21 P0-1);
           # resolution: explicit ref > AE_SESSION env > newest open
@@ -103,10 +113,11 @@ ae sheet <refs…> | <full search filter surface> [--limit N]
 ae preview <ref> [--open] [--json]
 ae checkout <refs…> --to DIR [--credits CREDITS.md] [--work ID] [--role reference]
             [--link copy|hardlink|move] [--purpose S] [--session UID]
-            [--require-rights] [--json]
+            [--allow-closed] [--require-rights] [--json]
           # rights gaps: warnings + "⚠ no license recorded" in CREDITS;
           # --require-rights refuses before any file moves (R21 P1-3);
-          # --session pins the journal target (R21 P0-2)
+          # --session pins the journal target (R21 P0-2); a ref onto a
+          # closed session errors unless --allow-closed (R22 N3)
 ae export-okf [--root R] [--only-tagged] [--out DIR] [--json]
 ae adopt-okf BUNDLE [--overwrite] [--json]
 ae similar <ref> [--threshold N] [--limit N] [--all] [--json]
@@ -120,7 +131,7 @@ ae doctor [--json]                   # db identity + source, db_candidates
                                      # FTS drift, config, shim, session stats
 ae fetch --query T [--source commons] [--limit N] [--width N] [--out DIR]
         [--cache DIR] [--license L] [--credit C] [--role R] [--work ID]
-        [--root R] [--purpose S] [--session UID] [--json]
+        [--root R] [--purpose S] [--session UID] [--allow-closed] [--json]
           # Commons adapter: search -> cache + backoff -> import with
           # rights/provenance
 ae init [--db PATH] [--no-save-config] [--json]   # saves db = <path> to
@@ -129,7 +140,7 @@ ae import <paths…> [--root R] [--to RELDIR] [--work ID] [--role R] [--tag T]�
           [--topic T] [--project P] [--license L] [--credit S]
           [--link hardlink|copy|move] [--report OUT] [--dropped FILE]
           [--recursive] [--keep-tree] [--dry-run] [--force] [--purpose S]
-          [--session UID] [--json]
+          [--session UID] [--allow-closed] [--json]
 #  --recursive FLATTENS; --keep-tree preserves the walked structure.
 #  --dry-run plans (no disk/DB writes); --dropped merges the agent's
 #  drop list into --report. Default role: asset.
