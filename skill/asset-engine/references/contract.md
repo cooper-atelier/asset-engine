@@ -430,7 +430,11 @@ the report echoes `params: {dhash, blocks, threshold, bucket_cap}`
   (CLI + MCP): db_path + resolution source, `db_candidates`
   (each resolution source's path + asset count), roots with
   location counts, assets/locations, curated coverage, FTS drift,
-  last_seen, config contents, shim status.
+  last_seen, config contents, shim status, and `profile` — which
+  profile file is active (`--profile` vs `AE_PROFILE`) and whether it
+  loads; a broken profile fails every command with exit 2 **except**
+  doctor, which reports it (`valid: false` + the error, vocabulary
+  degraded to `{"error": …}`).
 
 ## Formats registry (`asset_engine/formats.py`)
 

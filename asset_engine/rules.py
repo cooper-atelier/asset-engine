@@ -166,15 +166,22 @@ def synonyms() -> dict[str, list[str]]:
 _PROFILE_PATH: str | None = None
 _PROFILE: dict | None = None
 _TOPIC_RULES_CACHE: list | None = None
+_PROFILE_SOURCE: str | None = None
 
 
-def set_profile(path: str | None) -> None:
+def set_profile(path: str | None, source: str = "AE_PROFILE") -> None:
     """Point the rule sets at a profile.toml (None = built-ins only).
-    Resets the caches — called once per process (cli main / MCP)."""
-    global _PROFILE_PATH, _PROFILE, _TOPIC_RULES_CACHE
+    Resets the caches — called once per process (cli main / MCP).
+    `source` labels where the path came from, for `ae doctor`."""
+    global _PROFILE_PATH, _PROFILE, _TOPIC_RULES_CACHE, _PROFILE_SOURCE
     _PROFILE_PATH = path or None
+    _PROFILE_SOURCE = source if path else None
     _PROFILE = None
     _TOPIC_RULES_CACHE = None
+
+
+def profile_source() -> str | None:
+    return _PROFILE_SOURCE
 
 
 def profile_path() -> str | None:

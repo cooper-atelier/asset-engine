@@ -173,5 +173,26 @@ def doctor_payload(conn: sqlite3.Connection) -> dict:
         "shim": {"ae_on_path": shutil.which("ae"),
                  "checkout_bin": os.path.join(checkout, "bin", "ae")},
         "session": session_mod.journal_stats(conn),
-        "vocabulary": vocabulary_coverage(conn),
+        # a broken profile raises inside topic_rules() — doctor reports it
+        # via "profile" instead of tracebacking
+        "vocabulary": (vocabulary_coverage(conn)
+                       if profile_state().get("valid") is not False
+                       else {"error": "profile failed to load"}),
+        "profile": profile_state(),
     }
+
+
+def profile_state() -> dict:
+    """Which profile file is active (or none) and whether it loads —
+    doctor answers "which profile am I in" without a second command.
+    A broken profile is a hard error on every command that sets it
+    (main() validates eagerly); this reports the state, never raises."""
+    p = rules_mod.profile_path()
+    if not p:
+        return {"path": None, "source": None, "valid": None}
+    source = rules_mod.profile_source()
+    try:
+        rules_mod.profile()
+        return {"path": p, "source": source, "valid": True}
+    except ValueError as e:
+        return {"path": p, "source": source, "valid": False, "error": str(e)}

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Eager profile validation**: a broken `--profile`/`AE_PROFILE` now
+  fails **every** command with exit 2 (search/facets/sheet never loaded
+  the rules lazily and silently ran the built-ins); `doctor` is exempt
+  and reports the state — `profile: {path, source, valid, error}`, with
+  the vocabulary section degraded instead of tracebacking. 461 tests.
 - **The benchmark split**: `bench/` (the five-mode CJK latency
   benchmark + the committed 6k public subset + 20 terms) and the
   in-process eval harness (`run_eval.py`, `gen_corpus.py`) + their

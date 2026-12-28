@@ -198,7 +198,7 @@ trail, this is the shape.
 
 ## Status
 
-v0.1.0. 459 tests (fixture-corpus golden ranking set, write→read-back
+v0.1.0. 461 tests (fixture-corpus golden ranking set, write→read-back
 matrix, format-registry guards, invariant sequences, CLI↔MCP parity,
 format + protocol fuzz). Built and re-reviewed over twenty-plus
 adversarial rounds; the QA ledger is kept outside the public repo, and

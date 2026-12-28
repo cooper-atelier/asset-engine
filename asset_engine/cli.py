@@ -2230,10 +2230,19 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     # The profile resolves once per process (rules caches it) —
     # --profile before the subcommand, else AE_PROFILE
-    rules_mod.set_profile(getattr(args, "profile", None)
-                          or os.environ.get("AE_PROFILE"))
+    _prof = getattr(args, "profile", None)
+    rules_mod.set_profile(_prof or os.environ.get("AE_PROFILE"),
+                          source="--profile" if _prof else "AE_PROFILE")
     conn = None
     try:
+        if rules_mod.profile_path() and args.command != "doctor":
+            # Validation is eager: a broken profile must fail EVERY
+            # command, not only the ones that use the topic rules
+            # (search/facets/sheet never load it lazily and would
+            # silently run built-ins). Doctor is exempt:
+            # it REPORTS a broken profile (profile_state catches and
+            # labels it) instead of dying before it can.
+            rules_mod.profile()
         conn = _open_db(args)  # Resolution errors land here too
         return _dispatch(conn, args)
     except (ValueError, TypeError, OSError, sqlite3.Error) as e:

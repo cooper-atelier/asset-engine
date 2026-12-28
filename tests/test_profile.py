@@ -9,6 +9,7 @@ report synonyms surface the vocabulary with 0 hits in THIS db.
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 from PIL import Image
@@ -106,3 +107,46 @@ def test_doctor_vocabulary(env, capsys):
     assert isinstance(v["zero_topics"], list)
     # "notre dame" (巴黎圣母院's synonym) has 0 hits in the fixture
     assert "notre dame" in v["dead_terms"]
+
+def test_read_command_fails_fast_on_broken_profile(env, tmp_path):
+    """A broken --profile must fail EVERY command: search/facets/sheet
+    never load the topic rules lazily, so without eager validation in
+    main() they silently ran the built-ins."""
+    bad = tmp_path / "broken.toml"
+    bad.write_text('[topics]\n"broken = [\n', encoding="utf-8")   # unterminated
+    dbp = str(env.tmp_path / "assets.db")
+    rc = cli_mod.main(["--profile", str(bad), "search", "--query", "seal",
+                       "--db", dbp])
+    assert rc == 2
+
+
+def test_doctor_reports_profile_state(env, capsys, tmp_path):
+    """doctor answers "which profile am I in" — and REPORTS a broken one
+    (doctor is exempt from the eager fail-fast so it can label it)."""
+    dbp = str(env.tmp_path / "assets.db")
+    assert cli_mod.main(["doctor", "--json", "--db", dbp]) == 0
+    p = json.loads(capsys.readouterr().out)["profile"]
+    assert p == {"path": None, "source": None, "valid": None}
+
+    good = tmp_path / "good.toml"
+    good.write_text('[topics]\ngeometry = "椭圆|几何"\n', encoding="utf-8")
+    os.environ["AE_PROFILE"] = str(good)
+    try:
+        assert cli_mod.main(["doctor", "--json", "--db", dbp]) == 0
+    finally:
+        del os.environ["AE_PROFILE"]
+    p = json.loads(capsys.readouterr().out)["profile"]
+    assert p == {"path": str(good), "source": "AE_PROFILE", "valid": True}
+
+    bad = tmp_path / "broken.toml"
+    bad.write_text('[topics]\n"broken = [\n', encoding="utf-8")
+    os.environ["AE_PROFILE"] = str(bad)
+    try:
+        assert cli_mod.main(["doctor", "--json", "--db", dbp]) == 0
+    finally:
+        del os.environ["AE_PROFILE"]
+    out = json.loads(capsys.readouterr().out)
+    p = out["profile"]
+    assert p["valid"] is False and "broken.toml" in p["error"]
+    assert p["source"] == "AE_PROFILE"
+    assert out["vocabulary"] == {"error": "profile failed to load"}

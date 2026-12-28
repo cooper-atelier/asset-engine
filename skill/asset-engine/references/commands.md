@@ -5,7 +5,9 @@ via JSON output. `--db` works **before or after** the subcommand
 (`ae --db X root list` ≡ `ae root list --db X`), or env `AE_DB`.
 `--profile FILE` (or env `AE_PROFILE`) extends the rule sets —
 `[topics]`/`[dirs]`/`[hero]` on top of the built-ins; schema errors
-carry file + line. Errors
+carry file + line. Validation is eager on **every** command (a broken
+profile fails all of them, not only the rule-using ones); `doctor` is
+exempt — it reports the broken profile instead of dying. Errors
 (bad rule/root/filter, unresolved refs, bad relation type, rating out of
 0..5, empty tag, non-object `--meta`, sqlite errors) exit **2** with
 `error: …` on stderr — no tracebacks.
@@ -142,7 +144,8 @@ ae db info | db reindex-fts [--json] | db check-fts [--json]
 ae doctor [--json]                   # db identity + source, db_candidates
                                      # (each source's path + asset count), roots, counts, curated coverage,
                                      # FTS drift (assets_fts + desc/body bigram indexes), config, shim,
-                                     # session stats, vocabulary (0-hit terms + zero-hit topic rules)
+                                     # session stats, vocabulary (0-hit terms + zero-hit topic rules),
+                                     # profile state (path / source / valid, error on a broken file)
 ae report synonyms [--json]          # the same vocabulary count: dead terms,
                                      # zero-hit topic rules, the active profile
 ae fetch --query T [--source commons] [--limit N] [--width N] [--out DIR]
