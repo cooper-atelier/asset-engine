@@ -126,8 +126,7 @@
   find|gaps` plus the MCP `session` action-tool. `--purpose` on
   import/fetch/checkout stamps the why at write time; `gaps` queues the
   ask-user purpose completion; a mid-session `relate` is stamped
-  `relations.source='session'` and journaled. Design:
-  `docs/design/session-journal.md`.
+  `relations.source='session'` and journaled.
 
 - Commit manual tag edits and full-text index updates together in CLI and MCP.
 - Defer missing checks for incomplete walks and limited scans. Report affected

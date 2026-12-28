@@ -253,7 +253,7 @@ CREATE INDEX IF NOT EXISTS idx_asset_events_asset ON asset_events(asset_id);
 
 
 def _migrate_v4(conn: sqlite3.Connection) -> None:
-    """v3 -> v4: session journal (docs/design/session-journal.md). pi
+    """v3 -> v4: session journal. pi
     journals the conversation; the engine journals the asset events of the
     conversation plus a pointer back to it. Additive — no reindex."""
     conn.executescript(_SESSION_JOURNAL_DDL)

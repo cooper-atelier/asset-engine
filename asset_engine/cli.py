@@ -525,8 +525,7 @@ def _cmd_doctor(conn, args) -> int:
 
 
 def _cmd_session(conn, args) -> int:
-    """The session journal — what moved, when, why (design:
-    docs/design/session-journal.md)."""
+    """The session journal — what moved, when, why."""
     act = args.session_command
     if act == "open":
         # 2 duplicate-project guard + the exit-2 convention: ValueError flows
@@ -2123,8 +2122,7 @@ With no refs, the FULL search filter surface applies —
     co.add_argument("--json", action="store_true")
 
     sp = sub.add_parser("session", parents=[common],
-                        help="session journal: what moved, when, why "
-                             "(docs/design/session-journal.md)")
+                        help="session journal: what moved, when, why")
     ssub = sp.add_subparsers(dest="session_command", required=True)
     so = ssub.add_parser("open", parents=[common], help="open a session")
     so.add_argument("--project")

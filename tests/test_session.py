@@ -1,9 +1,10 @@
 """P0/P2 session journal: hooks, resolution, verbs, gaps, find,
 mid-session relates.
 
-Design: docs/design/session-journal.md — pi journals the conversation; the
-engine journals the asset events of the conversation plus a pointer back to
-it. Every test here exercises the journal through the real funnels
+The design notes live in the repo's local docs/ (design docs are local by
+convention). pi journals the conversation; the engine journals the asset
+events of the conversation plus a pointer back to it. Every test here
+exercises the journal through the real funnels
 (import_paths / checkout_paths / asset_bundle), not mocks.
 """
 import json

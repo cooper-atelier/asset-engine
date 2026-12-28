@@ -1,7 +1,7 @@
 """Session journal — asset events against user purpose.
 
-Design: ``docs/design/session-journal.md``. pi journals the conversation;
-the engine journals the asset events of the conversation, plus a pointer
+pi journals the conversation; the engine journals the asset events of
+the conversation, plus a pointer
 back to it (``harness`` / ``harness_session_id`` — metadata the agent
 supplies when it knows them, never a coupling: nothing reads a harness's
 log files).

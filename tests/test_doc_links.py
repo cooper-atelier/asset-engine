@@ -7,8 +7,9 @@ Three checks over the TRACKED files (git ls-files):
 2. no dangling relative markdown links — ``[t](path)`` must resolve from the
    file's directory;
 3. no residual round markers (``R12-3``, ``R21 P0-1``, ``P0-4``, bare
-   ``R13``…) — the private QA ledger may keep them; the public tree points at
-   ``docs/decisions/`` instead (round → decision traceability).
+   ``R13``…) — the private QA ledgers (``docs/reviews/``,
+   ``docs/decisions/``) may keep them; ``docs/`` is local by convention
+   (untracked), so the shipped tree carries none.
 """
 
 from __future__ import annotations

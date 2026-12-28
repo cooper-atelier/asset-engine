@@ -270,7 +270,6 @@ The journal records **what moved, when, why** — pi journals the
 conversation; the engine journals the asset events of the conversation,
 plus a pointer back to it (`harness`/`harness_session_id` are optional
 metadata the agent supplies; nothing reads a harness's log files).
-Design: `docs/design/session-journal.md`.
 
 Tables (schema v4, additive): `sessions` (uid, project, harness,
 purpose, status open|closed, opened/closed) + `asset_events`

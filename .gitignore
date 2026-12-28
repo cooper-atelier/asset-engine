@@ -5,6 +5,10 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
+# --- docs/ is local by default (design notes, ADRs, review ledgers):
+#     untracked unless a subpath is re-included with `!docs/<path>` below.
+docs/*
+
 # --- DBs created by accident inside the repo (ae init --db ./x.db) ---
 *.db
 *.db-wal
@@ -18,7 +22,7 @@ __pycache__/
 /quarantine/
 /CREDITS.md
 
-# --- private QA ledger (kept on disk; docs/decisions/ is the public summary) ---
+# --- private QA ledger (kept on disk; docs/decisions/ is local too) ---
 /docs/reviews/
 /REVIEW.md
 
