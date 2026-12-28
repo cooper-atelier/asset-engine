@@ -2,7 +2,7 @@
 
 Every mutating command is followed by a read through the query surfaces
 (``search`` / ``get`` / ``export`` / ``report``) asserting the write is
-visible. R5-1/R5-3/R5-4 were all "write path tested, read path untested" —
+visible. These were all "write path tested, read path untested" —
 this matrix is the structural guard against the next one.
 
 tag add/remove · alias add · parent add · rate · relate · annotate meta/
@@ -44,19 +44,19 @@ def test_write_readback_matrix(env, capsys):
     # ---- tag remove -> gone -------------------------------------------
     run("tag", "remove", fig, "matrix-tag")
     gone = run("search", "--tag", "matrix-tag", "--json")
-    # R18 P0-4: rows/hits as before, plus the db identity keys and the
+    # Rows/hits as before, plus the db identity keys and the
     # identity hint line
     assert gone["rows"] == [] and gone["media_hits"] is None
     assert gone["hero_hits"] is None
     assert gone["db_path"] and gone["assets"] == n_assets
 
-    # ---- alias add -> search --tag <alias> + --tag-not (R5-1) ----------
+    # ---- alias add -> search --tag <alias> + --tag-not ----------
     run("tag", "add", fig, "style:gothic")
     run("tag", "alias", "add", "goth", "style:gothic")
     assert len(run("search", "--tag", "goth", "--json")["rows"]) == 1
     assert len(run("search", "--tag-not", "goth", "--json")["rows"]) == n_assets - 1
 
-    # ---- tag add <alias> resolves, no tag fork (R5-2) ------------------
+    # ---- tag add <alias> resolves, no tag fork ------------------
     run("tag", "add", md, "goth")
     tag_rows = run("tags", "--json")
     assert not any(t["name"] == "goth" for t in tag_rows)  # no forked tag
@@ -88,14 +88,14 @@ def test_write_readback_matrix(env, capsys):
     assert any(h["asset_id"] == env.asset_at(md) for h in
                run("search", "--query", "zzqqx", "--json")["rows"])
 
-    # ---- export --out --json writes the file (R5-4) + single-ns tags ----
+    # ---- export --out --json writes the file + single-ns tags ----
     out_csv = env.tmp_path / "exp.csv"
     summary = run("export", "--format", "csv", "--out", str(out_csv), "--json")
     assert out_csv.exists() and summary["rows"] == n_assets
     with open(out_csv, encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     fig_row = next(r for r in rows if r["path"].endswith("fig01.png"))
-    assert "style:gothic" in fig_row["tags"]          # R5-3: not style:style:
+    assert "style:gothic" in fig_row["tags"]          # Not style:style:
     assert "style:style:" not in fig_row["tags"]
 
     # ---- import -> search by tag ----------------------------------------

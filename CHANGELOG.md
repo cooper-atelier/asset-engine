@@ -2,7 +2,75 @@
 
 ## Unreleased
 
-- **R22 round** (post-R21 retest review): `session gaps` filters bind
+- **The benchmark split**: `bench/` (the five-mode CJK latency
+  benchmark + the committed 6k public subset + 20 terms) and the
+  in-process eval harness (`run_eval.py`, `gen_corpus.py`) + their
+  test slices moved to
+  [asset-engine-benchmark](https://github.com/cooper-atelier/asset-engine-benchmark)
+  — the engine keeps `eval/golden.py` (the public golden set; L4
+  reuses this suite). Engine modes of the bench resolve the checkout
+  as `--engine` > `$AE_ENGINE` > `../asset-engine`; their CI slices
+  skip without one. 473 → 459 tests (the doc-hygiene gate is
+  tracked-file-parameterized; the move removed five tracked files).
+- **The post-body-index review round**: `--any` over bare probe terms
+  (a bare MATCH in an OR-branch of a join WHERE crashed it — the shape
+  it exists for: long queries carry a term the index lacks; subquery
+  membership + one OR-joined bm25 pass, and branch B's membership list
+  stopped dropping probe terms from mixed CJK+Latin AND queries); the
+  desc index stopped bigramming the BODY (a desc-layer asset's own text
+  was scored twice, ~2× — 纪天's top row went -19.16 {bigram -12.49,
+  desc -6.67} → -13.79 {bigram only}); `score_parts` carries
+  `substring_demote` (score = Σparts × prior × substring_demote);
+  `tag_display` is prefix-idempotent (the session snapshot rendered
+  `subject:subject:zz`); a >256-char term says so in a hint; the
+  slow-query budget labels a hint for ANY slow query, not just the LIKE
+  tier ("does not abort"); a `--kind` value naming a category is a
+  category alias only when no asset carries it as a kind (the corpus
+  finding: `category='photo'` shadowed the 537 photos); the test suite
+  got session-level `XDG_CONFIG_HOME` isolation (two init tests had
+  persisted pytest temp paths into the real config — the round-6
+  wrong-DB class). Corpus v2 wiring: `bench --ground-truth` (L2 hit
+  counts), `eval/run_eval.py --miss-file` (L1 strict negative control
+  — 20/20 zero-row on zh-mini/nfcorpus/scifact), the L3 task layer
+  (slot_hit@10 0.9913, precision 0.6522, rights 100%).
+- **Body-index round** (schema v5): `assets_body_fts` — every text body
+  pre-split into overlapping bigrams; a CJK term's query is its bigrams
+  OR-joined (the reference retrieval model), the body LIKE demoted to
+  drift diagnostics. On the 145M-char production db: 数学 21.2 s →
+  0.29 s, 几何 15.1 s → 0.31 s, 椭圆 4.76 s → 0.31 s (all six review
+  queries 0.29–0.33 s wall after the desc rebuild; the `ms` field
+  200–234 ms); index +22 MB (+4%, 513 → 535 MB incl. the rebuild).
+  Batched bm25 (one MATCH pass per index into a temp table instead of a
+  correlated subquery per candidate row —
+  the cliff scaled with hit count, not `--limit`); `--any` (OR-combined
+  terms + the AND-kill zero-row diagnosis); the slow-query guard
+  (`--max-ms`, default 1000 — a LIKE-tier body scan says so in a hint);
+  `ms` + `score` (2dp) + `score_parts` (bm25_body/bm25_bigram/
+  bm25_desc/prior) on every search row; `db check-fts` audits the desc
+  and body indexes (rows/expected/missing); the LIKE-tier evidence
+  ranking now applies in both query assemblies; session uid tail 3 → 5
+  chars (the 3-char tail collided ~1% of runs).
+- **Surface & eval round**: `service.py` — the payload builders both
+  surfaces share (identity/config/doctor/search payloads + the
+  vocabulary count); `mcp.py` imports no cli private (AST layering
+  test). MCP `search` keeps 14 top-level params and moves the rarer
+  filter surface into a `filters` object (unknown keys error);
+  `ae --help` groups commands (Browse/Edit/Move/Admin) and the search
+  flags into groups. **profile.toml** (`--profile`/`AE_PROFILE`):
+  `[topics]`/`[dirs]`/`[hero]` extend the built-in rule sets;
+  `ae doctor`/`ae report synonyms` report the 0-hit vocabulary.
+  `eval/` — the golden ranking set split out of tests into the public
+  `eval/golden.py`, `run_eval.py` (nDCG@10/Recall/MRR/top5-usable/
+  zero-row misjudge/p50-p95, all-locations docid mapping, `--baseline`
+  diff) + `gen_corpus.py` (deterministic smoke set). `bench/` — the
+  five-mode latency benchmark with the committed 6k MIRACL subset
+  (Apache-2.0) + the T2Retrieval profile: engine p95 481 ms < 500 at
+  103.6M chars (like-tier 863, grep 11,736, trigram 20/20 zero rows on
+  2-char terms). Query terms cap at 256 chars (SQLite's LIKE pattern
+  complexity limit — a pasted paragraph used to take the query path
+  down); the zero-row AND-kill diagnosis; the desc-index table guard
+  (a dropped index can't take the query path with it).
+- **Guard round**: `session gaps` filters bind
   the whole purpose-less predicate (a NULL-purpose session bypassed
   `--project`/`--since` — the exact population gaps exists for); an
   explicit `--session` onto a CLOSED session errors ("the seal
@@ -23,7 +91,7 @@
   `--db`/`AE_DB` paths that do not exist error instead of letting
   sqlite silently create an empty 0-asset db (verification find — the
   0-rows-incident family; only `ae init` creates).
-- **R21 trust/contract round** (agent-feedback review): session refs
+- **Trust/contract round**: session refs
   STRICT (a bogus ref errors instead of silently closing the active
   session), duplicate-project open guarded (`--allow-multiple`),
   `gaps` returns the event DETAIL with per-line repair commands

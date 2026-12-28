@@ -25,6 +25,24 @@ from PIL import Image
 from asset_engine import adopt, db as dbmod, scan as scan_mod
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_config(tmp_path_factory):
+    """No test may write the REAL ~/.config/asset-engine/config.
+    Two init tests persisted pytest temp paths there — every command on
+    the machine then warned + carried `warnings` in its JSON, and a
+    temp db WITH assets would silently win resolution (the round-6
+    wrong-DB class). XDG_CONFIG_HOME is read at call time by
+    rules.config_dir(), so a session-level env set is enough."""
+    cfg = tmp_path_factory.mktemp("xdg")
+    old = os.environ.get("XDG_CONFIG_HOME")
+    os.environ["XDG_CONFIG_HOME"] = str(cfg)
+    yield cfg
+    if old is None:
+        os.environ.pop("XDG_CONFIG_HOME", None)
+    else:
+        os.environ["XDG_CONFIG_HOME"] = old
+
+
 def make_png_1x1(path, color=(10, 20, 30)) -> None:
     Image.new("RGB", (1, 1), color).save(path, "PNG")
 

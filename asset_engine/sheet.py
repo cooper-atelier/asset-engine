@@ -1,4 +1,4 @@
-"""``ae sheet`` — Pillow contact sheets (D4): the visual-selection surface.
+"""``ae sheet`` — Pillow contact sheets: the visual-selection surface.
 
 No new dependency (Pillow is already required): thumbnails of the selected
 assets in a grid, each cell labelled with asset_id + license + basename, so
@@ -80,7 +80,7 @@ def make_sheet(items: list[dict], out_path: str, cols: int = 5,
         else:
             sheet.paste(img, (cx + (thumb - img.width) // 2, cy + (thumb - img.height) // 2))
         # labels: line 1 = #id + license, line 2 = title (basename),
-        # line 3 (R18 P1, search rows only) = dims + why
+        # line 3 (search rows only) = dims + why
         lic = (it.get("license") or "").strip()
         line1 = f"#{it['asset_id']}" + (f"  {lic}" if lic else "")
         line2 = (it.get("title") or os.path.basename(path) or "")
@@ -89,7 +89,7 @@ def make_sheet(items: list[dict], out_path: str, cols: int = 5,
             extras.append(f"{it['width']}x{it['height']}")
         if it.get("why"):
             extras.append(" ".join(it["why"][:3]))
-        # R22 N2: folded rows say so on the face — "folded, not
+        # Folded rows say so on the face — "folded, not
         # vanished" has to hold at the LOOKING layer, not just JSON
         if it.get("also"):
             extras.append(f"+{len(it['also'])} also")
@@ -109,7 +109,7 @@ def make_sheet(items: list[dict], out_path: str, cols: int = 5,
 
 def items_from_rows(rows: list[dict], conn: sqlite3.Connection) -> list[dict]:
     """search rows -> sheet items (license from rights, title = basename;
-    R18 P1: dims + why ride along for the third label line)."""
+    Dims + why ride along for the third label line)."""
     items = []
     for r in rows:
         lic = conn.execute(

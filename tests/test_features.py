@@ -169,7 +169,7 @@ def test_near_duplicates(env, capsys):
 
     res = near_mod.near_duplicates(conn, threshold=5, limit=200)
     assert res["hashed"] >= 4
-    # R5-5: identical hashes fold into exact groups (never C(n,2) pairs)
+    # Identical hashes fold into exact groups (never C(n,2) pairs)
     grp = next((g for g in res["exact_groups"]
                 if {m["asset_id"] for m in g["members"]} >= {aid_a, aid_a2}), None)
     assert grp is not None and grp["count"] >= 2
@@ -375,14 +375,14 @@ def test_import_dropped_report(env, tmp_path):
 # ------------------------------------------- Round 10: discovery surface (D3/D4/D5 + OKF)
 
 def test_facets(env):
-    """D3/R12-5: browsable vocabulary — values + counts + sample id."""
+    """Browsable vocabulary — values + counts + sample id."""
     dbpath = _db(env)
     out = json.loads(_cli_json(env, ["facets", "--json"]))
     assert set(out) >= {"category", "kind", "topic", "project", "tag"}
     kinds = {r["value"]: r["n"] for r in out["kind"]}
     assert kinds.get("doc", 0) >= 1 and "sample_id" in out["kind"][0]
     out2 = json.loads(_cli_json(env, ["facets", "--field", "topic", "--json"]))
-    # R18 P0-4: every --json payload carries the db identity
+    # Every --json payload carries the db identity
     assert set(out2) == {"topic", "db_path", "assets"}
 
 
@@ -396,7 +396,7 @@ def _cli_json(env, argv):
 
 
 def test_sheet(env, tmp_path):
-    """D4: contact sheet from refs — cells labelled, file written."""
+    """Contact sheet from refs — cells labelled, file written."""
     fig = env.asset_at("book/fig/fig01.png")
     out = tmp_path / "sheet.jpg"
     payload = json.loads(_cli_json(env, ["sheet", str(fig), str(fig),
@@ -406,7 +406,7 @@ def test_sheet(env, tmp_path):
     from PIL import Image
     with Image.open(out) as im:
         w, h = im.size
-    # cols x (thumb + label) — R18: LABEL_H 40 -> 55 (third why/dims line)
+    # cols x (thumb + label): LABEL_H 40 -> 55 (third why/dims line)
     assert w == 2 * 256 and h == 256 + 55
 
 
@@ -418,7 +418,7 @@ def test_preview(env):
 
 
 def test_checkout(env, tmp_path):
-    """D5: take out with the rights trail — copy + credits + work part."""
+    """Take out with the rights trail — copy + credits + work part."""
     fig = env.asset_at("book/fig/fig01.png")
     wid = json.loads(_cli_json(env, ["works", "add", "co-project", "--kind", "project",
                                      "--json"]))["work_id"]
@@ -469,7 +469,7 @@ def test_okf_roundtrip(env, tmp_path):
 
 
 def test_search_table_basename_tags(env):
-    """R13-2: table shows basename + tags(+N), not the left-truncated path."""
+    """Table shows basename + tags(+N), not the left-truncated path."""
     import io
     import contextlib
     buf = io.StringIO()

@@ -31,46 +31,16 @@ from . import relations as relations_mod
 from . import rules as rules_mod
 from . import scan as scan_mod
 from . import search as search_mod
+from . import service
 from . import sheet as sheet_mod
 from . import sidecars as sidecars_mod
 
 DEFAULT_DB = "data/assets.db"
-
-# R18 P0-4: every --json payload carries the db identity — "the environment
-# is the first filter" (a round of agent feedback was two rounds of 0-row
-# searches against a silently wrong default db).
-_IDENTITY: dict = {}
 _DB_SOURCE = "?"
 
 
-def _config_path() -> str:
-    """R18 P0-1: XDG_CONFIG_HOME-aware config location (rules.config_dir)."""
-    return os.path.join(rules_mod.config_dir(), "config")
-
-
-def _read_config_db() -> tuple[str | None, str]:
-    """(absolute db path, config path) from the config file."""
-    cfg = _config_path()
-    if not os.path.exists(cfg):
-        return None, cfg
-    try:
-        with open(cfg, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line.startswith("db") and "=" in line:
-                    v = line.split("=", 1)[1].strip()
-                    if v:
-                        # R19-4: hand-written (or older) configs may hold a
-                        # relative path — it is cwd-dependent, so normalise
-                        # at read time as well as at save time.
-                        return os.path.abspath(os.path.expanduser(v)), cfg
-    except OSError:
-        pass
-    return None, cfg
-
-
 def _config_db_problem(path: str) -> tuple[str | None, bool, int]:
-    """R18 P0-2: a config db that exists but is WRONG is the trust
+    """A config db that exists but is WRONG is the trust
     incident — a manual `init --db ./t.db` from /tmp persisted a temp path
     and every command on the machine searched an empty db for two rounds.
     Returns (problem, hard, asset_count): hard = fall back to walk-up
@@ -111,7 +81,7 @@ def _config_db_problem(path: str) -> tuple[str | None, bool, int]:
 
 
 def _resolve_db(creating: bool) -> str:
-    """R13-1: --db > AE_DB > config (`db = path`, XDG-aware, validated) >
+    """--db > AE_DB > config (`db = path`, XDG-aware, validated) >
     walk-up repo root (pyproject.toml + data/assets.db). Without any of
     those, only `ae init` creates a DB (cwd-relative) — every other command
     errors instead of silently building an empty ./data/assets.db."""
@@ -120,18 +90,18 @@ def _resolve_db(creating: bool) -> str:
     if env:
         _DB_SOURCE = "AE_DB"
         return _require_db_exists(env, creating, "AE_DB")
-    cdb, cfg = _read_config_db()
+    cdb, cfg = service.read_config_db()
     if cdb:
         problem, hard, n = _config_db_problem(cdb)
         if problem is None or not hard:
             if problem:
                 print(f"ae: config db {cdb} — {problem} — if that is not the "
                       f"db you meant, run `ae doctor`", file=sys.stderr)
-                # R21 P0-4: the soft warning also rides the STRUCTURED
+                # The soft warning also rides the STRUCTURED
                 # output (agents read stdout/JSON, not stderr) — and when
                 # the checkout DB is an order of magnitude larger, the
                 # comparison names the trap outright
-                _IDENTITY.setdefault("warnings", []).append(
+                service.IDENTITY.setdefault("warnings", []).append(
                     f"config db {cdb} — {problem} ({n} assets) — if that is "
                     f"not the db you meant, run `ae doctor`"
                     + _checkout_db_comparison(cdb, n))
@@ -139,7 +109,7 @@ def _resolve_db(creating: bool) -> str:
             return cdb
         print(f"ae: config db {cdb} — {problem}; falling back to walk-up",
               file=sys.stderr)
-        _IDENTITY.setdefault("warnings", []).append(
+        service.IDENTITY.setdefault("warnings", []).append(
             f"config db {cdb} — {problem}; fell back to walk-up")
     d = os.path.abspath(os.getcwd())
     while True:
@@ -169,7 +139,7 @@ def _resolve_db(creating: bool) -> str:
 
 
 def _checkout_db_comparison(cdb: str, n: int) -> str:
-    """R21 P0-4: the shim knows the checkout DB — when the config points
+    """The shim knows the checkout DB — when the config points
     at a small temp DB and the checkout DB is >= 10x larger, say so."""
     checkout = os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -191,7 +161,7 @@ def _checkout_db_comparison(cdb: str, n: int) -> str:
 
 
 def _require_db_exists(path: str, creating: bool, what: str) -> str:
-    """R22 (verification find): sqlite CREATES a missing file on connect
+    """: sqlite CREATES a missing file on connect
     — a typo'd `--db` or a stale `AE_DB` silently became an empty
     0-asset db with no warning (the 0-rows-incident family the config
     path already guards: missing/foreign/temp-with-0-assets fall back).
@@ -212,12 +182,12 @@ def _db_path(args, creating: bool = False) -> str:
 
 
 def _open_db(args) -> dbmod.sqlite3.Connection:
-    _IDENTITY["warnings"] = []   # BEFORE resolution — _resolve_db appends
+    service.IDENTITY["warnings"] = []   # BEFORE resolution — _resolve_db appends
     path = _db_path(args, creating=getattr(args, "command", None) == "init")
-    _IDENTITY["db_path"] = path
-    _IDENTITY["db_source"] = _DB_SOURCE
+    service.IDENTITY["db_path"] = path
+    service.IDENTITY["db_source"] = _DB_SOURCE
     conn = dbmod.init_db(path)
-    _IDENTITY["conn"] = conn
+    service.IDENTITY["conn"] = conn
     return conn
 
 
@@ -245,14 +215,14 @@ def _short_path(path: str, width: int = 68) -> str:
 
 def _out(args, obj, table: str | None = None) -> None:
     if getattr(args, "json", False) and isinstance(obj, dict):
-        # R18 P0-4: db identity on every --json payload; R21 P0-4: the
+        # Db identity on every --json payload; the
         # config-db warnings ride along (agents read JSON, not stderr)
-        obj.setdefault("db_path", _IDENTITY.get("db_path"))
-        w = _IDENTITY.get("warnings")
+        obj.setdefault("db_path", service.IDENTITY.get("db_path"))
+        w = service.IDENTITY.get("warnings")
         if w:
             obj.setdefault("warnings", list(w))
         if "assets" not in obj:
-            conn = _IDENTITY.get("conn")
+            conn = service.IDENTITY.get("conn")
             if conn is not None:
                 try:
                     obj["assets"] = conn.execute(
@@ -275,16 +245,16 @@ def _require_ref(conn, ref) -> int:
 # ------------------------------------------------------------------ dispatch
 
 def _save_db_config(dbp: str) -> tuple[str | None, str | None]:
-    """R17-3: persist the DB path so any directory resolves it (the
+    """Persist the DB path so any directory resolves it (the
     no-database error names this file). Replaces/adds the `db = …` line,
     keeps the rest of the config. Returns (config path, previous db path
-    when it CHANGED — R18 P0-3: a silent overwrite is how the temp-db
+    when it CHANGED: a silent overwrite is how the temp-db
     incident spread; the caller names old → new)."""
-    cfg = _config_path()
-    old, _ = _read_config_db()
+    cfg = service.config_path()
+    old, _ = service.read_config_db()
     try:
         os.makedirs(os.path.dirname(cfg), exist_ok=True)
-        # R19-4: store an ABSOLUTE path — a relative `db = ./x.db` silently
+        # Store an ABSOLUTE path — a relative `db = ./x.db` silently
         # re-resolves against whatever cwd the next command runs from.
         dbp = os.path.abspath(os.path.expanduser(dbp))
         lines: list[str] = []
@@ -310,13 +280,13 @@ def _save_db_config(dbp: str) -> tuple[str | None, str | None]:
 def _cmd_init(conn, args) -> int:
     # _open_db already resolved with creating=True (a bare `ae init` in an
     # empty dir must not re-resolve and raise "no database found")
-    dbp = _IDENTITY.get("db_path") or _db_path(args)
+    dbp = service.IDENTITY.get("db_path") or _db_path(args)
     saved = None
     changed = None
     if not getattr(args, "no_save_config", False):
         saved, changed = _save_db_config(dbp)
         if changed:
-            # R18 P0-3: name the overwrite — old → new
+            # Name the overwrite — old → new
             print(f"ae: config db {changed} → {dbp}", file=sys.stderr)
     _out(args, {"db": dbp, "db_version": dbmod.db_version(conn),
                 "schema_version": dbmod.SCHEMA_VERSION, "config_saved": saved,
@@ -332,7 +302,7 @@ def _cmd_root(conn, args) -> int:
                          (args.path, args.path, r["root_id"]))
             rid = r["root_id"]
         else:
-            # P2-20: same path under two roots doubles every scan
+            # Same path under two roots doubles every scan
             dup = conn.execute("SELECT root_id, name FROM roots WHERE path=?",
                                (args.path,)).fetchone()
             if dup is not None:
@@ -361,7 +331,7 @@ def _cmd_root(conn, args) -> int:
                 f"(assets stay; re-add the root and rescan to relink)")
         detached = 0
         if args.force:
-            # P0-5: clear locations + scan_state so the next scan re-hashes and
+            # Clear locations + scan_state so the next scan re-hashes and
             # re-inserts locations under the (new) root_id — no permanent
             # rootless rows.
             conn.execute("DELETE FROM locations WHERE root_id=?", (r["root_id"],))
@@ -424,12 +394,12 @@ def _cmd_infer_relations(conn, args) -> int:
 
 def _search_kwargs(args) -> dict:
     """The full filter surface from any args namespace carrying the
-    search parser's dests — R21 P1-4: `ae sheet` and `ae search` share
+    search parser's dests: `ae sheet` and `ae search` share
     one surface (sheet used to take query/category/kind/limit only, so
     `sheet --query` mixed docs into the contact sheet while `search
     --query` did not)."""
     tags = list(getattr(args, "tags", None) or [])
-    # R18 P2 (agent feedback ④): --subject = --tag subject:X convenience
+    # : --subject = --tag subject:X convenience
     for s in (getattr(args, "subject", None) or []):
         tags.append(f"subject:{s}")
     return dict(
@@ -449,6 +419,8 @@ def _search_kwargs(args) -> dict:
         rating_min=getattr(args, "rating_min", None),
         min_bytes=getattr(args, "min_bytes", None),
         max_bytes=getattr(args, "max_bytes", None),
+        max_ms=getattr(args, "max_ms", None),
+        any_=getattr(args, "any", False),
         has_dims=getattr(args, "has_dims", False),
         publishable=getattr(args, "publishable", False),
         exclude_kind=getattr(args, "exclude_kind", None),
@@ -472,26 +444,23 @@ def _search_kwargs(args) -> dict:
 
 
 def _cmd_search(conn, args) -> int:
-    resp = search_mod.search_response(
-        conn, limit=args.limit, offset=args.offset,
-        **_search_kwargs(args))
+    # search_payload: the one response shape for both surfaces
+    # (search_response + db identity + ms + config warnings)
+    resp = service.search_payload(
+        conn, limit=args.limit, offset=args.offset, **_search_kwargs(args))
     if args.sheet:
-        # R18 P1 (agent feedback ⑦): search + contact sheet in one step
+        # : search + contact sheet in one step
         sres = sheet_mod.make_sheet(
             sheet_mod.items_from_rows(resp["rows"], conn), args.sheet,
             cols=args.cols, thumb=args.thumb)
         resp["sheet"] = sres
-    w = _IDENTITY.get("warnings")
-    if w:
-        # hints[0] is the db identity line — the config warnings follow it
-        resp["hints"][1:1] = list(w)
     rows = resp["rows"]
     if args.json:
-        # R14-5: one shape for CLI --json and MCP search — {rows, hints,
+        # One shape for CLI --json and MCP search — {rows, hints,
         # media_hits} (full field set per row; `ae path <id>` full path)
         _out(args, resp)
         return 0
-    # R13-2: basename + tags(+N) — the left-truncated path + first-4-tags
+    # Basename + tags(+N) — the left-truncated path + first-4-tags
     # table made agents misread well-tagged photos as untagged
     table_rows = []
     for r in rows:
@@ -516,78 +485,12 @@ def _cmd_search(conn, args) -> int:
     return 0
 
 
-def _doctor_payload(conn) -> dict:
-    """The doctor report as a plain dict — shared with the MCP `doctor`
-    tool (R18 P0-5)."""
-    cfgp = _config_path()
-    cfg_text = None
-    if os.path.exists(cfgp):
-        try:
-            with open(cfgp, encoding="utf-8") as f:
-                cfg_text = f.read().strip()
-        except OSError:
-            cfg_text = None
-    roots = []
-    for r in conn.execute(
-            "SELECT root_id, name, path FROM roots ORDER BY root_id"):
-        n = conn.execute("SELECT COUNT(*) FROM locations WHERE root_id=?",
-                         (r["root_id"],)).fetchone()[0]
-        roots.append({"root_id": r["root_id"], "name": r["name"],
-                      "path": r["path"], "locations": n})
-    assets = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
-    locations = conn.execute("SELECT COUNT(*) FROM locations").fetchone()[0]
-    curated = conn.execute(
-        f"SELECT COUNT(*) FROM assets a WHERE {search_mod._CURATED_COND}"
-    ).fetchone()[0]
-    checkout = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    # R21 P0-4: db candidates — which path each resolution source names
-    # and how many assets it holds (the temp-db incident class: "which
-    # db am I in" should never need a second command to answer)
-    def _cand_count(p: str):
-        try:
-            c = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
-            try:
-                return c.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
-            finally:
-                c.close()
-        except (sqlite3.Error, OSError):
-            return None
-    cands: list[dict] = []
-    seen: set[str] = set()
-    for src_name, p in (("AE_DB", os.environ.get("AE_DB")),
-                        ("config", _read_config_db()[0]),
-                        ("checkout", os.path.join(checkout, "data", "assets.db"))):
-        if p and os.path.realpath(p) not in seen:
-            seen.add(os.path.realpath(p))
-            cands.append({"source": src_name, "path": p,
-                          "assets": _cand_count(p)})
-    return {
-        "db_path": _IDENTITY.get("db_path"),
-        "db_source": _IDENTITY.get("db_source"),
-        "db_candidates": cands,
-        "schema_version": dbmod.SCHEMA_VERSION,
-        "assets": assets,
-        "locations": locations,
-        "curated": curated,
-        "curated_coverage_pct": round(100.0 * curated / assets, 1) if assets else None,
-        "roots": roots,
-        "fts_drift": dbmod.check_fts(conn),
-        "last_seen": conn.execute(
-            "SELECT MAX(last_seen) FROM assets").fetchone()[0],
-        "config": {"path": cfgp, "exists": os.path.exists(cfgp),
-                   "content": cfg_text},
-        "shim": {"ae_on_path": shutil.which("ae"),
-                 "checkout_bin": os.path.join(checkout, "bin", "ae")},
-        "session": session_mod.journal_stats(conn),
-    }
-
-
 def _cmd_doctor(conn, args) -> int:
-    """R18 P0-5: one command that answers "which db am I in, is it
+    """One command that answers "which db am I in, is it
     healthy, and what does the environment look like" — the incident a
     manual `init --db ./t.db` from /tmp persisted and every command on
     the machine searched an empty db for two rounds."""
-    out = _doctor_payload(conn)
+    out = service.doctor_payload(conn)
     if args.json:
         _out(args, out)
         return 0
@@ -605,6 +508,12 @@ def _cmd_doctor(conn, args) -> int:
         for line in out["config"]["content"].splitlines():
             print(f"          {line}")
     print(f"shim      {out['shim']['ae_on_path'] or '(not on PATH)'}")
+    v = out.get("vocabulary") or {}
+    print(f"vocab     {v.get('terms_total', 0)} terms "
+          f"({len(v.get('dead_terms') or [])} dead)"
+          f"   topics {v.get('topics_total', 0)} "
+          f"({len(v.get('zero_topics') or [])} zero-hit)"
+          + (f"   profile {v['profile']}" if v.get("profile") else ""))
     sj = out.get("session") or {}
     print(f"session   {sj.get('sessions', 0)} sessions ({sj.get('open', 0)} open)"
           f"  {sj.get('events', 0)} events"
@@ -616,11 +525,11 @@ def _cmd_doctor(conn, args) -> int:
 
 
 def _cmd_session(conn, args) -> int:
-    """P0: the session journal — what moved, when, why (design:
+    """The session journal — what moved, when, why (design:
     docs/design/session-journal.md)."""
     act = args.session_command
     if act == "open":
-        # R21 P0-2 duplicate-project guard + R22 N7: ValueError flows
+        # 2 duplicate-project guard + the exit-2 convention: ValueError flows
         # straight to main()'s exit-2 convention
         s = session_mod.open_session(
             conn, project=args.project, harness=args.harness,
@@ -647,7 +556,7 @@ def _cmd_session(conn, args) -> int:
         return 0
     if act == "annotate":
         if args.event is not None:
-            # R21 P0-3: the event-level repair path
+            # The event-level repair path
             if args.purpose is None:
                 raise ValueError("annotate --event needs --purpose")
             s = session_mod.annotate_event(conn, args.event, args.purpose)
@@ -762,7 +671,7 @@ def _cmd_session(conn, args) -> int:
         print(f"  {s['session_uid']}  [{s['status']}]  {s['opened_at']}  "
               f"{s.get('deposit', 0)}dep/{s.get('extract', 0)}ext/"
               f"{s.get('note', 0)}note  {_short_path(s.get('project') or '', 44)}")
-    # R21 P0-3: the event DETAIL — gaps you can repair, not just count
+    # The event DETAIL — gaps you can repair, not just count
     for e in data["events"]:
         print(f"  event {e['event_id']}  {e['kind']}/{e['op'] or '-'}  "
               f"{e.get('asset') or ''}  session {e['session_uid']}  "
@@ -773,7 +682,7 @@ def _cmd_session(conn, args) -> int:
 
 
 def _cmd_fetch(conn, args) -> int:
-    """R18 §2.8 (agent feedback ⑧): the optional external adapter —
+    """: the optional external adapter —
     Commons search → download (cache) → import with rights/provenance."""
     result = fetch_mod.fetch(
         conn, args.query, source=args.source, limit=args.limit,
@@ -855,13 +764,13 @@ def _cmd_tags(conn, args) -> int:
         conds.append("t.namespace=?")
         params.append(args.namespace)
     if args.query:
-        q = search_mod.like_escape(args.query)  # N11: escape %/_/\
+        q = search_mod.like_escape(args.query)  # Escape %/_/\
         conds.append("(t.name LIKE ? ESCAPE '\\' OR t.norm LIKE ? ESCAPE '\\')")
         params += [f"%{q}%", f"%{q}%"]
     if conds:
         sql += " WHERE " + " AND ".join(conds)
     sql += " GROUP BY t.tag_id ORDER BY t.namespace, t.name"
-    if args.limit:                      # R21 P2-3: 3,516 tags is a lot
+    if args.limit:                      # 3,516 tags is a lot
         sql += " LIMIT ?"               # of output without one
         params.append(args.limit)
     rows = [dict(r) for r in conn.execute(sql, params)]
@@ -871,7 +780,7 @@ def _cmd_tags(conn, args) -> int:
 
 def _cmd_tag(conn, args) -> int:
     if args.tag_command == "bulk":
-        # R21 P1-6: the batch entry — importer.tag_bulk_file (shared with
+        # The batch entry — importer.tag_bulk_file (shared with
         # the MCP tag tool)
         _out(args, importer_mod.tag_bulk_file(conn, args.from_file))
         return 0
@@ -913,7 +822,7 @@ def _cmd_tag(conn, args) -> int:
 
 def _cmd_rate(conn, args) -> int:
     aid = _require_ref(conn, args.ref)
-    v = dbmod.set_rating(conn, aid, args.value, args.note)  # N6: 0..5 check
+    v = dbmod.set_rating(conn, aid, args.value, args.note)  # 0..5 check
     conn.commit()
     _out(args, {"asset_id": aid, "rating": v, "note": args.note})
     return 0
@@ -922,14 +831,14 @@ def _cmd_rate(conn, args) -> int:
 def _cmd_relate(conn, args) -> int:
     src = _require_ref(conn, args.src)
     dst = _require_ref(conn, args.dst)
-    sess = session_mod.resolve(conn)  # P2: a relate made mid-session is
+    sess = session_mod.resolve(conn)  # A relate made mid-session is
     # stamped source='session' (model.SOURCE_RANK) and journaled as a
     # note/relate event, so the relation carries the session identity
     # the bare source flag alone would lose.
     changed = relations_mod._write_relation(
         conn, src, dst, args.type, "session" if sess else "manual",
         args.note, validate=not args.force,
-    )  # N5: whitelist, --force escapes
+    )  # Whitelist, --force escapes
     if sess:
         session_mod.record_event(
             conn, "note", "relate", session=sess, purpose_note=args.note,
@@ -968,7 +877,7 @@ def _cmd_export(conn, args) -> int:
     text = (exporting_mod.format_csv(rows) if args.format == "csv"
             else exporting_mod.format_jsonl(rows))
     if args.out:
-        # R5-4: --out writes the file FIRST (same shape as the bibtex branch);
+        # --out writes the file FIRST (same shape as the bibtex branch);
         # --json only changes the machine-readable summary, it must not
         # silently skip the write.
         with open(args.out, "w", encoding="utf-8") as f:
@@ -999,7 +908,7 @@ def _cmd_annotate(conn, args) -> int:
     else:
         patch = json.loads(args.meta)
     if not isinstance(patch, dict):
-        raise ValueError("--meta must be a JSON object")  # N4
+        raise ValueError("--meta must be a JSON object")
     row = conn.execute("SELECT meta FROM assets WHERE asset_id=?", (aid,)).fetchone()
     try:
         meta = json.loads(row["meta"]) if row and row["meta"] else {}
@@ -1038,7 +947,7 @@ def _cmd_works(conn, args) -> int:
             raise ValueError(f"no such work: {args.work_id}")
         _out(args, w)
     elif args.works_command == "report":
-        # R18 P2 (agent feedback ⑨): slot coverage — which roles the
+        # : slot coverage — which roles the
         # work's parts actually fill
         w = adopt.works_show(conn, args.work_id)
         if w is None:
@@ -1050,7 +959,7 @@ def _cmd_works(conn, args) -> int:
                "kind": w.get("kind"), "status": w.get("status"),
                "parts": len(w["parts"]), "by_role": by_role}
         if args.with_assets:
-            # R21 P1-7: the asset detail in one shot — id/role/note/path/
+            # The asset detail in one shot — id/role/note/path/
             # license, so a publication CREDITS/purpose table generates
             out["assets"] = [
                 dict(r) for r in conn.execute(
@@ -1076,7 +985,7 @@ def _cmd_works(conn, args) -> int:
 
 
 def _resolve_collection(conn, ref) -> int:
-    """collection_id (int) or name — P2-20: docs say <coll>, agents pass names."""
+    """collection_id (int) or name: docs say <coll>, agents pass names."""
     s = str(ref).strip()
     row = None
     if s.isdigit():
@@ -1139,7 +1048,7 @@ def _cmd_optimize(conn, args) -> int:
         return 0
     if not args.yes:
         if not sys.stdin.isatty():
-            # P1-9: agents/cron/CI — never EOFError on input()
+            # Agents/cron/CI — never EOFError on input()
             print(f"run {run_id}: {n} proposed proposal(s) match the filters — "
                   f"non-interactive, pass --yes to apply", file=sys.stderr)
             return 2
@@ -1215,7 +1124,7 @@ def _cmd_report(conn, args) -> int:
         missing = conn.execute(
             "SELECT COUNT(*) FROM assets WHERE status='missing'"
         ).fetchone()[0]
-        # N8: split the two ways an asset goes missing — edited in place
+        # Split the two ways an asset goes missing — edited in place
         # (lifecycle='superseded', collectible by ``ae db gc``) vs truly lost.
         superseded_n = conn.execute(
             "SELECT COUNT(*) FROM assets WHERE status='missing' AND lifecycle='superseded'"
@@ -1232,7 +1141,7 @@ def _cmd_report(conn, args) -> int:
                     "truly_missing": missing - superseded_n,
                     "missing_samples": samples})
     elif args.report_command == "uncurated":
-        # R18-2: curation coverage — assets nobody has tagged, described,
+        # Curation coverage — assets nobody has tagged, described,
         # or rated. Hash-named bulk exports dominate the uncurated set.
         cur = ("(EXISTS (SELECT 1 FROM asset_tags uc WHERE uc.asset_id=a.asset_id)"
                " OR a.meta LIKE '%\"manifest_desc\"%'"
@@ -1263,7 +1172,7 @@ def _cmd_report(conn, args) -> int:
                                      if total else None),
                     "uncurated_by_kind": by_kind, "samples": samples})
     elif args.report_command == "rights":
-        # R21 P1-2: rights coverage — --publishable silently drops assets
+        # Rights coverage — --publishable silently drops assets
         # without a rights row (63.5% of a real corpus); this makes the
         # gap visible instead of mysterious
         total = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
@@ -1285,38 +1194,24 @@ def _cmd_report(conn, args) -> int:
             "by_license": by_license,
             "missing_by_category": missing_by_category})
     elif args.report_command == "synonyms":
-        # R21 P2-2: vocabulary maintenance — which SYNONYMS/synonyms.json
-        # terms have 0 hits in THIS db (the --expand advice is only as
-        # good as the table's coverage; 7/122 were dead in a real corpus)
-        terms: set[str] = set()
-        for k, vs in rules_mod.synonyms().items():
-            terms.add(k)
-            terms.update(vs)
-        dead = []
-        for t in sorted(terms):
-            pat = "%" + search_mod.like_escape(t) + "%"
-            hit = (conn.execute(
-                       "SELECT 1 FROM locations WHERE path LIKE ? "
-                       "ESCAPE '\\' LIMIT 1", (pat,)).fetchone()
-                   or conn.execute(
-                       "SELECT 1 FROM texts WHERE body LIKE ? ESCAPE '\\' "
-                       "LIMIT 1", (pat,)).fetchone()
-                   or conn.execute(
-                       "SELECT 1 FROM tags t JOIN asset_tags at2 "
-                       "ON at2.tag_id=t.tag_id WHERE t.name LIKE ? "
-                       "ESCAPE '\\' OR t.norm LIKE ? ESCAPE '\\' LIMIT 1",
-                       (pat, pat)).fetchone())
-            if not hit:
-                dead.append(t)
-        _out(args, {"terms": len(terms), "dead_count": len(dead),
-                    "dead": dead})
+        # Vocabulary maintenance — the SAME count `ae doctor` reports
+        # (service.vocabulary_coverage): terms and topic rules with 0
+        # hits in THIS db (the --expand advice is only as good as the
+        # table's coverage; 7/122 were dead in a real corpus)
+        cov = service.vocabulary_coverage(conn)
+        _out(args, {"terms": cov["terms_total"],
+                    "dead_count": len(cov["dead_terms"]),
+                    "dead": cov["dead_terms"],
+                    "topics": cov["topics_total"],
+                    "zero_topics": cov["zero_topics"],
+                    "profile": cov["profile"]})
     return 0
 
 
 def _cmd_stats(conn, args) -> int:
     s = search_mod.stats(conn)
     if getattr(args, "json", False):
-        # R21 P0-4: through _out — db_path/assets/warnings ride along
+        # Through _out — db_path/assets/warnings ride along
         # (the temp-db incident class was first spotted ON stats)
         _out(args, s)
         return 0
@@ -1377,13 +1272,13 @@ def _cmd_import(conn, args) -> int:
 
 
 def _cmd_facets(conn, args) -> int:
-    """D3/R12-5: the browsable vocabulary — values + counts (+ a sample id
+    """The browsable vocabulary — values + counts (+ a sample id
     per value) so agents stop guessing --topic/--project/--tag strings."""
     fields = ([args.field] if args.field
               else ["category", "kind", "subtype", "topic", "project", "tag"])
     out: dict = {}
     if args.meta_keys:
-        # R21 P1-5: which meta keys actually exist, and how populated
+        # Which meta keys actually exist, and how populated
         from collections import Counter
         cnt: Counter = Counter()
         for r in conn.execute(
@@ -1403,7 +1298,7 @@ def _cmd_facets(conn, args) -> int:
                      FROM tags t JOIN asset_tags at ON at.tag_id=t.tag_id
                      GROUP BY t.tag_id ORDER BY n DESC LIMIT ?""", (args.limit,))
         elif f in ("era", "medium"):
-            # R21 P1-5: meta JSON fields via json_extract
+            # Meta JSON fields via json_extract
             rows = conn.execute(
                 f"""SELECT json_extract(meta, '$.{f}') AS value,
                           COUNT(*) AS n, MIN(asset_id) AS sample_id
@@ -1446,8 +1341,8 @@ def _cmd_facets(conn, args) -> int:
 
 
 def _cmd_sheet(conn, args) -> int:
-    """D4: Pillow contact sheet — refs, or a filtered selection."""
-    # R17-2: --refs is an alias for the positional refs (agents kept
+    """Pillow contact sheet — refs, or a filtered selection."""
+    # --refs is an alias for the positional refs (agents kept
     # trying the flag first); positional wins when both are given.
     refs = args.refs or getattr(args, "refs_opt", None) or []
     if refs:
@@ -1465,7 +1360,7 @@ def _cmd_sheet(conn, args) -> int:
                 "license": lic["license"] if lic else None,
             })
     else:
-        # R21 P1-4: the full search filter surface (the sheet parser
+        # The full search filter surface (the sheet parser
         # carries the search dests)
         rows = search_mod.search(conn, limit=args.limit,
                                  **_search_kwargs(args))
@@ -1531,7 +1426,7 @@ def _cmd_adopt_okf(conn, args) -> int:
 
 
 def _cmd_similar(conn, args) -> int:
-    """R12-6 find-similar: the seed's closest dHash pairs (report-only)."""
+    """6 find-similar: the seed's closest dHash pairs (report-only)."""
     _out(args, near_mod.near_duplicates(
         conn, threshold=args.threshold,
         limit=None if args.all else args.limit, seed=args.ref))
@@ -1553,13 +1448,13 @@ def _cmd_db(conn, args) -> int:
         }
         _out(args, info, _table([info], list(info.keys())))
     elif args.db_command == "gc":
-        # N8/R3: superseded-missing collection lives in db.gc_assets —
-        # shared with the MCP db tool (R4-2); now_iso-format cutoff (R3-2),
-        # live-location guard (R3-3), uniform pre-check output (R3-4),
+        # Superseded-missing collection lives in db.gc_assets —
+        # shared with the MCP db tool; now_iso-format cutoff,
+        # live-location guard, uniform pre-check output,
         # negative-days rejection.
         _out(args, dbmod.gc_assets(conn, days=args.days, dry_run=args.dry_run))
     elif args.db_command == "check-fts":
-        # R15-1: per-tag asset_tags vs FTS tags_text drift audit; a clean
+        # Per-tag asset_tags vs FTS tags_text drift audit; a clean
         # report has no "drift"/"hint" keys.
         _out(args, dbmod.check_fts(conn))
     else:
@@ -1656,102 +1551,132 @@ def _dispatch(conn, args) -> int:
 # ------------------------------------------------------------------ parser
 
 def _add_search_filters(p) -> None:
-    """The shared filter surface of `search` and `sheet` (R21 P1-4: one
+    """The shared filter surface of `search` and `sheet` One
     surface — `sheet --query X --media` used to reject --media, so the
-    contact sheet mixed docs into the page while search did not)."""
-    p.add_argument("--query")
-    p.add_argument("--tag", action="append", dest="tags")
-    p.add_argument("--tag-ns")
-    p.add_argument("--tag-not", action="append", dest="tag_not")
-    p.add_argument("--category")
-    p.add_argument("--subtype")
-    p.add_argument("--topic")
-    p.add_argument("--project")
-    p.add_argument("--root")
-    p.add_argument("--license")
-    p.add_argument("--status")
-    p.add_argument("--lifecycle")
-    p.add_argument("--rating-min", type=float)
-    p.add_argument("--min-bytes", type=int)
-    p.add_argument("--max-bytes", type=int)
-    p.add_argument("--has-dims", action="store_true")
-    p.add_argument("--publishable", action="store_true",
-                    help="only assets with rights.publishable=1 — an asset "
-                         "without a rights row counts as not publishable "
-                         "(ae report rights shows the coverage)")
-    p.add_argument("--curated", action="store_true",
-                    help="only curated assets: has a tag, a description "
-                         "(manifest/OKF/caption), or a rating (R18-2)")
-    p.add_argument("--kind", action="append",
-                    help="repeatable/comma-joined (D1); a value naming a "
-                         "category acts as --category (R13-3)")
-    p.add_argument("--exclude-kind", action="append")
-    p.add_argument("--media", action="store_true",
-                    help="preset: visual/audio kinds only (D1) — photo, "
-                         "plate, image, vector, animation, video, font, "
-                         "music; curated hero kinds (photo/plate/vector) "
-                         "get the x2 prior (R17-1/R18-1) and rank above "
-                         "uncurated rows (R21 P2-1)")
-    p.add_argument("--hero", action="store_true",
-                    help="preset: hero kinds only — photo/plate/vector "
-                         "(R17-1; the media preset with the prior)")
-    p.add_argument("--substring", action="store_true",
-                    help="LIKE fallback for every term, not just CJK (R12-1)")
-    p.add_argument("--expand", action="store_true",
+    contact sheet mixed docs into the page while search did not).
+    The flags are grouped for --help readability (same dests, same
+    parity — the MCP twin keeps 14 top-level params and moves the rest
+    into the `filters` object)."""
+    gq = p.add_argument_group("query shape")
+    gq.add_argument("--query")
+    gq.add_argument("--any", action="store_true",
+                    help="OR-combine the query terms (a long "
+                         "natural-language query AND-combined returns 0 "
+                         "rows when no single row holds every term)")
+    gq.add_argument("--expand", action="store_true",
                     help="OR synonyms: tag_aliases targets + rules.SYNONYMS "
-                         "(R12-2 cross-language bridge); plural stems too "
-                         "(students -> student, R21 P2-2)")
-    p.add_argument("--exact", action="store_true",
+                         "(cross-language bridge); plural stems too "
+                         "(students -> student)")
+    gq.add_argument("--exact", action="store_true",
                     help="FTS token/phrase match without the prefix wildcard "
                          "(Francis must not rank francisco-rizi first); "
                          "suppresses the LIKE-only tier for Latin terms")
-    p.add_argument("--diverse", action="store_true",
+    gq.add_argument("--substring", action="store_true",
+                    help="LIKE fallback for every term, not just CJK")
+    gq.add_argument("--max-ms", type=float,
+                    help="slow-query budget in ms (default 1000): past "
+                         "it a hint says so — a LIKE-tier body scan "
+                         "names the char count, any slower query reports "
+                         "its ms. Labels a hint, does NOT abort")
+    gk = p.add_argument_group("presets & kinds")
+    gk.add_argument("--kind", action="append",
+                    help="repeatable/comma-joined; a value naming a "
+                         "category acts as --category")
+    gk.add_argument("--exclude-kind", action="append")
+    gk.add_argument("--media", action="store_true",
+                    help="preset: visual/audio kinds only — photo, "
+                         "plate, image, vector, animation, video, font, "
+                         "music; curated hero kinds (photo/plate/vector) "
+                         "get the x2 prior and rank above "
+                         "uncurated rows")
+    gk.add_argument("--hero", action="store_true",
+                    help="preset: hero kinds only — photo/plate/vector "
+                         "(the media preset with the prior)")
+    gk.add_argument("--curated", action="store_true",
+                    help="only curated assets: has a tag, a description "
+                         "(manifest/OKF/caption), or a rating")
+    gk.add_argument("--publishable", action="store_true",
+                    help="only assets with rights.publishable=1 — an asset "
+                         "without a rights row counts as not publishable "
+                         "(ae report rights shows the coverage)")
+    gt = p.add_argument_group("tags")
+    gt.add_argument("--tag", action="append", dest="tags")
+    gt.add_argument("--tag-ns")
+    gt.add_argument("--tag-not", action="append", dest="tag_not")
+    gf = p.add_argument_group("filters")
+    gf.add_argument("--category")
+    gf.add_argument("--subtype")
+    gf.add_argument("--topic")
+    gf.add_argument("--project")
+    gf.add_argument("--root")
+    gf.add_argument("--license")
+    gf.add_argument("--status")
+    gf.add_argument("--lifecycle")
+    gf.add_argument("--rating-min", type=float)
+    gf.add_argument("--min-bytes", type=int)
+    gf.add_argument("--max-bytes", type=int)
+    gf.add_argument("--has-dims", action="store_true")
+    gf.add_argument("--min-width", type=int)
+    gf.add_argument("--max-width", type=int)
+    gf.add_argument("--min-height", type=int)
+    gf.add_argument("--max-height", type=int)
+    gf.add_argument("--orient", choices=["portrait", "landscape", "square"])
+    gf.add_argument("--era", help="meta.era filter (annotate --meta "
+                                  '{"era": "13th"}); free-form')
+    gf.add_argument("--medium", help="meta.medium filter; free-form")
+    gf.add_argument("--subject", action="append",
+                    help="subject-namespace tag filter (convenience for "
+                         "--tag subject:X; repeatable)")
+    gd = p.add_argument_group("diversity")
+    gd.add_argument("--diverse", action="store_true",
                     help="fold near-duplicate rows out in rank order — "
                          "dHash, shared provenance, relation edges "
-                         "(R21 P1-8); the kept row carries `also: [ids]` "
+                         "; the kept row carries `also: [ids]` "
                          "(the sheet cell says so too)")
-    p.add_argument("--diverse-threshold", type=int, default=5,
+    gd.add_argument("--diverse-threshold", type=int, default=5,
                     help="max Hamming distance for --diverse (default 5, "
                          "the `ae similar` metric)")
-    p.add_argument("--diverse-stem", action="store_true",
+    gd.add_argument("--diverse-stem", action="store_true",
                     help="--diverse: also fold on tag-overlap + filename-"
                          "stem prefix — opt-in because a real corpus "
                          "cannot tell same-work crops from a chapter's "
-                         "figure series without user intent (R22 N2)")
-    p.add_argument("--min-width", type=int)
-    p.add_argument("--max-width", type=int)
-    p.add_argument("--min-height", type=int)
-    p.add_argument("--max-height", type=int)
-    p.add_argument("--orient", choices=["portrait", "landscape", "square"])
-    p.add_argument("--era", help="meta.era filter (annotate --meta "
-                                  '{"era": "13th"}); free-form')
-    p.add_argument("--medium", help="meta.medium filter; free-form")
-    p.add_argument("--subject", action="append",
-                    help="subject-namespace tag filter (convenience for "
-                         "--tag subject:X; repeatable)")
+                         "figure series without user intent")
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="ae", description="asset-engine — headless data-asset management engine"
+        prog="ae", description="asset-engine — headless data-asset management engine",
+        epilog="""commands
+  Browse   search  get  path  sheet  preview  similar  facets  tags  stats  report  doctor
+  Edit     tag  rate  relate  annotate  works  collections  optimize  session
+  Move     root  scan  adopt-manifest  adopt-listscan  adopt-okf  export
+           export-okf  export-sidecars  import-sidecars  infer-relations
+           fetch  import  checkout
+  Admin    init  db  mcp
+""",
     )
     p.add_argument("--version", action="version", version=f"asset-engine {__version__}")
-    # P1-7: --db works before AND after the subcommand. SUPPRESS on both so a
+    # --db works before AND after the subcommand. SUPPRESS on both so a
     # leaf default never clobbers a group/top-level value.
     p.add_argument("--db", default=argparse.SUPPRESS,
                    help=f"DB path (env AE_DB, default {DEFAULT_DB})")
+    p.add_argument("--profile", default=argparse.SUPPRESS,
+                   help="profile.toml extending the rule sets — topics/"
+                        "dirs/hero (env AE_PROFILE; default built-ins)")
     sub = p.add_subparsers(dest="command", required=True)
 
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--db", default=argparse.SUPPRESS,
                         help=f"DB path (env AE_DB, default {DEFAULT_DB})")
+    common.add_argument("--profile", default=argparse.SUPPRESS,
+                        help="profile.toml (env AE_PROFILE)")
 
     ip = sub.add_parser("init", parents=[common],
                         help="create/migrate the database; saves the DB path "
-                            "to ~/.config/asset-engine/config (R17-3)")
+                            "to ~/.config/asset-engine/config")
     ip.add_argument("--no-save-config", action="store_true",
                     help="do not persist the DB path to the user config")
-    ip.add_argument("--json", action="store_true")  # R19-4
+    ip.add_argument("--json", action="store_true")
 
     rp = sub.add_parser("root", parents=[common], help="manage roots")
     rsub = rp.add_subparsers(dest="root_command", required=True)
@@ -1810,15 +1735,15 @@ def build_parser() -> argparse.ArgumentParser:
    "media_hits": 20, "hero_hits": 3, "db_path": "...", "assets": 32476}
 media_hits/hero_hits are full-set counts (null when the hint gate is
 off; hero_hits needs --media/--hero). hints[0] is the db identity line
-(R18 P0-4), then any config-db warnings (R21 P0-4); a zero-row result
+, then any config-db warnings; a zero-row result
 with narrowing filters (--era/--orient/--publishable/…) carries a
-filter-diagnosis hint — the filter, not the corpus, emptied it (R21
-P1-1). Row fields: asset_id, name, path, sha256, bytes, ext,
+filter-diagnosis hint — the filter, not the corpus, emptied it.
+    Row fields: asset_id, name, path, sha256, bytes, ext,
 category, kind, subtype, topic, project, status, lifecycle, rating,
-width, height, duration_ms, tags, why (R18: which field/tag/desc/
-synonym hit; R21: substring), curated, license/publishable/
-attribution_required (R21: null when no rights row), era/medium (meta
-JSON, R21), also (R21: --diverse folded ids), score, snippet.""")
+width, height, duration_ms, tags, why Which field/tag/desc/
+synonym hit; substring), curated, license/publishable/
+attribution_required (Null when no rights row), era/medium (meta
+JSON), also (--diverse folded ids), score, snippet.""")
     _add_search_filters(sp)
     sp.add_argument("--sheet", metavar="PATH",
                     help="also render a contact sheet of the result page "
@@ -1838,7 +1763,7 @@ JSON, R21), also (R21: --diverse folded ids), score, snippet.""")
     sp.add_argument("--query")
     sp.add_argument("--asset", help="tags of this asset ref")
     sp.add_argument("--limit", type=int, default=200,
-                    help="max rows (0 = all; R21 P2-3: 3,516 tags is a lot "
+                    help="max rows (0 = all; 3,516 tags is a lot "
                          "of unbounded output)")
     sp.add_argument("--json", action="store_true")
 
@@ -1870,7 +1795,7 @@ JSON, R21), also (R21: --diverse folded ids), score, snippet.""")
     tb = tsub.add_parser("bulk", parents=[common],
                          help="batch tag add from a jsonl file — one "
                               "{ref|refs, tags, ns?} object per line "
-                              "(R21 P1-6: 95 photos = one file, not 95 "
+                              "95 photos = one file, not 95 "
                               "commands)")
     tb.add_argument("--from-file", required=True)
     tb.add_argument("--json", action="store_true")
@@ -1937,7 +1862,7 @@ JSON, R21), also (R21: --diverse folded ids), score, snippet.""")
     wr.add_argument("work_id", type=int)
     wr.add_argument("--with-assets", action="store_true",
                     help="include the asset detail (id/role/note/path/"
-                         "license) — R21 P1-7: one-shot publication "
+                         "license): one-shot publication "
                          "CREDITS/purpose table")
     wr.add_argument("--json", action="store_true")
     wpa = wsub.add_parser("part", parents=[common])
@@ -2050,7 +1975,7 @@ JSON, R21), also (R21: --diverse folded ids), score, snippet.""")
     dr = dsub.add_parser("reindex-fts", parents=[common])
     dr.add_argument("--json", action="store_true")
     dcf = dsub.add_parser("check-fts", parents=[common],
-                          help="DB<->FTS drift audit (R15-1)")
+                          help="DB<->FTS drift audit")
     dcf.add_argument("--json", action="store_true")
     dg = dsub.add_parser("gc", parents=[common],
                          help="collect superseded missing assets older than --days")
@@ -2089,7 +2014,7 @@ JSON, R21), also (R21: --diverse folded ids), score, snippet.""")
                     "resolve — explicit > AE_SESSION > newest open)")
     sp.add_argument("--allow-closed", action="store_true",
                     help="with --session: append to a closed session "
-                         "instead of erroring (R22 N3)")
+                         "instead of erroring")
     sp.add_argument("--dropped", help="JSON file: the agent's list of "
                     "deliberately dropped files ({path,bytes,reason,...}), "
                     "merged into --report (D-5)")
@@ -2107,24 +2032,24 @@ JSON, R21), also (R21: --diverse folded ids), score, snippet.""")
     sp.add_argument("--json", action="store_true")
 
     fp = sub.add_parser("facets", parents=[common],
-                        help="facet values + counts (D3: browse before you query)")
+                        help="facet values + counts (Browse before you query)")
     fp.add_argument("--field", choices=("category", "kind", "subtype", "topic",
                                         "project", "tag", "era", "medium",
                                         "license", "root", "status",
                                         "lifecycle", "namespace"))
     fp.add_argument("--limit", type=int, default=40)
     fp.add_argument("--meta-keys", action="store_true",
-                    help="top-level meta keys + counts (R21 P1-5: which "
+                    help="top-level meta keys + counts Which "
                          "meta vocabulary actually exists)")
     fp.add_argument("--json", action="store_true")
 
     dc = sub.add_parser("doctor", parents=[common],
-                        help="environment + db health report (R18 P0-5)")
+                        help="environment + db health report")
     dc.add_argument("--json", action="store_true")
 
     fc = sub.add_parser("fetch", parents=[common],
                         help="Wikimedia Commons search -> download -> import "
-                             "with rights/provenance (R18 §2.8; not a crawler)")
+                             "with rights/provenance (not a crawler)")
     fc.add_argument("--query", required=True)
     fc.add_argument("--source", default="commons", choices=["commons"])
     fc.add_argument("--limit", type=int, default=10)
@@ -2145,16 +2070,16 @@ JSON, R21), also (R21: --diverse folded ids), score, snippet.""")
                     "resolve — explicit > AE_SESSION > newest open)")
     fc.add_argument("--allow-closed", action="store_true",
                     help="with --session: append to a closed session "
-                         "instead of erroring (R22 N3)")
+                         "instead of erroring")
     fc.add_argument("--json", action="store_true")
 
     shp = sub.add_parser(
         "sheet", parents=[common],
-        help="Pillow contact sheet (D4): refs or a filtered selection",
+        help="Pillow contact sheet: refs or a filtered selection",
         epilog="""--json fields: {"out", "cols", "rows", "cells",
 "placeholder_cells" (docs/missing thumbs rendered as grey placeholders),
 "errors" (unresolved refs), "db_path", "assets"}.
-With no refs, the FULL search filter surface applies (R21 P1-4) —
+With no refs, the FULL search filter surface applies —
 `sheet --query X --media` no longer mixes docs into the sheet.""")
     shp.add_argument("refs", nargs="*",
                      help="asset refs (positional; --refs is an alias — "
@@ -2175,7 +2100,7 @@ With no refs, the FULL search filter surface applies (R21 P1-4) —
     pv.add_argument("--json", action="store_true")
 
     co = sub.add_parser("checkout", parents=[common],
-                        help="take assets out with their rights trail (D5)")
+                        help="take assets out with their rights trail")
     co.add_argument("refs", nargs="+")
     co.add_argument("--to", required=True)
     co.add_argument("--credits", help="append a Markdown credits table here")
@@ -2189,12 +2114,12 @@ With no refs, the FULL search filter surface applies (R21 P1-4) —
                     "resolve — explicit > AE_SESSION > newest open)")
     co.add_argument("--allow-closed", action="store_true",
                     help="with --session: append to a closed session "
-                         "instead of erroring (R22 N3)")
+                         "instead of erroring")
     co.add_argument("--require-rights", action="store_true",
                     help="refuse the whole checkout when a ref has no "
                          "rights row (or a NULL license) — without it, "
                          "each gap is named in the result's warnings "
-                         "(R21 P1-3)")
+                         "")
     co.add_argument("--json", action="store_true")
 
     sp = sub.add_parser("session", parents=[common],
@@ -2208,7 +2133,7 @@ With no refs, the FULL search filter surface applies (R21 P1-4) —
     so.add_argument("--purpose")
     so.add_argument("--allow-multiple", action="store_true",
                     help="permit a second open session for the same "
-                         "project (parallel agents; R21 P0-2)")
+                         "project (parallel agents)")
     so.add_argument("--json", action="store_true")
     sn = ssub.add_parser("note", parents=[common],
                          help="note on the active (or given) session")
@@ -2222,7 +2147,7 @@ With no refs, the FULL search filter surface applies (R21 P1-4) —
     sa = ssub.add_parser("annotate", parents=[common],
                          help="fill in the purpose (and/or a note; "
                               "--event fills an event's purpose_note — "
-                              "the gaps repair path, R21 P0-3)")
+                              "the gaps repair path)")
     sa.add_argument("session", nargs="?")
     sa.add_argument("--purpose")
     sa.add_argument("--note")
@@ -2236,7 +2161,7 @@ With no refs, the FULL search filter surface applies (R21 P1-4) —
     sl.add_argument("--json", action="store_true")
     sh = ssub.add_parser("show", parents=[common],
                          help="the session timeline (default: active; "
-                              "read events hide unless --all, R21 P2-4)")
+                              "read events hide unless --all)")
     sh.add_argument("session", nargs="?")
     sh.add_argument("--all", action="store_true",
                     help="include the read events")
@@ -2253,7 +2178,7 @@ With no refs, the FULL search filter surface applies (R21 P1-4) —
     sg = ssub.add_parser("gaps", parents=[common],
                          help="the ask-user queue: sessions/events without "
                               "a purpose (with the repair command per "
-                              "event, R21 P0-3)")
+                              "event)")
     sg.add_argument("--project")
     sg.add_argument("--since")
     sg.add_argument("--json", action="store_true")
@@ -2303,12 +2228,16 @@ def main(argv=None) -> int:
         except (ValueError, OSError):
             pass
     args = build_parser().parse_args(argv)
+    # The profile resolves once per process (rules caches it) —
+    # --profile before the subcommand, else AE_PROFILE
+    rules_mod.set_profile(getattr(args, "profile", None)
+                          or os.environ.get("AE_PROFILE"))
     conn = None
     try:
-        conn = _open_db(args)  # R13-1: resolution errors land here too
+        conn = _open_db(args)  # Resolution errors land here too
         return _dispatch(conn, args)
     except (ValueError, TypeError, OSError, sqlite3.Error) as e:
-        # P1-11/R9-1: clean message + exit 2 instead of a traceback
+        # Clean message + exit 2 instead of a traceback
         # (OSError: --dropped/--meta-file pointing at a missing file;
         #  ValueError: no database found — only `ae init` creates one)
         print(f"error: {e}", file=sys.stderr)

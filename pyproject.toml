@@ -39,7 +39,7 @@ build-backend = "uv_build"
 [tool.uv.build-backend]
 module-root = ""
 module-name = "asset_engine"
-# R18-4: the sdist travels with the source tree — tests, the agent skill,
+# The sdist travels with the source tree — tests, the agent skill,
 # the shim, and the contributor guide (the wheel is the module alone).
 source-include = ["tests/**", "skill/**", "bin/**", "AGENTS.md", "LICENSE"]
 

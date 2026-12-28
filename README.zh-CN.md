@@ -3,7 +3,7 @@
 [![CI](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License](https://img.shields.io/badge/license-MITNC--1.1-orange)
-![Tests](https://img.shields.io/badge/tests-245-brightgreen)
+![Tests](https://img.shields.io/badge/tests-397-brightgreen)
 ![Deps](https://img.shields.io/badge/deps-Pillow%20%2B%20SQLite-lightgrey)
 
 **一个本地、无头的素材库——AI agent 真的搜得到，也用得安全。**
@@ -37,11 +37,14 @@ $ ae checkout 32 30 31 --to assets/historical --credits CREDITS.md
 
 ## 为什么
 
-- **Agent 找得到东西。**路径/标签/facet/正文上的加权 bm25、描述层
-  bigram 索引、句中也命中的 CJK 词（不只在句首）、`--expand` 跨语言
-  桥接、`--media`/`--hero` 预设挡住书内插图和渲染缓存淹没真素材——
-  外加每次搜索后的一条 hint，告诉 agent 结果*为什么*长这样（媒体被
-  埋、语料缺这个题材、索引过期，或者有个待补的覆盖缺口）。
+- **Agent 找得到东西。**路径/标签/facet/正文上的加权 bm25；CJK 词
+  经 bigram 正文索引 + 描述索引句中也命中（不只在句首）——没有
+  语料规模级扫描（1.45 亿字符的库答 数学/几何/玫瑰窗 只要
+  0.2–0.4 秒），自然语言提问也能命中装着它内容词的那几篇文档。
+  `--expand` 跨语言桥接、`--media`/`--hero` 预设挡住书内插图和
+  渲染缓存淹没真素材——外加每次搜索后的一条 hint，告诉 agent
+  结果*为什么*长这样（媒体被埋、语料缺这个题材、索引过期、有个
+  待补的覆盖缺口，或者这次查询走了贵的 LIKE 兜底）。
 - **Agent 用得安全。**版权与来源就存在每个资产旁边；`optimize` 把
   保留/降级决定做成 agent 逐条应用的 *proposals*；隔离只移动文件、
   永不删除；`checkout` 把素材拷出去，**连同 license/credit/sha256
@@ -53,7 +56,7 @@ $ ae checkout 32 30 31 --to assets/historical --credits CREDITS.md
   意图；没人记录的时候，`session gaps` 把「问用户补全」排进队列。
   对话留在 harness 保存它的地方，日志只指向它。
 - **零基础设施。**一个 Python 包、一个依赖（Pillow）、一个 SQLite
-  文件。整个引擎约 8k 行，一个下午能读完。
+  文件。整个引擎约 11k 行，一个下午能读完。
 
 ## 快速上手（60 秒）
 
@@ -69,11 +72,12 @@ uv run ae checkout <ids…> --to assets/picked --credits CREDITS.md
 
 分类自带一套**起步规则包**（主题正则、目录约定、中英同义词表）——是
 地板，不是天花板。诚实说明：主题正则、目录约定（`fig/`、`zh/`、
-`media/videos/`……）和 hero 集合是某一个示例语料的画像，烙在
-[`asset_engine/rules.py`](asset_engine/rules.py) 里——换成你自己的分类
-法就去改那里。不写 Python 就能动的界面是 `synonyms.json`、
-`ae tag alias add`、`ae tag parent add` 和 `formats.d/` 插入件（见
-[扩展](#扩展)）；完全外置的规则文件在路线图上。
+`media/videos/`……）和 hero 集合是某一个示例语料的画像。不写 Python
+也能动它：一份 **profile.toml**（`--profile` / `AE_PROFILE`）在内置
+规则之上追加主题、目录约定和 hero 种类，`ae doctor` /
+`ae report synonyms` 会点名在你自己的库里 0 命中的词表。不写 Python
+的界面还有 `synonyms.json`、`ae tag alias add`、`ae tag parent add`
+和 `formats.d/` 插入件（见[扩展](#扩展)）。
 
 ## Agent 接入
 
@@ -121,7 +125,7 @@ ae session close         # 或者让下一次入库自己开下一个会话
 | 问题 | 答案 |
 |---|---|
 | 「这个我有了吗？」 | sha256 身份；硬链接镜像合并为一个资产、N 个位置；`report duplicates --near`（dHash，只报告） |
-| 搜索被文档淹没；CJK 召回只有 10–30% | 加权 bm25 + 描述 bigram 索引 + 逐词 CJK 兜底 + `--media`/`--hero` 先验 + 零媒体 hint |
+| 搜索被文档淹没；CJK 召回只有 10–30% | 加权 bm25 + bigram 正文/描述索引 + `--any` + `--media`/`--hero` 先验 + 零媒体 hint |
 | 「这个能用吗？」 | 版权（license/credit/publishable）、来源（源 root、采纳者、时间戳）、生命周期（active/superseded/generated/quarantined） |
 | 批量导出污染库 | `optimize report` 按规则给出保留/降级提案；apply 分批执行；隔离只移动、永不删除；`--curated` 过滤到已打标签/已描述/已评分 |
 | 没有 UI 怎么逛 | `facets`（词表 + 计数）、`sheet`（每格带 #id + license 的联系表）、`preview`（一个资产的全部信息） |
@@ -138,7 +142,7 @@ ae session close         # 或者让下一次入库自己开下一个会话
 
 | | 本地优先 | 无头 / agent | CJK + 全文 | 联系表 | 版权与来源 | 依赖 |
 |---|---|---|---|---|---|---|
-| **asset-engine** | ✅ | ✅（CLI + MCP + skill） | ✅（LIKE 兜底 + bigram 描述索引） | ✅ | ✅（license/credit/生命周期/署名痕迹） | Pillow + SQLite |
+| **asset-engine** | ✅ | ✅（CLI + MCP + skill） | ✅（bigram 正文 + 描述索引） | ✅ | ✅（license/credit/生命周期/署名痕迹） | Pillow + SQLite |
 | Hydrus | ✅ | ✅（HTTP API） | 部分 | ✅ | 部分（有标签，没版权） | 重型客户端 |
 | TagStudio | ✅ | 部分 | ✅ | 部分 | 部分 | Electron/UI |
 | TagSpaces | ✅ | 部分（sidecar） | ✅ | 部分 | 部分 | Electron/UI |
@@ -173,16 +177,20 @@ ae session close         # 或者让下一次入库自己开下一个会话
   起步表）、`ae tag alias add`、`ae tag parent add`。
 - **描述**——OKF bundle（`export-okf`/`adopt-okf`，`--overwrite`
   重新同步）或逐资产 `annotate --text-file`。
-- **主题规则**——`asset_engine/rules.py`（随附画像：主题正则、目录
-  约定、hero 集合、书名）。今天是改 Python；外置规则文件是计划的
-  下一步。
+- **主题规则**——一份 **profile.toml**（`--profile` / `AE_PROFILE`：
+  `[topics]`/`[dirs]`/`[hero]`，在 `asset_engine/rules.py` 的随附默认
+  之上追加；schema 错误带文件 + 行号）。没有 profile 文件 = 内置
+  规则（语料塑形，可改）。
 
 ## 状态
 
-v0.1.0。245 个测试（fixture 语料黄金排序集、写→读回矩阵、格式注册表
-守卫、不变量序列、CLI↔MCP 平价、fuzz）。经十七轮对抗性复审构建并反复
-打磨；QA 账本留在公开仓库之外。已知限制：LIKE 兜底是线性的、hero 先验
-要有策展信号才出彩、没有 embeddings。
+v0.1.0。459 个测试（fixture 语料黄金排序集、写→读回矩阵、格式注册表
+守卫、不变量序列、CLI↔MCP 平价、格式 + 协议 fuzz）。经二十多轮对抗性
+复审构建并反复打磨；QA 账本留在公开仓库之外，语料驱动的基准测试 ——
+公开语料上的检索指标、五模式 CJK 延迟基准、任务指标、已记录成绩 ——
+住在单独的仓库：[asset-engine-benchmark](https://github.com/cooper-atelier/asset-engine-benchmark)。
+已知限制：单字与 `--substring` 的 CJK 词仍走 LIKE 兜底（正文 bigram
+索引覆盖 ≥2 字的连续段）、hero 先验要有策展信号才出彩、没有 embeddings。
 
 ## 安装
 

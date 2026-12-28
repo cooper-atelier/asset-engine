@@ -18,7 +18,7 @@ From a directory other than the engine repo, invoke via the shim
 `<engine-path>/bin/ae …` or `uv run --project <engine-path> ae …` (or
 connect the MCP server) — NOT `uv run --directory`: `--directory` chdirs
 into the checkout, so relative `--to`/`--credits`/`--out` would land
-inside the engine repo (R19-1). The `no database found` error prints
+inside the engine repo. The `no database found` error prints
 the exact command for your checkout, and `uv tool install -e
 <engine-path>` gives a global `ae`.
 
@@ -64,17 +64,20 @@ the exact command for your checkout, and `uv tool install -e
    (`--media` = visual/audio kinds; photo/plate/vector rows with a
    curation signal — tag, description, or non-hash name — get the ×2
    prior so book figures and hash-named export caches stop burying real
-   material, R17-1/R18-1; `--hero` narrows to hero kinds; `--curated`
+   material; `--hero` narrows to hero kinds; `--curated`
    filters to tag ∨ description ∨ rating — the "someone looked at this"
-   set, R18-2; `media_hits`/`hero_hits` in the JSON count the FULL hit
+   set; `media_hits`/`hero_hits` in the JSON count the FULL hit
    set, and the hint says which way to go: buried media →
    `--media`/`--hero`, zero media → the corpus lacks the subject, fetch
-   externally). Chinese queries work (R12-1 recall fix); cross-language
-   gaps: `--expand` ORs `rules.SYNONYMS` + tag aliases — extend via
+   externally). Chinese queries work (the v5 body-bigram index: MATCH
+   first, no corpus-scale scan); a long natural-language question hits
+   the docs holding its content words — AND-combining many terms instead
+   returns 0 rows with the diagnosis saying so, then `--any` OR-combines;
+   cross-language gaps: `--expand` ORs `rules.SYNONYMS` + tag aliases — extend via
    `~/.config/asset-engine/synonyms.json` (term → [synonyms]) or
    `ae tag alias add <alias> <target>`. `--tag <term>` with 0 media hits
    means either the index is stale (`ae db check-fts`) or the term has
-   no coverage at all. R18: rows carry `why` (tag:/path/body/desc/
+   no coverage at all. rows carry `why` (tag:/path/body/desc/
    synonym/like — which field produced the hit) + `curated`; `hints[0]`
    names the db (`using db …`) — the environment is the first filter,
    `ae doctor` when it looks wrong; `--exact` for person names (Francis
@@ -88,7 +91,7 @@ the exact command for your checkout, and `uv tool install -e
    candidates.jpg` does search + sheet in one step (cells gain a dims +
    why line). `ae preview <ref>` for one asset; `ae similar <ref>` for
    the seed's closest near-duplicate pairs (dHash, report-only — the
-   find-similar entry, R12-6).
+   find-similar entry).
 4. Take: `ae get <id> --json` (rights/lifecycle/locations) →
    `ae checkout <id>… --to assets/… --credits CREDITS.md [--work <id>
    --role reference]` — copies out + the credits table + the work part.
@@ -97,7 +100,7 @@ the exact command for your checkout, and `uv tool install -e
    And before starting any project: list what already exists —
    `ae works list`, the project's own `assets/` + manifests.
 
-**Fetch from the web** — the engine's own adapter first (R18 §2.8):
+**Fetch from the web** — the engine's own adapter first:
 `ae fetch --query <terms> --out <root>/fetch-out --root <R> [--limit N]
 [--license L] [--credit C] [--work <id>]` — Commons search → thumb at a
 standard width → sha256-URL cache + real UA + 429/5xx backoff → import
@@ -122,7 +125,7 @@ is external. A VLM/LLM pass over the visual heroes (photos/plates/svg):
 caption each → `ae annotate <ref> --text-file <path>` (body → FTS) →
 Chinese/free-text queries hit the photo. `ae export-okf` publishes the
 description layer as OKF markdown for exchange; a maintained bundle comes
-back with `ae adopt-okf BUNDLE --overwrite` (R14-2). Variants of one hero:
+back with `ae adopt-okf BUNDLE --overwrite`. Variants of one hero:
 `ae similar <ref>` (find-similar) instead of re-querying.
 
 **Tag & curate** — `ae tag add <ref> <tag>… --ns <ns>` → `ae rate <ref> <v>`
@@ -169,7 +172,7 @@ the plan as `needs.json` in the project folder and loop the slots:
    why this row, not just a score) and `curated`. Zero rows? Read the
    hints in order: a FILTER-DIAGNOSIS line means a narrowing filter
    (`--era`/`--orient`/`--publishable`/…) emptied the result — the
-   filter, not the corpus (R21 P1-1). `media_hits: 0` + the fetch hint
+   filter, not the corpus. `media_hits: 0` + the fetch hint
    → the corpus lacks the subject; that is a SUPPLY gap, not a search
    failure — `--expand` will not save it (an expand line that says
    "added N variants — still 0 rows" agrees).

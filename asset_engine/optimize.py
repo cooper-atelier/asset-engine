@@ -10,7 +10,7 @@ v1 rules: render-generated, render-orphan, version-supersede, ocr-noise,
 generator-keep, unlocated-source (report-only). No MILP — decisions are
 rule-proposed, agent-decided.
 
-Quarantine (P1-10): render-generated, render-orphan and ocr-noise also emit
+Quarantine: render-generated, render-orphan and ocr-noise also emit
 ``action='quarantine'`` proposals alongside tag/lifecycle. Apply executes
 them only with ``--quarantine-dir`` (every location of the asset moves —
 hardlink twins included; nothing is ever deleted); without the flag they
@@ -252,7 +252,7 @@ def optimize_apply(conn: sqlite3.Connection, run_id: int, rules: list[str] | Non
     if touched:
         from . import search as search_mod
 
-        search_mod.refresh_fts(conn, touched)  # P0-6: tags_text mirror
+        search_mod.refresh_fts(conn, touched)  # Tags_text mirror
     summary = {"source_run": run_id, "applied": len(props) - deferred - skipped_gone,
                "by_action": by_action, "deferred_quarantine": deferred,
                "skipped_gone": skipped_gone}
@@ -303,7 +303,7 @@ def _quarantine(conn, p, payload: dict, quarantine_dir: str | None) -> bool:
     """Move EVERY location of the asset into quarantine_dir/<root>/<relpath>
     (hardlink twins included — moving one would leave the asset sitting at
     its old path via the other). Never deletes. Returns False when no file
-    exists anywhere, so the proposal stays 'proposed' (P2-20)."""
+    exists anywhere, so the proposal stays 'proposed'."""
     if not quarantine_dir:
         raise ValueError("quarantine proposals need --quarantine-dir")
     asset_id = p["asset_id"]

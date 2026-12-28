@@ -3,7 +3,7 @@
 Pillow-only dHash (8x8 grayscale gradient, 64 bits) for raster image
 assets, cached in ``assets.meta.dhash``.
 
-R5-5 shape: assets with an IDENTICAL hash fold into one ``exact_group``
+5 shape: assets with an IDENTICAL hash fold into one ``exact_group``
 (first run: 621 solid-colour PNGs shared dHash 0 — C(621,2) per bucket was
 the 1 GB blow-up); candidate enumeration runs over unique-hash
 representatives only, counts every within-threshold pair as it goes
@@ -51,12 +51,12 @@ def _hamming(a: int, b: int) -> int:
 
 def near_duplicates(conn: sqlite3.Connection, threshold: int = 5,
                     limit: int | None = 200, seed=None) -> dict:
-    # R10-1: the 8x8-bit bucket scheme is multi-index hashing — the
+    # The 8x8-bit bucket scheme is multi-index hashing — the
     # pigeonhole bound guarantees every pair with Hamming distance <= 7
     # shares a block. Above 7 the candidate set is silently incomplete
     # (Faiss makes this bound an explicit `nflip` parameter); reject it
     # instead of pretending. `limit=None` = --all (range_search shape).
-    # `seed` (R12-6 "find similar"): a ref (id/sha/path) — only pairs
+    # `seed` ("find similar"): a ref (id/sha/path) — only pairs
     # containing that asset are kept, so the bounded heap holds the seed's
     # closest matches instead of the library's.
     if threshold > 7:
@@ -137,7 +137,7 @@ def near_duplicates(conn: sqlite3.Connection, threshold: int = 5,
     candidate_pairs = 0
     oversized = 0
     if seed_id is not None:
-        # R15-3: seed-only mode enumerates the seed's 8 buckets instead of
+        # Seed-only mode enumerates the seed's 8 buckets instead of
         # every bucket pair (5.7M candidates / 3.8 s on a 13k-image
         # library) — same buckets, same first-matching-block dedupe,
         # millisecond scale.

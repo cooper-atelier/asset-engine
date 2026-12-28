@@ -1,4 +1,4 @@
-"""Session journal — asset events against user purpose (P0).
+"""Session journal — asset events against user purpose.
 
 Design: ``docs/design/session-journal.md``. pi journals the conversation;
 the engine journals the asset events of the conversation, plus a pointer
@@ -42,14 +42,15 @@ _ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
 
 
 def new_uid() -> str:
-    """13 chars, ulid-ish: 10 base32 chars of ms-since-epoch (time-
-    sortable) + 3 random."""
+    """15 chars, ulid-ish: 10 base32 chars of ms-since-epoch (time-
+    sortable) + 5 random (32^5 — a 3-char tail collided ~1% of runs
+    at 20 draws within one millisecond)."""
     t = int(time.time() * 1000)
     chars = ""
     for _ in range(10):
         chars = _ALPHABET[t % 32] + chars
         t //= 32
-    return chars + "".join(secrets.choice(_ALPHABET) for _ in range(3))
+    return chars + "".join(secrets.choice(_ALPHABET) for _ in range(5))
 
 
 # ------------------------------------------------------------------ resolution
@@ -68,7 +69,7 @@ def _fetch(conn: sqlite3.Connection, ref) -> sqlite3.Row | None:
 
 
 def resolve(conn: sqlite3.Connection, ref=None) -> sqlite3.Row | None:
-    """R21 P0-1: an explicit ref is STRICT — `close 999` with a bogus
+    """An explicit ref is STRICT — `close 999` with a bogus
     ref must error, not silently fall through to the active session and
     seal provenance on the wrong boundary (the old fallback answered
     exit 0 *and* reported which session it changed, so the wrong write
@@ -92,11 +93,11 @@ def resolve_or_open(conn: sqlite3.Connection, ref=None,
     (project = cwd unless given). Commits the new row (open_session
     does); the events recorded under it ride the caller's transaction.
     An explicit ref that does not resolve is an error, not a fallback
-    (R21 P0-1)."""
+   ."""
     r = resolve(conn, ref)
     if r is not None:
-        # R22 N3: an explicit ref onto a CLOSED session is a post-hoc
-        # append — the seal boundary P0-1 protects. Error unless the
+        # An explicit ref onto a CLOSED session is a post-hoc
+        # append — the seal boundary. Error unless the
         # caller opts in (note/annotate are explicit user intent and
         # pass allow_closed; import/checkout/fetch carry --allow-closed).
         if (ref is not None and r["status"] == "closed"
@@ -127,7 +128,7 @@ def open_session(conn: sqlite3.Connection, project: str | None = None,
                  purpose: str | None = None,
                  uid: str | None = None,
                  allow_multiple: bool = False) -> dict:
-    """R21 P0-2: a second `open` for a project that already has one open
+    """A second `open` for a project that already has one open
     is a forgotten close or a retry — both silently steal the next
     events (the write path resolves to the NEWEST open). Guard unless
     --allow-multiple (parallel agents disambiguate via AE_SESSION)."""
@@ -166,7 +167,7 @@ def note_session(conn: sqlite3.Connection, ref, text: str) -> dict | None:
     """A kind=note event — the '在储存之前做了什么' entry. Implicit open
     when no session resolves (an explicit note command is intent enough).
     A closed ref is allowed: an explicit note on a sealed session is
-    user intent, not a hook (R22 N3)."""
+    user intent, not a hook."""
     row = resolve_or_open(conn, ref, allow_closed=True)
     record_event(conn, "note", session=row, purpose_note=text, source="user")
     conn.commit()
@@ -179,7 +180,7 @@ def annotate_session(conn: sqlite3.Connection, ref, purpose: str | None = None,
     if purpose is not None:
         conn.execute("UPDATE sessions SET purpose=? WHERE session_id=?",
                      (purpose, row["session_id"]))
-        # R21 P0-3: backfill — events written while the session had no
+        # Backfill — events written while the session had no
         # purpose inherit it now (record_event inherits at write time;
         # this closes the gaps queue retroactively)
         conn.execute(
@@ -194,7 +195,7 @@ def annotate_session(conn: sqlite3.Connection, ref, purpose: str | None = None,
 
 def annotate_event(conn: sqlite3.Connection, event_id: int,
                    purpose: str) -> dict:
-    """R21 P0-3: the event-level repair path — gaps lists the events,
+    """The event-level repair path — gaps lists the events,
     annotate --event fills one. Strict: a bogus event id errors."""
     e = conn.execute("SELECT event_id FROM asset_events WHERE event_id=?",
                      (event_id,)).fetchone()
@@ -231,7 +232,7 @@ def record_event(conn: sqlite3.Connection, kind: str, op: str | None = None,
     if isinstance(session, sqlite3.Row):
         row = session
     elif session is not None:
-        # R21 P0-1: an explicit --session ref is strict — a bad one
+        # An explicit --session ref is strict — a bad one
         # errors instead of silently opening a fresh session
         row = resolve_or_open(conn, session)
     else:
@@ -240,7 +241,7 @@ def record_event(conn: sqlite3.Connection, kind: str, op: str | None = None,
             row = resolve_or_open(conn)
     if row is None:
         return None
-    # R21 P0-3: a deposit/extract/read without its own --purpose inherits
+    # A deposit/extract/read without its own --purpose inherits
     # the session's, marked — one forgotten flag no longer opens a
     # permanent event-level gap
     if purpose_note is None and row["purpose"]:
@@ -307,8 +308,8 @@ def list_sessions(conn: sqlite3.Connection, project: str | None = None,
 
 
 def show(conn: sqlite3.Connection, ref, include_reads: bool = False) -> dict | None:
-    """R21 P0-1: an explicit ref is strict (no fall-through to active).
-    R21 P2-4: `read` events hide by default — a long session's timeline
+    """An explicit ref is strict (no fall-through to active).
+    `read` events hide by default — a long session's timeline
     is its deposits and extracts; --all brings the reads back."""
     row = _fetch(conn, ref) if ref is not None else resolve(conn)
     if row is None:
@@ -393,8 +394,8 @@ def touched(conn: sqlite3.Connection, ref) -> dict | None:
 def gaps(conn: sqlite3.Connection, project: str | None = None,
          since: str | None = None) -> dict:
     """The ask-user queue: sessions without a purpose, and the deposit/
-    extract events that would gain one — with the event DETAIL (R21
-    P0-3: gaps you can repair via `annotate --event <id> --purpose`,
+    extract events that would gain one — with the event DETAIL.
+    Gaps you can repair via `annotate --event <id> --purpose`,
     not just count). Absence is a visible state, not a silent hole."""
     s_sql = """SELECT * FROM sessions
                 WHERE (purpose IS NULL OR purpose='')"""
@@ -436,7 +437,7 @@ def gaps(conn: sqlite3.Connection, project: str | None = None,
 
 
 def find(conn: sqlite3.Connection, text: str) -> list[dict]:
-    """P2: LIKE search over the purpose side — ``sessions.purpose`` and
+    """LIKE search over the purpose side — ``sessions.purpose`` and
     event ``purpose_note``. The journal is hundreds of rows a year; LIKE
     is instant and the pi analogy ("FTS the log") would be dead weight
     here. Returns the matching sessions, newest first, each with

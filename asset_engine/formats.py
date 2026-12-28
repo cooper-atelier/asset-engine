@@ -77,7 +77,7 @@ register([".svg"], Format(kind="vector", subtype="svg", text=True, markup=True,
                           extractor="svg_dims"))
 
 # video: mp4-family boxes parse; matroska/avi have no stdlib duration walk.
-# R7-1: render=True stays on the ORIGINAL four render containers
+# Render=True stays on the ORIGINAL four render containers
 # (.mp4/.mov/.gif/.webm) — the flag once covered the whole video group and
 # silently widened RENDER_EXTS to 7 (.mkv/.avi/.m4v became render candidates
 # in optimize/relations). Promoting one is a one-line flag change + the
@@ -92,7 +92,7 @@ register([".mp3"], Format(kind="audio", subtype="mp3", extractor="mp3_frames"))
 register([".wav"], Format(kind="audio", subtype="wav", extractor="wav_riff"))
 register([".flac"], Format(kind="audio", subtype="flac", extractor="flac_streaminfo"))
 register([".ogg"], Format(kind="audio", subtype="ogg", extractor="ogg_pages"))
-register([".opus"], Format(kind="audio", subtype="opus", extractor="ogg_pages"))  # R8-1: ogg_duration_ms already handles OpusHead pre-skip
+register([".opus"], Format(kind="audio", subtype="opus", extractor="ogg_pages"))  # Ogg_duration_ms already handles OpusHead pre-skip
 register([".mid", ".midi"], Format(kind="audio", category="music", subtype="midi",
                                    extractor="midi_smf"))
 register([".sf2"], Format(kind="audio", subtype="soundfont"))
@@ -145,7 +145,7 @@ register([".ttf", ".otf", ".woff", ".woff2"], Format(kind="font", subtype="font"
 
 # data
 register([".json"], Format(kind="data", subtype="json", text=True))
-register([".yaml", ".yml"], Format(kind="data", subtype="yaml", text=True))  # R6-5
+register([".yaml", ".yml"], Format(kind="data", subtype="yaml", text=True))
 register([".csv"], Format(kind="data", subtype="csv", text=True))
 register([".tsv"], Format(kind="data", subtype="tsv"))
 register([".log"], Format(kind="data", subtype="log", text=True))

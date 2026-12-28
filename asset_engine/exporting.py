@@ -38,7 +38,7 @@ def export_rows(conn: sqlite3.Connection, root: str | None = None,
                  ORDER BY l.is_primary DESC, l.location_id LIMIT 1) AS path,
                (SELECT group_concat(t.name, ',')  -- tags.name is already the
                   FROM asset_tags at JOIN tags t ON t.tag_id=at.tag_id
-                  WHERE at.asset_id=a.asset_id) AS tags,  -- display name (R5-3)
+                  WHERE at.asset_id=a.asset_id) AS tags,  -- display name
                (SELECT w2.title FROM work_parts wp
                   JOIN works w2 ON w2.work_id=wp.work_id
                   WHERE wp.asset_id=a.asset_id ORDER BY wp.work_id LIMIT 1) AS work,

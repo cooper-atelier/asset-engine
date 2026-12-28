@@ -25,7 +25,7 @@ Contract:
   Read-only — never touches the DB or writes files.
 - a module that fails at **import** time is skipped at load (isolated);
   an extractor that raises at **call** time is recorded as
-  `meta.extract.error` on the asset (R6-3 — a file that parses but fails
+  `meta.extract.error` on the asset (a file that parses but fails
   extraction is not `unreadable`; a clean re-run via
   `ae scan --reextract` clears the marker). Neither can corrupt the library.
 - DB writes happen only in `extract.extract_asset`.

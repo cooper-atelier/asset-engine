@@ -8,17 +8,17 @@ New/changed files hash (sha256) and upsert assets by sha256 — hardlinks
 collapse to one asset with N locations. is_primary: a location under a
 ``library/`` path segment (the curated copy) wins, else first inserted.
 
-In-place content change (P0-4): when a path's file hashes to a *different*
+In-place content change: when a path's file hashes to a *different*
 asset than the location currently occupying that path, the stale location is
 deleted (one path -> exactly one live location) and the old asset goes
 ``status='missing'`` if it loses its last location; ``summary.superseded``
 counts them.
 
-Root self-heal (P0-5): the scan_state fast path relinks ``root_id`` when a
+Root self-heal: the scan_state fast path relinks ``root_id`` when a
 root was removed and re-added, so ``--root`` filters / sidecars / the missing
 pass recover on the next scan.
 
-scan_state commits every 500 files (P2-16) — interrupted scans resume.
+scan_state commits every 500 files — interrupted scans resume.
 
 A missing-file pass marks locations ``note='gone'`` and assets with no live
 location ``status='missing'`` (TagStudio unlinked model).
@@ -57,7 +57,7 @@ class ScanSummary:
     reextracted: int = 0  # unchanged files whose extractor re-ran (--reextract)
 
 
-COMMIT_EVERY = 500  # P2-16: scan_state lands every N files (interrupt-resumable)
+COMMIT_EVERY = 500  # Scan_state lands every N files (interrupt-resumable)
 
 
 # ------------------------------------------------------------------ .aeignore matcher
@@ -197,7 +197,7 @@ def _process_file(conn: sqlite3.Connection, root: dict, root_name: str, rel: str
     if hit:
         summary.unchanged += 1
         if row["root_id"] != root["root_id"]:
-            # P0-5 self-heal: root was removed and re-added — relink this path
+            # 5 self-heal: root was removed and re-added — relink this path
             conn.execute("UPDATE scan_state SET root_id=? WHERE path=?",
                          (root["root_id"], path))
             conn.execute("UPDATE locations SET root_id=? WHERE path=?",
@@ -240,7 +240,7 @@ def _process_file(conn: sqlite3.Connection, root: dict, root_name: str, rel: str
     else:
         asset_id = arow["asset_id"]
 
-    # P0-4: in-place content change. The path may still carry a location of
+    # In-place content change. The path may still carry a location of
     # another asset (the previous version). One path -> exactly one live
     # location: drop the stale one; if the old asset loses its last location
     # it goes status='missing' (its FTS row refreshes to path="").
@@ -254,7 +254,7 @@ def _process_file(conn: sqlite3.Connection, root: dict, root_name: str, rel: str
             "SELECT COUNT(*) FROM locations WHERE asset_id=?", (old_asset,)
         ).fetchone()[0]
         if left == 0:
-            # N8: lifecycle carries *why* it went missing — 'superseded'
+            # Lifecycle carries *why* it went missing — 'superseded'
             # (edited in place; a newer asset owns the path) stays
             # distinguishable from a truly lost file; gc can collect it.
             conn.execute(
@@ -283,7 +283,7 @@ def _process_file(conn: sqlite3.Connection, root: dict, root_name: str, rel: str
                 WHERE location_id=?""",
             (st.st_ino, st.st_size, st.st_mtime_ns, lrow["location_id"]),
         )
-    # R3-1/R4-1: a file that regains a location re-qualifies its asset
+    # A file that regains a location re-qualifies its asset
     # (delete-then-restore, version rollback, import relocate). The
     # lifecycle rollback is CONDITIONAL on the old status:
     #   missing ∧ superseded  -> auto-demote by an in-place edit -> active
@@ -299,10 +299,10 @@ def _process_file(conn: sqlite3.Connection, root: dict, root_name: str, rel: str
         (now, asset_id),
     )
     if not is_new:
-        summary.updated += 1  # P2-18: new files count once (new), not twice
+        summary.updated += 1  # New files count once (new), not twice
 
     if is_new or reextract:
-        # R8-2: `--rehash` sends every file to the slow path (hit requires
+        # `--rehash` sends every file to the slow path (hit requires
         # `not rehash`), which used to extract only is_new files — the flag
         # combo silently no-op'd reextract. Extract whenever asked.
         extract_mod.extract_asset(conn, asset_id, path, ext)  # writes texts.body
@@ -353,7 +353,7 @@ def _scan_root(conn: sqlite3.Connection, root: dict, rehash: bool, reextract: bo
             if fn in SKIP_FILES:
                 continue
             rel = (rel_prefix + fn).replace(os.sep, "/")
-            if ignore.ignored(rel, False):  # P1-8: file rules apply too
+            if ignore.ignored(rel, False):  # File rules apply too
                 continue
             abspath = os.path.join(dirpath, fn)
             try:
@@ -368,7 +368,7 @@ def _scan_root(conn: sqlite3.Connection, root: dict, rehash: bool, reextract: bo
             _process_file(conn, root, root_name, rel, abspath, st, rehash, reextract,
                           summary, roots)
             if summary.scanned % COMMIT_EVERY == 0:
-                conn.commit()  # P2-16: resumable mid-root
+                conn.commit()  # Resumable mid-root
             if progress_cb and summary.scanned % progress_every == 0:
                 progress_cb(dict(asdict(summary)))
             if remaining is not None:

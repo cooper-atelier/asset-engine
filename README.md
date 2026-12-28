@@ -3,7 +3,7 @@
 [![CI](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License](https://img.shields.io/badge/license-MITNC--1.1-orange)
-![Tests](https://img.shields.io/badge/tests-245-brightgreen)
+![Tests](https://img.shields.io/badge/tests-397-brightgreen)
 ![Deps](https://img.shields.io/badge/deps-Pillow%20%2B%20SQLite-lightgrey)
 
 **A local, headless asset library that AI agents can actually search — and
@@ -41,13 +41,16 @@ $ ae checkout 32 30 31 --to assets/historical --credits CREDITS.md
 
 ## Why
 
-- **Agents can find things.** Weighted bm25 over path/tags/facets/body, a
-  description-layer bigram index, CJK terms that match mid-sentence (not
-  just sentence-initial), `--expand` cross-language bridging, `--media`/
+- **Agents can find things.** Weighted bm25 over path/tags/facets/body;
+  CJK terms match mid-sentence through bigram body + description indexes
+  — no corpus-scale scan (a 145M-char library answers 数学/几何/玫瑰窗
+  in 0.2–0.4 s), and a natural-language question hits the docs holding
+  its content words. `--expand` cross-language bridging, `--media`/
   `--hero` presets that stop book figures and render caches from burying
   real material — and a hint after every search that tells the agent
   *why* the results look the way they do (media buried, subject missing
-  from the corpus, stale index, or a coverage gap to bridge).
+  from the corpus, stale index, a coverage gap to bridge, or a slow
+  LIKE fallback the query went through).
 - **Agents can use things safely.** Rights and provenance live next to
   every asset; `optimize` stages keep/demote decisions as *proposals* an
   agent applies; quarantine moves files, never deletes; `checkout` copies
@@ -62,7 +65,7 @@ $ ae checkout 32 30 31 --to assets/historical --credits CREDITS.md
   it. The conversation stays where the harness keeps it, and the
   journal points at it.
 - **Zero infrastructure.** One Python package, one dependency (Pillow),
-  one SQLite file. The whole engine is ~8k lines you can read in an
+  one SQLite file. The whole engine is ~11k lines you can read in an
   afternoon.
 
 ## Quickstart (60 seconds)
@@ -80,12 +83,13 @@ uv run ae checkout <ids…> --to assets/picked --credits CREDITS.md
 Classification ships a **starter rule kit** (topic regexes, directory
 conventions, a CN/EN synonym table) — a floor, not a ceiling. Honest
 note: the topic regexes, directory conventions (`fig/`, `zh/`,
-`media/videos/`…) and the hero set are one example corpus's profile,
-baked into [`asset_engine/rules.py`](asset_engine/rules.py) — edit
-there for your own taxonomy. The no-Python surfaces are `synonyms.json`,
-`ae tag alias add`, `ae tag parent add`, and `formats.d/` drop-ins (see
-[Extending](#extending)); a fully external rule profile is on the
-roadmap.
+`media/videos/`…) and the hero set are one example corpus's profile.
+It extends without Python: a **profile.toml** (`--profile` /
+`AE_PROFILE`) adds topics, directory conventions and hero kinds on top
+of the built-ins, and `ae doctor` / `ae report synonyms` name the
+vocabulary with 0 hits in YOUR db. The no-Python surfaces also include
+`synonyms.json`, `ae tag alias add`, `ae tag parent add`, and
+`formats.d/` drop-ins (see [Extending](#extending)).
 
 ## Agent integration
 
@@ -133,7 +137,7 @@ ae session close         # or let the next deposit open the next session
 | Problem | Answer |
 |---|---|
 | "Do I already have this?" | sha256 identity; hardlinked mirrors collapse to one asset with N locations; `report duplicates --near` (dHash, report-only) |
-| Search drowns in docs; CJK recall is 10–30% | Weighted bm25 + description bigram index + per-term CJK fallback + `--media`/`--hero` prior + zero-media hints |
+| Search drowns in docs; CJK recall is 10–30% | Weighted bm25 + bigram body/description indexes + `--any` + `--media`/`--hero` prior + zero-media hints |
 | "Is this usable?" | Rights (license/credit/publishable), provenance (source root, adopter, timestamps), lifecycle (active/superseded/generated/quarantined) |
 | Bulk exports pollute the library | `optimize report` proposes keep/demote per rule; apply stages them; quarantine moves, never deletes; `--curated` filters to tagged/described/rated |
 | Browsing without a UI | `facets` (vocabulary + counts), `sheet` (contact sheets with #id + license per cell), `preview` (one asset, everything) |
@@ -150,7 +154,7 @@ ae session close         # or let the next deposit open the next session
 
 | | local-first | headless / agent | CJK + full-text | contact sheets | rights & provenance | deps |
 |---|---|---|---|---|---|---|
-| **asset-engine** | ✅ | ✅ (CLI + MCP + skill) | ✅ (LIKE fallback + bigram desc index) | ✅ | ✅ (license/credit/lifecycle/credits trail) | Pillow + SQLite |
+| **asset-engine** | ✅ | ✅ (CLI + MCP + skill) | ✅ (bigram body + desc indexes) | ✅ | ✅ (license/credit/lifecycle/credits trail) | Pillow + SQLite |
 | Hydrus | ✅ | ✅ (HTTP API) | partial | ✅ | partial (tags, not rights) | heavy client |
 | TagStudio | ✅ | partial | ✅ | partial | partial | Electron/UI |
 | TagSpaces | ✅ | partial (sidecars) | ✅ | partial | partial | Electron/UI |
@@ -187,17 +191,23 @@ trail, this is the shape.
   built-in CN/EN starter), `ae tag alias add`, `ae tag parent add`.
 - **Descriptions** — OKF bundles (`export-okf`/`adopt-okf`, `--overwrite`
   for re-sync) or per-asset `annotate --text-file`.
-- **Topic rules** — `asset_engine/rules.py` (the shipped profile: topic
-  regexes, directory conventions, hero set, book titles). Editing Python
-  for today; an external profile file is the planned next step.
+- **Topic rules** — a **profile.toml** (`--profile` / `AE_PROFILE`:
+  `[topics]`/`[dirs]`/`[hero]`, extending the shipped default in
+  `asset_engine/rules.py`; schema errors carry file + line). No profile
+  file = the built-ins, corpus-shaped but editable.
 
 ## Status
 
-v0.1.0. 245 tests (fixture-corpus golden ranking set, write→read-back
+v0.1.0. 459 tests (fixture-corpus golden ranking set, write→read-back
 matrix, format-registry guards, invariant sequences, CLI↔MCP parity,
-fuzz). Built and re-reviewed over seventeen adversarial rounds; the QA
-ledger is kept outside the public repo. Known limits: LIKE fallback is
-linear, the hero prior wants curated signals to shine, no embeddings.
+format + protocol fuzz). Built and re-reviewed over twenty-plus
+adversarial rounds; the QA ledger is kept outside the public repo, and
+the corpus-driven benchmark — retrieval metrics over public corpora,
+the five-mode CJK latency bench, task metrics, the recorded scores —
+lives in its own repo: [asset-engine-benchmark](https://github.com/cooper-atelier/asset-engine-benchmark).
+Known limits: single-char and `--substring` CJK terms still ride the
+LIKE tier (the body bigram index covers ≥2-char runs), the hero prior
+wants curated signals to shine, no embeddings.
 
 ## Install
 

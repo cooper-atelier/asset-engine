@@ -23,7 +23,7 @@ from .model import SOURCE_RANK
 RENDER_EXTS = formats.RENDER_EXTS  # C.2: single source (formats registry)
 MEDIA_MARKERS = ("media/videos/", "partial_movie_files/")
 
-# N5: the relation vocabulary. Rules and consumers only know these; a typo'd
+# The relation vocabulary. Rules and consumers only know these; a typo'd
 # manual type would be invisible to every rule forever. ``ae relate --force``
 # (or MCP ``force: true``) is the escape hatch.
 RELATION_TYPES = frozenset({
@@ -265,7 +265,7 @@ def infer_relations(conn: sqlite3.Connection, rule: str | None = None,
             if ops["tags"]:
                 from . import search as search_mod
 
-                # P0-6: tag writes must refresh the FTS tags_text mirror.
+                # Tag writes must refresh the FTS tags_text mirror.
                 search_mod.refresh_fts(conn, {aid for aid, _ in ops["tags"]})
         conn.commit()
     return result

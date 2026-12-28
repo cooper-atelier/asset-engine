@@ -1,4 +1,4 @@
-"""Regression tests keyed to the review ledger — P0-1 … P1-11 + selected P2 items.
+"""Regression tests keyed to the review ledger.
 
 Each test names its review ID. Library-level where the fix lives in a module;
 CLI-level (``cli_mod.main``) where the contract is the CLI surface.
@@ -41,7 +41,7 @@ def _db(env):
     return str(env.tmp_path / "assets.db")
 
 
-# ------------------------------------------------------------------ P0-1 multi-word AND
+# ------------------------------------------------------------------ Multi-word AND
 
 def test_p0_1_multiterm_and(env):
     rows = search_mod.search(env.conn, query="椭圆")
@@ -51,7 +51,7 @@ def test_p0_1_multiterm_and(env):
     assert rows == []
 
 
-# ------------------------------------------------------------------ P0-2 quotes in terms
+# ------------------------------------------------------------------ Quotes in terms
 
 def test_p0_2_quotes(env):
     rows = search_mod.search(env.conn, query='ab"cd')  # no OperationalError
@@ -60,7 +60,7 @@ def test_p0_2_quotes(env):
     assert cli_mod.main(["search", "--query", 'ab"cd', "--db", dbpath]) == 0
 
 
-# ------------------------------------------------------------------ P0-3 LIKE escapes
+# ------------------------------------------------------------------ LIKE escapes
 
 def test_p0_3_like_escapes(env):
     conn = env.conn
@@ -73,7 +73,7 @@ def test_p0_3_like_escapes(env):
     assert all("%" in (r["path"] or "") or True for r in rows)  # no crash
 
 
-# ------------------------------------------------------------------ P0-4 in-place change
+# ------------------------------------------------------------------ In-place change
 
 def test_p0_4_inplace_change(env):
     conn = env.conn
@@ -101,12 +101,12 @@ def test_p0_4_inplace_change(env):
     assert st == "missing"
 
 
-# ------------------------------------------------------------------ P0-5 root remove/re-add
+# ------------------------------------------------------------------ Root remove/re-add
 
 def test_p0_5_root_remove_readd(env):
     conn = env.conn
     dbpath = _db(env)
-    # without locations? it has them -> refuses (R22 N7: the clean
+    # without locations? it has them -> refuses The clean
     # message + exit 2 convention, not SystemExit's 1)
     assert cli_mod.main(["root", "remove", "corpus", "--db", dbpath]) == 2
     assert cli_mod.main(["root", "remove", "corpus", "--force", "--db", dbpath]) == 0
@@ -125,7 +125,7 @@ def test_p0_5_root_remove_readd(env):
     assert s["missing"] >= 1
 
 
-# ------------------------------------------------------------------ P0-6 tag -> query
+# ------------------------------------------------------------------ Tag -> query
 
 def test_p0_6_tag_then_query(env):
     conn = env.conn
@@ -136,7 +136,7 @@ def test_p0_6_tag_then_query(env):
     assert _ids(rows) == {aid}
 
 
-# ------------------------------------------------------------------ P1-7 --db positions
+# ------------------------------------------------------------------ --db positions
 
 def test_p1_7_db_positions(env, monkeypatch):
     dbpath = _db(env)
@@ -155,7 +155,7 @@ def test_p1_7_db_positions(env, monkeypatch):
     assert cli_mod.main(["db", "reindex-fts", "--db", dbpath, "--json"]) == 0
 
 
-# ------------------------------------------------------------------ P1-8 .aeignore files
+# ------------------------------------------------------------------ .aeignore files
 
 def test_p1_8_aeignore_files(env):
     (env.root / "ignored.txt").write_text("x\n", encoding="utf-8")
@@ -167,7 +167,7 @@ def test_p1_8_aeignore_files(env):
     assert n == 0
 
 
-# ------------------------------------------------------------------ P1-9 non-interactive apply
+# ------------------------------------------------------------------ Non-interactive apply
 
 def test_p1_9_apply_noninteractive(env, monkeypatch):
     conn = env.conn
@@ -184,7 +184,7 @@ def test_p1_9_apply_noninteractive(env, monkeypatch):
     assert rc == 0
 
 
-# ------------------------------------------------------------------ P1-10 quarantine via rules
+# ------------------------------------------------------------------ Quarantine via rules
 
 def test_p1_10_quarantine_via_rules(env):
     conn = env.conn
@@ -211,7 +211,7 @@ def test_p1_10_quarantine_via_rules(env):
     ).fetchone()[0] == "quarantined"
 
 
-# ------------------------------------------------------------------ P1-11 clean errors
+# ------------------------------------------------------------------ Clean errors
 
 def test_p1_11_clean_errors(env, capsys):
     dbpath = _db(env)
@@ -225,7 +225,7 @@ def test_p1_11_clean_errors(env, capsys):
     assert "unknown root" in capsys.readouterr().err
 
 
-# ------------------------------------------------------------------ P2-12 code extraction
+# ------------------------------------------------------------------ Code extraction
 
 def test_p2_12_code_searchable(env):
     conn = env.conn
@@ -237,7 +237,7 @@ def test_p2_12_code_searchable(env):
     assert aid in _ids(search_mod.search(conn, query="camera"))
 
 
-# ------------------------------------------------------------------ P2-13 mp3/wav duration
+# ------------------------------------------------------------------ Mp3/wav duration
 
 def test_p2_13_mp3_duration(env):
     # 2x MPEG1 Layer III frames, 128kbps, 44100 Hz -> 2*1152/44100 s = 52 ms
@@ -257,7 +257,7 @@ def test_p2_13_wav_duration(env):
     assert extract_mod.wav_duration_ms(str(wav)) == 1000
 
 
-# ------------------------------------------------------------------ P2-17 sidecar options
+# ------------------------------------------------------------------ Sidecar options
 
 def test_p2_17_sidecar_dryrun_and_only_tagged(env):
     out = str(env.tmp_path / "sc")
@@ -269,7 +269,7 @@ def test_p2_17_sidecar_dryrun_and_only_tagged(env):
     assert res2["written"] == 1
 
 
-# ------------------------------------------------------------------ P2-18 updated count
+# ------------------------------------------------------------------ Updated count
 
 def test_p2_18_updated_not_double_counted(env):
     s = env.summary
@@ -279,7 +279,7 @@ def test_p2_18_updated_not_double_counted(env):
     assert s["updated"] == 1
 
 
-# ------------------------------------------------------------------ P2-20 misc
+# ------------------------------------------------------------------ Misc
 
 def test_p2_20_works_merge_self(env):
     with pytest.raises(ValueError):
@@ -374,7 +374,7 @@ def test_path_command(env):
     p = dbmod.primary_path(env.conn, aid)
     assert p == str(env.book / "ch01.md")
 
-# ------------------------------------------------------------------ N1 --to escape
+# ------------------------------------------------------------------ --to escape
 
 def test_n1_to_escape(env):
     conn = env.conn
@@ -394,7 +394,7 @@ def test_n1_to_escape(env):
     assert os.path.exists(rep["items"][0]["dest"])
 
 
-# ------------------------------------------------------------------ N2 already_present metadata
+# ------------------------------------------------------------------ Already_present metadata
 
 def test_n2_already_present_metadata(env):
     conn = env.conn
@@ -419,7 +419,7 @@ def test_n2_already_present_metadata(env):
                         (aid,)).fetchone()[0] == "geometry"
 
 
-# ------------------------------------------------------------------ N3 missing ghost filter
+# ------------------------------------------------------------------ Missing ghost filter
 
 def test_n3_missing_not_in_default_search(env):
     conn = env.conn
@@ -434,7 +434,7 @@ def test_n3_missing_not_in_default_search(env):
     assert old_row["path"] == ""  # no live location — opt-in only
 
 
-# ------------------------------------------------------------------ N4/N5/N6/N7 CLI validation
+# ------------------------------------------------------------------ CLI validation
 
 def test_n4_annotate_meta_object(env):
     dbpath = _db(env)
@@ -461,7 +461,7 @@ def test_n7_empty_tag(env):
     assert cli_mod.main(["tag", "add", "1", "", "--db", dbpath]) == 2
 
 
-# ------------------------------------------------------------------ N8 superseded lifecycle + gc
+# ------------------------------------------------------------------ Superseded lifecycle + gc
 
 def test_n8_superseded_lifecycle_and_gc(env, capsys):
     conn = env.conn
@@ -489,7 +489,7 @@ def test_n8_superseded_lifecycle_and_gc(env, capsys):
                         (old_aid,)).fetchone()[0] == 0
 
 
-# ------------------------------------------------------------------ N9 import vs .aeignore
+# ------------------------------------------------------------------ Import vs .aeignore
 
 def test_n9_import_respects_aeignore(env):
     conn = env.conn
@@ -511,7 +511,7 @@ def test_n9_import_respects_aeignore(env):
     assert n == 0
 
 
-# ------------------------------------------------------------------ N10 move relocates present files
+# ------------------------------------------------------------------ Move relocates present files
 
 def test_n10_move_relocates_present(env):
     conn = env.conn
@@ -535,7 +535,7 @@ def test_n10_move_relocates_present(env):
     assert str(env.root / "first" / "mv.png") in paths     # old kept
 
 
-# ------------------------------------------------------------------ N11 tags --query escape
+# ------------------------------------------------------------------ Tags --query escape
 
 def test_n11_tags_query_escape(env, capsys):
     dbpath = _db(env)
@@ -548,7 +548,7 @@ def test_n11_tags_query_escape(env, capsys):
     assert {r["name"] for r in rows} == {"pct%tag"}
 
 
-# ------------------------------------------------------------------ R3-1 regain location
+# ------------------------------------------------------------------ Regain location
 
 def test_r3_1_restore_after_delete(env):
     conn = env.conn
@@ -563,7 +563,7 @@ def test_r3_1_restore_after_delete(env):
                         (aid,)).fetchone()[0] == "missing"
     # hidden from default search while missing
     assert aid not in {r["asset_id"] for r in search_mod.search(conn, query="drop")}
-    # restore the same content -> asset must re-qualify (R3-1)
+    # restore the same content -> asset must re-qualify
     p.write_text("drop me token\n", encoding="utf-8")
     scan_mod.scan(conn, roots=["corpus"])
     st = tuple(conn.execute("SELECT status, lifecycle FROM assets WHERE asset_id=?",
@@ -582,7 +582,7 @@ def test_r3_1_version_rollback(env):
     scan_mod.scan(conn, roots=["corpus"])
     a2 = env.asset_at("rb.md")
     assert a2 != a1
-    # revert to AAA: asset1 regains the path AND re-qualifies (R3-1)
+    # revert to AAA: asset1 regains the path AND re-qualifies
     p.write_text("AAA version one\n", encoding="utf-8")
     s = scan_mod.scan(conn, roots=["corpus"])
     assert s["superseded"] == 1  # asset2's location dropped
@@ -598,7 +598,7 @@ def test_r3_1_version_rollback(env):
     assert a1 in {r["asset_id"] for r in search_mod.search(conn, query="AAA")}
 
 
-# ------------------------------------------------------------------ R3-2/R3-3/R3-4 gc
+# ------------------------------------------------------------------ Gc
 
 def test_r3_2_gc_timestamp_format(env, capsys):
     conn = env.conn
@@ -620,7 +620,7 @@ def test_r3_2_gc_timestamp_format(env, capsys):
     assert out["dry_run"] is True
     assert old_aid in out["asset_ids"]
     assert out["collected"] >= 1
-    assert "locations" in out["rows"]  # R3-4: pre-check summary present
+    assert "locations" in out["rows"]  # Pre-check summary present
 
 
 def test_r3_3_gc_live_location_guard(env, capsys):
@@ -630,7 +630,7 @@ def test_r3_3_gc_live_location_guard(env, capsys):
     p.write_text("gc live token\n", encoding="utf-8")
     scan_mod.scan(conn, roots=["corpus"])
     aid = env.asset_at("gclive.md")
-    # skew the flags on a LIVE asset (the R3-1 amplifier): missing+superseded
+    # skew the flags on a LIVE asset (the amplifier): missing+superseded
     # with an old last_seen — the guard must still protect it
     conn.execute(
         """UPDATE assets SET status='missing', lifecycle='superseded',
@@ -647,7 +647,7 @@ def test_r3_3_gc_live_location_guard(env, capsys):
                         (aid,)).fetchone()[0] == 1
 
 
-# ------------------------------------------------------------------ R3-1 invariant sequence
+# ------------------------------------------------------------------ Invariant sequence
 
 def test_r3_invariant_sequence(env, capsys):
     """Seeded add/edit/delete/restore/rollback/import/root-relink sequence;
@@ -796,7 +796,7 @@ def test_fuzz_queries_and_refs(env):
 # ---------------------------------------------------------------- round 4 ---
 
 def test_r4_1_verdict_survives_rescan(env):
-    """R4-1: the version-supersede verdict (status='ok' ∧ lifecycle=
+    """The version-supersede verdict (status='ok' ∧ lifecycle=
     'superseded') survives touch and --rehash; only the in-place auto-demote
     (missing ∧ superseded) rolls back to active."""
     conn = env.conn
@@ -838,7 +838,7 @@ def test_r4_1_verdict_survives_rescan(env):
 
 
 def test_r4_2_mcp_db_gc(env):
-    """R4-2: the MCP db tool gained gc, sharing db.gc_assets with the CLI."""
+    """The MCP db tool gained gc, sharing db.gc_assets with the CLI."""
     conn = env.conn
     p = env.root / "book" / "gcme.md"
     p.write_text("v1\n", encoding="utf-8")
@@ -876,7 +876,7 @@ def test_r4_2_mcp_db_gc(env):
 
 
 def test_r4_3_mcp_export_dry_run(env):
-    """R4-3: export_sidecars passes dry_run/only_tagged/skip_kinds through —
+    """Export_sidecars passes dry_run/only_tagged/skip_kinds through —
     a dry run no longer silently writes."""
     conn = env.conn
     aid = env.asset_at("draft_v1.md")
@@ -903,7 +903,7 @@ def test_r4_3_mcp_export_dry_run(env):
 
 
 def test_unknown_tool_args_rejected(env):
-    """R4-3 root cause: tools/call now errors on undeclared argument keys
+    """3 root cause: tools/call now errors on undeclared argument keys
     instead of dropping them silently."""
     resp = mcp_mod.handle_message(env.conn, {
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -953,7 +953,7 @@ PARITY_EXC = {
     "scan": {"all"},                     # MCP roots=[] scans all roots
     "annotate": {"meta_file"},           # filesystem input; MCP takes the object
     "optimize_apply": {"yes"},           # tty confirmation; MCP has no tty
-    "search": {"sheet", "cols", "thumb"},  # R18: sheet renders a FILE; MCP
+    "search": {"sheet", "cols", "thumb"},  # Sheet renders a FILE; MCP
                                            # agents read rows and `get`
     "fetch": {"source", "out", "cache"},   # MCP pins commons; out/cache_dir
                                            # are renamed there
@@ -963,7 +963,7 @@ PARITY_RENAME = {
     "works": {"root": "root_id"},
     "import": {"work": "work_id", "license_": "license"},
     "fetch": {"work": "work_id"},
-    "tag": {"from_file": "file"},   # R21: the bulk jsonl path
+    "tag": {"from_file": "file"},   # The bulk jsonl path
 }
 
 
@@ -975,27 +975,35 @@ def _leaf_dests(path: list[str]) -> list[str]:
         node = next(a.choices[name] for a in node._actions
                     if isinstance(a, argparse._SubParsersAction))
     return [a.dest for a in node._actions
-            if a.option_strings and a.dest not in ("db", "json", "help")]
+            if a.option_strings
+            # db/json/help/profile are globals (AE_DB/AE_PROFILE reach
+            # the MCP server through the environment, not the schema)
+            and a.dest not in ("db", "json", "help", "profile")]
 
 
 def test_cli_mcp_parity():
     """Every CLI leaf option appears in the mapped MCP tool's schema (or is
-    listed in PARITY_EXC with a reason). Catches the R4-2/R4-3 drift class."""
-    tools = {t["name"]: set(t["inputSchema"].get("properties", {}))
+    listed in PARITY_EXC with a reason). Catches the drift class."""
+    tools = {t["name"]: t["inputSchema"].get("properties", {})
              for t in mcp_mod._TOOLS}
     for tool, paths in PARITY_MAP.items():
         props = tools[tool]
         exc = PARITY_EXC.get(tool, set())
         ren = PARITY_RENAME.get(tool, {})
+        # The search schema keeps the high-frequency surface at the top
+        # level and the rarer one in the `filters` object — a CLI dest
+        # is reachable through either
+        filt_props = set((props.get("filters") or {}).get("properties", {}))
         for path in paths:
             for dest in _leaf_dests(path):
                 if dest in exc:
                     continue
                 expect = ren.get(dest, dest)
-                assert expect in props, (
+                assert expect in props or expect in filt_props, (
                     f"{tool} (ae {' '.join(path)}): CLI option --"
                     f"{dest.replace('_', '-')} missing from the MCP schema "
-                    f"(props: {sorted(props)})"
+                    f"(props: {sorted(props)}, filters: "
+                    f"{sorted(filt_props)})"
                 )
 
 
@@ -1053,15 +1061,15 @@ def test_r4_mixed_ops_invariants(env, tmp_path):
     scan_mod.scan(conn, roots=["corpus"])
     check()
 
-    # the verdict survived the whole gauntlet (R4-1 through root churn)
+    # the verdict survived the whole gauntlet (through root churn)
     row = conn.execute("SELECT status, lifecycle FROM assets WHERE asset_id=?", (v1,)).fetchone()
     assert [row["status"], row["lifecycle"]] == ["ok", "superseded"]
 
 
-# ============================== Round 10: search quality + discovery (R12/D1-D7)
+# ============================== Round 10: search quality + discovery
 
 def test_r12_1_cjk_recall_golden(env):
-    """R12-1 golden set: every CJK term present in a body must be findable —
+    """1 golden set: every CJK term present in a body must be findable —
     the probe only hits sentence-initial CJK (unicode61 tokens runs whole),
     so mid-sentence terms come from the always-on LIKE fallback."""
     (env.root / "a.md").write_text("大学不是石头砌成的，而是由誓约砌成。\n", encoding="utf-8")
@@ -1093,8 +1101,8 @@ def test_r12_1_substring_flag(env):
 
 
 def test_d1_media_hint_and_flags(env):
-    """D1: --media preset, weighted ranking path, --kind multi/exclude,
-    and the zero-media hint (R14-1: counts come from the FULL hit set via
+    """--media preset, weighted ranking path, --kind multi/exclude,
+    and the zero-media hint Counts come from the FULL hit set via
     search_response — media_hits + the hint text)."""
     (env.root / "e.md").write_text("拱顶与誓约的记述\n", encoding="utf-8")
     scan_mod.scan(env.conn, roots=["corpus"])
@@ -1102,14 +1110,14 @@ def test_d1_media_hint_and_flags(env):
     assert resp["media_hits"] == 0
     actions = [h for h in resp["hints"] if not h.startswith("using db")]
     assert actions and "0 media hits" in actions[0]
-    # R13/R17: the media preset now COMPUTES the counts (the gate used to
-    # exclude it) — 0 media under the preset is the R17-4a shape: the
+    # The media preset now COMPUTES the counts (the gate used to
+    # exclude it) — 0 media under the preset is the shape: the
     # corpus lacks the subject, fetch externally
     resp2 = search_mod.search_response(env.conn, query="拱顶", media=True, limit=100)
     assert resp2["media_hits"] == 0 and resp2["hero_hits"] == 0
     actions2 = [h for h in resp2["hints"] if not h.startswith("using db")]
     assert actions2 and "fetch externally" in actions2[0]
-    # the gate still closes for category/kind filters (R18 P0-4: the db
+    # the gate still closes for category/kind filters The db
     # identity line always rides along; the ACTION hints stay empty)
     resp3 = search_mod.search_response(env.conn, query="拱顶", kind=["image"],
                                        limit=100)
@@ -1128,7 +1136,7 @@ def test_d1_media_hint_and_flags(env):
 
 
 def test_d2_expand_synonyms(env):
-    """D2/R12-2: --expand ORs tag_aliases targets + rules.SYNONYMS (with
+    """--expand ORs tag_aliases targets + rules.SYNONYMS (with
     tags), bridging the cross-language gap."""
     from asset_engine import rules
     fig = env.asset_at("book/fig/fig01.png")
@@ -1141,7 +1149,7 @@ def test_d2_expand_synonyms(env):
 
 
 def test_d1_r13_3_kind_alias_and_errors(env):
-    """R13-3: --kind value naming a category acts as --category; unknown
+    """--kind value naming a category acts as --category; unknown
     values still fail loudly."""
     rows = search_mod.search(env.conn, kind="figures", limit=200)
     assert rows and all(r["category"] == "figures" for r in rows)
@@ -1150,7 +1158,7 @@ def test_d1_r13_3_kind_alias_and_errors(env):
 
 
 def test_r13_1_db_resolution(env, tmp_path, monkeypatch):
-    """R13-1: --db > AE_DB > config > walk-up repo root; nothing found ->
+    """--db > AE_DB > config > walk-up repo root; nothing found ->
     clean error, no silent ./data/assets.db."""
     dbpath = _db(env)
     elsewhere = tmp_path / "elsewhere"
@@ -1161,7 +1169,7 @@ def test_r13_1_db_resolution(env, tmp_path, monkeypatch):
     monkeypatch.delenv("AE_DB", raising=False)
     monkeypatch.setenv("HOME", str(fakehome))
     monkeypatch.setenv("USERPROFILE", str(fakehome))
-    # R18 item 7: the CI runner sets XDG_CONFIG_HOME — a HOME-faked test
+    # The CI runner sets XDG_CONFIG_HOME — a HOME-faked test
     # must neutralise it or the config lands in the XDG dir
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     with contextlib.redirect_stdout(io.StringIO()):
@@ -1177,13 +1185,13 @@ def test_r13_1_db_resolution(env, tmp_path, monkeypatch):
     assert cli_mod.main(["stats", "--json"]) == 0
 
 
-# ------------------------------------------------------------- R19 (round 16)
+# ------------------------------------------------------------- (round 16)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def test_r19_4_init_json_absolute_config(env, tmp_path, monkeypatch):
-    """R19-4: init accepts --json; the config persists the ABSOLUTE path
+    """Init accepts --json; the config persists the ABSOLUTE path
     (a relative `db = ./x.db` re-resolves against the next command's cwd);
     hand-written relative values normalise at read time."""
     fakehome = tmp_path / "home"
@@ -1194,11 +1202,11 @@ def test_r19_4_init_json_absolute_config(env, tmp_path, monkeypatch):
     monkeypatch.delenv("AE_DB", raising=False)
     monkeypatch.setenv("HOME", str(fakehome))
     monkeypatch.setenv("USERPROFILE", str(fakehome))
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)  # R18 item 7
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     with contextlib.redirect_stdout(io.StringIO()):
         assert cli_mod.main(["init", "--db", "./rel.db", "--json"]) == 0
     assert (elsewhere / "rel.db").exists()
-    # R18 P0-2: seed rel.db with an asset so the later cross-cwd stats
+    # Seed rel.db with an asset so the later cross-cwd stats
     # resolve through the config (temp + 0 assets would fall back)
     (elsewhere / "seed.txt").write_text("x", encoding="utf-8")
     assert cli_mod.main(["root", "add", "--db", "./rel.db", "seed",
@@ -1220,7 +1228,7 @@ def test_r19_4_init_json_absolute_config(env, tmp_path, monkeypatch):
 
 
 def test_r19_1_bin_ae_keeps_cwd(tmp_path, monkeypatch):
-    """R19-1: the shim runs `uv run --project` (not `--directory`, which
+    """The shim runs `uv run --project` (not `--directory`, which
     chdirs into the checkout) — the caller's cwd survives, so relative
     --db/--to/--credits land where the agent runs them."""
     fakehome = tmp_path / "home"
@@ -1229,7 +1237,7 @@ def test_r19_1_bin_ae_keeps_cwd(tmp_path, monkeypatch):
     work.mkdir()
     monkeypatch.setenv("HOME", str(fakehome))
     monkeypatch.setenv("USERPROFILE", str(fakehome))
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)  # R18 item 7
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.delenv("AE_DB", raising=False)
     r = subprocess.run(["sh", os.path.join(REPO, "bin", "ae"),
                         "--db", "./t.db", "init", "--json"],
@@ -1247,7 +1255,7 @@ def test_r19_1_bin_ae_keeps_cwd(tmp_path, monkeypatch):
     not os.path.exists(os.path.join(REPO, "data", "assets.db")),
     reason="the shim hint needs the checkout DB (data/ is not in git)")
 def test_r19_2_bin_ae_hint_on_write(tmp_path, monkeypatch):
-    """R19-2: the implicit AE_DB default is announced on stderr when the
+    """The implicit AE_DB default is announced on stderr when the
     command might write (a read-only command stays quiet)."""
     fakehome = tmp_path / "home"
     fakehome.mkdir()
@@ -1255,7 +1263,7 @@ def test_r19_2_bin_ae_hint_on_write(tmp_path, monkeypatch):
     work.mkdir()
     monkeypatch.setenv("HOME", str(fakehome))
     monkeypatch.setenv("USERPROFILE", str(fakehome))
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)  # R18 item 7
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.delenv("AE_DB", raising=False)
     r = subprocess.run(["sh", os.path.join(REPO, "bin", "ae"), "import", "./nope"],
                        cwd=work, capture_output=True, text=True, timeout=180)
@@ -1263,7 +1271,7 @@ def test_r19_2_bin_ae_hint_on_write(tmp_path, monkeypatch):
 
 
 def test_r9_1_missing_file_args_clean_error(env):
-    """R9-1: --dropped/--meta-file pointing at a missing file -> error: …
+    """--dropped/--meta-file pointing at a missing file -> error: …
     exit 2, not a FileNotFoundError traceback."""
     rc = cli_mod.main(["import", str(env.root / "book" / "fig" / "fig01.png"),
                        "--root", "corpus", "--dropped", "/tmp/ae-nope-does-not-exist.json",
@@ -1272,7 +1280,7 @@ def test_r9_1_missing_file_args_clean_error(env):
 
 
 def test_r9_2_dry_run_shape_symmetry(env, tmp_path):
-    """R9-2: both modes report dropped_count; the list travels in --report."""
+    """Both modes report dropped_count; the list travels in --report."""
     src = tmp_path / "f.md"
     src.write_text("deposit shape\n", encoding="utf-8")
     drops = [{"path": "out/x.mp4", "bytes": 1, "reason": "regenerable"}]
@@ -1288,7 +1296,7 @@ def test_r9_2_dry_run_shape_symmetry(env, tmp_path):
 
 
 def test_r10_1_near_threshold_bound(env):
-    """R10-1: threshold > 7 rejected (pigeonhole bound); --all keeps every
+    """Threshold > 7 rejected (pigeonhole bound); --all keeps every
     pair; the report echoes the index params."""
     from asset_engine import near as near_mod
     with pytest.raises(ValueError, match="pigeonhole"):
@@ -1305,7 +1313,7 @@ def test_r10_1_near_threshold_bound(env):
 
 
 def test_d6_adopt_manifest_desc_and_badlines(env):
-    """D6/R12-4 + R11-1/R11-2: manifest title/description/suggested_use
+    """Manifest title/description/suggested_use
     become searchable text; source_asset_id resolves via meta.manifest_id;
     non-dict JSONL lines count as bad lines instead of crashing."""
     fig = env.asset_at("book/fig/fig01.png")
@@ -1329,7 +1337,7 @@ def test_d6_adopt_manifest_desc_and_badlines(env):
 
 
 def test_adopt_sparse_manifest_keeps_facets(env):
-    """R11-2 follow-up: a description-only manifest (no category/kind
+    """2 follow-up: a description-only manifest (no category/kind
     fields) must not NULL out the facets a fuller manifest set — COALESCE
     everywhere. (A real description-only manifest wiped 32 photos' kind.)"""
     fig = env.asset_at("book/fig/fig01.png")
@@ -1348,7 +1356,7 @@ def test_adopt_sparse_manifest_keeps_facets(env):
     assert tuple(after) == tuple(before)  # facets survived the sparse row
 
 
-# ------------------------------------------------------------------ R14 (round 11)
+# ------------------------------------------------------------------ (round 11)
 
 def _solid_png(rgb) -> bytes:
     buf = io.BytesIO()
@@ -1357,7 +1365,7 @@ def _solid_png(rgb) -> bytes:
 
 
 def _half_dark_png(dot: bool) -> bytes:
-    """R12-6 fixture: left half dark; ``dot`` flips a 2x2 corner back to
+    """6 fixture: left half dark; ``dot`` flips a 2x2 corner back to
     light — dHash distance 1 (probed), while identical dHashes would only
     ever land in exact_groups (pairs run over unique-hash representatives)."""
     im = Image.new("L", (64, 64), 240)
@@ -1374,7 +1382,7 @@ def _half_dark_png(dot: bool) -> bytes:
 
 
 def test_r14_1_hint_counts_full_set(env):
-    """R14-1: the media hint counts the FULL hit set, not the page — media
+    """The media hint counts the FULL hit set, not the page — media
     hits ranked below the page are reported (with their count), not denied.
     The old page-based hint said '0 media hits' while 1 sat below.
 
@@ -1400,7 +1408,7 @@ def test_r14_1_hint_counts_full_set(env):
     assert actions and "1 media hits" in actions[0]
     mrows = search_mod.search(conn, query="qqzword", media=True, limit=10)
     assert _ids(mrows) == {photo}
-    # no query at all -> no COUNT (gate closed); R18 P0-4: the db identity
+    # no query at all -> no COUNT (gate closed); the db identity
     # line always rides along, the action hints stay empty
     resp2 = search_mod.search_response(conn, media=True, limit=5)
     assert resp2["media_hits"] is None
@@ -1408,8 +1416,8 @@ def test_r14_1_hint_counts_full_set(env):
 
 
 def test_r14_2_3_4_adopt_okf(env, tmp_path):
-    """R14-3 recursion + block scalars, R14-4 tags_added counts new only,
-    R14-2 --overwrite + skipped_nonempty."""
+    """3 recursion + block scalars, tags_added counts new only,
+    Overwrite + skipped_nonempty."""
     conn = env.conn
     fig = env.asset_at("book/fig/fig01.png")
     fpath = dbmod.primary_path(conn, fig)
@@ -1431,10 +1439,10 @@ def test_r14_2_3_4_adopt_okf(env, tmp_path):
     assert rep["descriptions_written"] == 1          # found under nested/deeper/
     body = conn.execute("SELECT body FROM texts WHERE asset_id=?", (fig,)).fetchone()["body"]
     assert body == "A block-scalar description\nspanning two lines."
-    assert "|" not in body and ">" not in body       # R14-3: no literal garbage
+    assert "|" not in body and ">" not in body       # No literal garbage
     assert rep["tags_added"] == 1                    # nested-tag is new
 
-    # R14-4: same tags again -> counted 0, not 1. R14-2: body now non-empty
+    # Same tags again -> counted 0, not 1. body now non-empty
     # -> default adopt counts skipped_nonempty instead of writing.
     f.write_text(
         "---\n"
@@ -1447,16 +1455,16 @@ def test_r14_2_3_4_adopt_okf(env, tmp_path):
         f"resource: {fpath}\n"
         "---\n\nbody text\n", encoding="utf-8")
     rep2 = okf_mod.adopt_okf(conn, str(tmp_path / "bundle"))
-    assert rep2["tags_added"] == 0                   # R14-4
+    assert rep2["tags_added"] == 0
     assert rep2["descriptions_written"] == 0
-    assert rep2["skipped_nonempty"] == 1             # R14-2 counter
+    assert rep2["skipped_nonempty"] == 1             # counter
 
     rep3 = okf_mod.adopt_okf(conn, str(tmp_path / "bundle"), overwrite=True)
-    assert rep3["descriptions_written"] == 1         # R14-2 overwrite works
+    assert rep3["descriptions_written"] == 1         # overwrite works
     body3 = conn.execute("SELECT body FROM texts WHERE asset_id=?", (fig,)).fetchone()["body"]
     assert body3.endswith("REVISED")
 
-    # R14-2 echo guard: a full-export --overwrite must not rewrite (or
+    # 2 echo guard: a full-export --overwrite must not rewrite (or
     # truncate) bodies the bundle merely echoes — the export's desc is
     # body.strip().replace("\\n"," ")[:300]+"…", and an echo is not an edit.
     long_flat = ("echo-body " * 80).strip()            # 480 chars, one line
@@ -1494,11 +1502,11 @@ def test_r14_2_3_4_adopt_okf(env, tmp_path):
 
 
 def test_r14_6_kind_comma_and_similar(env, capsys):
-    """R14-6: commas inside a LIST element split (argparse append hands the
-    validator a list, so `--kind photo,plate` used to fail). R12-6: the
+    """Commas inside a LIST element split (argparse append hands the
+    validator a list, so `--kind photo,plate` used to fail). the
     `similar` find-similar entry (CLI + MCP) over the cached dHash pairs."""
     conn = env.conn
-    # R14-6 — list element containing a comma
+    # List element containing a comma
     resp = search_mod.search_response(env.conn, kind=["image,doc"], limit=50)
     kinds = {r["kind"] for r in resp["rows"]}
     assert kinds and kinds <= {"image", "doc"}
@@ -1506,7 +1514,7 @@ def test_r14_6_kind_comma_and_similar(env, capsys):
                          "--db", _db(env)]) == 0
     capsys.readouterr()  # drain the search --json output before `similar`
 
-    # R12-6 — left-half-dark vs the same with a 2x2 corner flip: dHash 1
+    # Left-half-dark vs the same with a 2x2 corner flip: dHash 1
     (env.root / "sim-a.png").write_bytes(_half_dark_png(False))
     (env.root / "sim-b.png").write_bytes(_half_dark_png(True))
     scan_mod.scan(env.conn, roots=["corpus"])
@@ -1532,10 +1540,10 @@ def test_r14_6_kind_comma_and_similar(env, capsys):
     assert mrep["seed"]["asset_id"] == b
     assert any({p["a"], p["b"]} == {a, b} for p in mrep["pairs"])
 
-# ------------------------------------------------------------------ R15 (round 12)
+# ------------------------------------------------------------------ (round 12)
 
 def test_r15_1_adopt_fts_survives_close(env):
-    """R15-1 [P1]: adopt-manifest refreshed FTS AFTER its commit, so the
+    """1 [P1]: adopt-manifest refreshed FTS AFTER its commit, so the
     CLI's connection close rolled the refresh back — asset_tags/texts were
     durable while the index silently drifted (82 tags / 118 rows in the
     production DB). The regression test must reopen the DB: every existing
@@ -1559,7 +1567,7 @@ def test_r15_1_adopt_fts_survives_close(env):
 
 
 def test_r15_1_check_fts_detects_and_clears_drift(env):
-    """R15-1: check-fts compares per-tag asset_tags counts against FTS
+    """Check-fts compares per-tag asset_tags counts against FTS
     tags_text hits; a raw INSERT bypassing refresh_fts is exactly the
     drift shape, and reindex clears it."""
     conn = env.conn
@@ -1583,7 +1591,7 @@ def test_r15_1_check_fts_detects_and_clears_drift(env):
 
 
 def test_r15_2_tag_filter_zero_media_hint(env, capsys):
-    """R15-2 [P2]: ASCII terms have no LIKE fallback, so an FTS drift (or
+    """2 [P2]: ASCII terms have no LIKE fallback, so an FTS drift (or
     a term with no coverage) is invisible in queries — CJK still matches
     via texts.body. With --tag active and zero media in the full set, the
     hint names both causes instead of just shrugging."""
@@ -1593,7 +1601,7 @@ def test_r15_2_tag_filter_zero_media_hint(env, capsys):
     resp = search_mod.search_response(env.conn, query="椭圆", tags=["cathedral"],
                                       limit=20)
     assert resp["rows"] and resp["media_hits"] == 0
-    # R18 P0-4: hints[0] is the db identity line, the action hint follows
+    # Hints[0] is the db identity line, the action hint follows
     assert len(resp["hints"]) == 2
     h = resp["hints"][1]
     assert "check-fts" in h and "synonyms.json" in h and "cathedral" in h
@@ -1606,7 +1614,7 @@ def test_r15_2_tag_filter_zero_media_hint(env, capsys):
 
 
 def test_r15_3_similar_seed_mode_equals_full(env):
-    """R15-3 [P3]: seed mode enumerates only the seed's 8 buckets — same
+    """3 [P3]: seed mode enumerates only the seed's 8 buckets — same
     pairs as full mode filtered to the seed, millisecond scale instead of
     5.7M candidate pairs."""
     (env.root / "sb-a.png").write_bytes(_half_dark_png(False))
@@ -1630,7 +1638,7 @@ def test_r15_synonyms_json(env, tmp_path, monkeypatch):
     (fakehome / ".config" / "asset-engine").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(fakehome))
     monkeypatch.setenv("USERPROFILE", str(fakehome))
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)  # R18 item 7
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     base = rules_mod.synonyms()
     assert "大学" in base and "liberal arts" not in base
     syn = fakehome / ".config" / "asset-engine" / "synonyms.json"
@@ -1672,10 +1680,10 @@ def test_r15_search_help_examples(capsys):
     out = capsys.readouterr().out
     assert "examples:" in out and "media_hits" in out and "--expand" in out
 
-# ------------------------------------------------------------------ R16/R17 (rounds 13-14)
+# ------------------------------------------------------------------ (rounds 13-14)
 
 def test_r16_1_zero_row_hints(env):
-    """R16-1 [P3]: a zero-row query still gets guidance — the --tag shape
+    """1 [P3]: a zero-row query still gets guidance — the --tag shape
     names tag/coverage/index causes; the plain shape names coverage or
     external fetch. (The hint gate used to require rows.)"""
     fig = env.asset_at("book/fig/fig01.png")
@@ -1689,7 +1697,7 @@ def test_r16_1_zero_row_hints(env):
     resp2 = search_mod.search_response(env.conn, query="zzz-nonexistent",
                                        limit=20)
     assert resp2["rows"] == []
-    # R18 P2: the identity line, the generic zero-row hint, AND the
+    # The identity line, the generic zero-row hint, AND the
     # top-tags/categories/--expand guidance all ride along
     actions2 = [x for x in resp2["hints"] if not x.startswith("using db")]
     assert "synonyms.json" in actions2[0] and "ae import" in actions2[0]
@@ -1697,7 +1705,7 @@ def test_r16_1_zero_row_hints(env):
 
 
 def test_r17_1_hero_prior(env):
-    """R17-1 [P2]: the media/hero preset multiplies hero kinds' scores by
+    """1 [P2]: the media/hero preset multiplies hero kinds' scores by
     2 — a photo with a weaker bm25 outranks an image with a stronger one
     (the real-corpus case: Paris photo 54 #33 -> #1 of 340). hero_hits
     reports the full-set hero count; --hero narrows to hero kinds."""
@@ -1734,7 +1742,7 @@ def test_r17_1_name_field(env):
 
 
 def test_r17_2_sheet_refs_alias(env, capsys):
-    """R17-2 [P3]: sheet --refs aliases the positional refs."""
+    """2 [P3]: sheet --refs aliases the positional refs."""
     fig = env.asset_at("book/fig/fig01.png")
     scan = env.asset_at("book/fig/scan01.png")
     out = str(env.tmp_path / "sheet17.jpg")
@@ -1748,19 +1756,19 @@ def test_r17_2_sheet_refs_alias(env, capsys):
 
 
 def test_r17_3_init_saves_config(tmp_path, monkeypatch, capsys):
-    """R17-3 [P3]: ae init persists the DB path to ~/.config/asset-engine/
+    """3 [P3]: ae init persists the DB path to ~/.config/asset-engine/
     config (any directory resolves it); --no-save-config opts out."""
     fakehome = tmp_path / "home17"
     fakehome.mkdir()
     monkeypatch.setenv("HOME", str(fakehome))
     monkeypatch.setenv("USERPROFILE", str(fakehome))
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)  # R18 item 7
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.delenv("AE_DB", raising=False)
     db2 = str(tmp_path / "cfgdb" / "assets.db")
     assert cli_mod.main(["init", "--db", db2]) == 0
     cfg = fakehome / ".config" / "asset-engine" / "config"
     assert cfg.exists() and f"db = {db2}" in cfg.read_text()
-    # R18 P0-2: give db2 an asset — a temp db WITH assets is a real
+    # Give db2 an asset — a temp db WITH assets is a real
     # workspace and resolves (warn + keep); only the incident shape
     # (temp + 0 assets) falls back to walk-up
     fdir = tmp_path / "files17"
@@ -1781,7 +1789,7 @@ def test_r17_3_init_saves_config(tmp_path, monkeypatch, capsys):
 
 
 def test_r17_bigram_desc_index(env):
-    """R13 §2.3: the description-layer bigram index — an adopted
+    """The description-layer bigram index — an adopted
     description whose CJK run sits mid-sentence (the whole-run token
     probe misses it) scores via the bigram phrase instead of falling
     into the unscored LIKE tier; reindex_fts rebuilds the table."""
@@ -1808,7 +1816,7 @@ def test_r17_bigram_desc_index(env):
 
 
 def test_r17_v3_migration_populates(env):
-    """R13 §2.3: an existing v2 DB gets assets_desc_fts through the v3
+    """An existing v2 DB gets assets_desc_fts through the v3
     migration, populated from the desc layer."""
     fig = env.asset_at("book/fig/fig01.png")
     man = env.tmp_path / "desc17v3.jsonl"
@@ -1820,27 +1828,29 @@ def test_r17_v3_migration_populates(env):
     env.conn.execute("UPDATE schema_meta SET value='2' WHERE key='DB_VERSION'")
     env.conn.commit()
     conn2 = dbmod.init_db(_db(env))
-    # the chain now runs on to v4 (session journal) — the v3 step still
-    # populates assets_desc_fts from the desc layer
-    assert dbmod.db_version(conn2) == 4
+    # the chain now runs on to v5 (session journal + body bigram
+    # index) — the v3 step still populates assets_desc_fts from the
+    # desc layer
+    assert dbmod.db_version(conn2) == 5
     assert conn2.execute(
         "SELECT COUNT(*) FROM assets_desc_fts").fetchone()[0] == 1
     conn2.close()
 
 
 def test_r13_like_tier_ranked_by_evidence(env):
-    """R13 §2.3: two LIKE-only rows (probe AND desc both miss) rank by
+    """Two LIKE-only rows (probe AND desc both miss) rank by
     field evidence — a path hit outranks a body-only hit for the same
-    term, instead of both sorting by asset_id. The term 成墙 hides inside
-    the path token 砌成墙 and a whole-sentence body run, so neither row
-    gets a bm25 score."""
+    term, instead of both sorting by asset_id. The term 墙 is a single
+    char — no bigram coverage — so both rows stay on the LIKE tier and
+    neither gets a bm25 score (a 2-char term like 成墙 would score the
+    body row through the v5 index and rightly rank it first)."""
     (env.root / "dir17").mkdir()
     (env.root / "dir17" / "砌成墙.png").write_bytes(_solid_png((10, 20, 30)))
     (env.root / "wall17.md").write_text("讲的是砌成墙的过程\n", encoding="utf-8")
     scan_mod.scan(env.conn, roots=["corpus"])
     b = env.asset_at("dir17/砌成墙.png")    # path-only match (evidence 5)
     a = env.asset_at("wall17.md")           # body-only match (evidence 1)
-    rows = search_mod.search(env.conn, query="成墙", limit=10)
+    rows = search_mod.search(env.conn, query="墙", limit=10)
     ids = [r["asset_id"] for r in rows]
     assert a in ids and b in ids             # LIKE recall both
     assert ids.index(b) < ids.index(a)       # path evidence > body
@@ -1851,18 +1861,18 @@ def test_r17_mcp_hero_and_shape(env):
     shape; unknown-key guard still holds."""
     resp = mcp_mod.TOOL_FUNCS["search"](env.conn, {"query": "椭圆",
                                                    "media": True, "limit": 5})
-    # R18 P0-4: the db identity rides on both surfaces
+    # The db identity rides on both surfaces
     assert set(resp) == {"rows", "hints", "media_hits", "hero_hits",
-                         "db_path", "assets"}
+                         "db_path", "assets", "ms"}
     hero = mcp_mod.TOOL_FUNCS["search"](env.conn, {"query": "椭圆",
                                                    "hero": True, "limit": 5})
     assert all(r["kind"] in search_mod.HERO_KINDS for r in hero["rows"])
 
 
-# ------------------------------------------------------------- R18 (round 18)
+# ------------------------------------------------------------- (round 18)
 
 def test_r18_xdg_config_isolation(tmp_path, monkeypatch):
-    """R18 P0-1: XDG_CONFIG_HOME isolates config + synonyms (tests,
+    """XDG_CONFIG_HOME isolates config + synonyms (tests,
     containers, CI never touch the real $HOME)."""
     xdg = tmp_path / "xdg"
     fakehome = tmp_path / "home"
@@ -1880,7 +1890,7 @@ def test_r18_xdg_config_isolation(tmp_path, monkeypatch):
     assert cfg.exists()
     assert not (fakehome / ".config" / "asset-engine" / "config").exists()
     # resolution goes through the XDG config — seed an asset first so the
-    # temp db is warn+keep (R18 P0-2), not the fall-back shape
+    # temp db is warn+keep, not the fall-back shape
     fdir = tmp_path / "files"
     fdir.mkdir()
     (fdir / "a.txt").write_text("x", encoding="utf-8")
@@ -1895,7 +1905,7 @@ def test_r18_xdg_config_isolation(tmp_path, monkeypatch):
 
 
 def test_r18_config_validation_fallback(tmp_path, monkeypatch, capsys):
-    """R18 P0-2: the incident shapes fall back to walk-up (missing file,
+    """The incident shapes fall back to walk-up (missing file,
     foreign schema, temp db with 0 assets); a temp db WITH assets or a
     fresh empty db warn and keep."""
     import sqlite3 as _sq
@@ -1948,7 +1958,7 @@ def test_r18_config_validation_fallback(tmp_path, monkeypatch, capsys):
 
 
 def test_r18_init_overwrite_notice(tmp_path, monkeypatch, capsys):
-    """R18 P0-3: a config overwrite names old → new on stderr."""
+    """A config overwrite names old → new on stderr."""
     fakehome = tmp_path / "home"
     fakehome.mkdir()
     monkeypatch.setenv("HOME", str(fakehome))
@@ -1970,7 +1980,7 @@ def test_r18_init_overwrite_notice(tmp_path, monkeypatch, capsys):
 
 
 def test_r18_doctor(env, capsys):
-    """R18 P0-5: doctor — db identity + resolution source, roots,
+    """Doctor — db identity + resolution source, roots,
     counts, curated coverage, FTS drift, config contents, shim."""
     assert cli_mod.main(["doctor", "--json", "--db", _db(env)]) == 0
     out = json.loads(capsys.readouterr().out)
@@ -1985,7 +1995,7 @@ def test_r18_doctor(env, capsys):
 
 
 def test_r18_why_reasons(env):
-    """R18 P1 (agent feedback ②): per-row why — tag/synonym/path/body/
+    """: per-row why — tag/synonym/path/body/
     like — plus the curated flag."""
     (env.root / "qqwhy.md").write_text("uniquebodyterm\n", encoding="utf-8")
     (env.root / "qqseal.png").write_bytes(_solid_png((11, 22, 33)))
@@ -2024,7 +2034,7 @@ def test_r18_why_reasons(env):
 
 
 def test_r18_exact_token(env):
-    """R18 P1: --exact — FTS token match without the prefix wildcard
+    """--exact — FTS token match without the prefix wildcard
     (Francis must not rank francisco-rizi first)."""
     (env.root / "francis-lecture.md").write_text("Francis lecture\n",
                                                  encoding="utf-8")
@@ -2040,7 +2050,7 @@ def test_r18_exact_token(env):
 
 
 def test_r18_dims_orient_license(env):
-    """R18 P1 (agent feedback ⑤): dims/orient filters + multi license."""
+    """: dims/orient filters + multi license."""
     (Image.new("RGB", (100, 400), (10, 20, 30))).save(env.root / "tall.png")
     (Image.new("RGB", (400, 100), (40, 50, 60))).save(env.root / "wide.png")
     (Image.new("RGB", (100, 100), (70, 80, 90))).save(env.root / "sq.png")
@@ -2077,7 +2087,7 @@ def test_r18_dims_orient_license(env):
 
 
 def test_r18_diverse(env):
-    """R18 P1 (--diverse): near-dup rows fold out in rank order."""
+    """--diverse: near-dup rows fold out in rank order."""
     (env.root / "dv-a.png").write_bytes(_half_dark_png(False))
     (env.root / "dv-b.png").write_bytes(_half_dark_png(True))   # distance 1
     im = Image.new("L", (64, 64), 0)
@@ -2100,7 +2110,7 @@ def test_r18_diverse(env):
 
 
 def test_r18_search_sheet(env, tmp_path, capsys):
-    """R18 P1 (agent feedback ⑦): search --sheet renders the page."""
+    """: search --sheet renders the page."""
     out = tmp_path / "cand.jpg"
     assert cli_mod.main(["search", "--query", "fig", "--media", "--limit", "6",
                          "--sheet", str(out), "--cols", "3", "--json",
@@ -2112,8 +2122,8 @@ def test_r18_search_sheet(env, tmp_path, capsys):
 
 
 def test_r18_works_report_and_used_for(env, tmp_path, capsys):
-    """R18 P2: works report by_role + checkout used_for note."""
-    wid = adopt.works_add(env.conn, "R18 Episode", kind="episode")
+    """Works report by_role + checkout used_for note."""
+    wid = adopt.works_add(env.conn, "Episode", kind="episode")
     fig = env.asset_at("book/fig/fig01.png")
     md = env.asset_at("book/ch01.md")
     adopt.work_part_add(env.conn, wid, fig, "source")
@@ -2136,7 +2146,7 @@ def test_r18_works_report_and_used_for(env, tmp_path, capsys):
 
 
 def test_r18_subject_filter(env, capsys):
-    """R18 P2: --subject = --tag subject:X convenience."""
+    """--subject = --tag subject:X convenience."""
     fig = env.asset_at("book/fig/fig01.png")
     dbmod.add_tag(env.conn, fig, "subject:cathedral")
     env.conn.commit()
@@ -2149,7 +2159,7 @@ def test_r18_subject_filter(env, capsys):
 
 
 def test_r18_zero_row_extra_hints(env):
-    """R18 P2 (agent feedback ⑩): zero-row guidance carries top tags,
+    """: zero-row guidance carries top tags,
     categories and the --expand advice."""
     fig = env.asset_at("book/fig/fig01.png")
     dbmod.add_tag(env.conn, fig, "qqtop")
@@ -2163,7 +2173,7 @@ def test_r18_zero_row_extra_hints(env):
 
 
 def test_r18_fetch_urls_local_server(tmp_path):
-    """R18 §2.8: fetch_urls against a local http.server — download,
+    """Fetch_urls against a local http.server — download,
     sha256-URL cache hit, and 429 backoff."""
     import http.server
     import threading
@@ -2210,7 +2220,7 @@ def test_r18_fetch_urls_local_server(tmp_path):
 
 
 def test_r18_fetch_end_to_end(env, tmp_path):
-    """R18 §2.8: search -> download (injected) -> import -> per-file
+    """Search -> download (injected) -> import -> per-file
     rights + provenance; width snaps to the standard table."""
     items = [{"title": "File:Seal.png", "url": "http://x/seal.png",
               "thumb_url": "http://x/seal-t.png", "width": 800,
@@ -2256,7 +2266,7 @@ def test_r18_fetch_end_to_end(env, tmp_path):
     not os.path.exists(os.path.join(REPO, "data", "assets.db")),
     reason="the shim default needs the checkout DB (data/ is not in git)")
 def test_r18_shim_invalid_config(tmp_path, monkeypatch):
-    """R18 P0-6: the shim's default applies when the config is INVALID
+    """The shim's default applies when the config is INVALID
     (db file missing / not sqlite), not merely when it is absent."""
     import sqlite3 as _sq
     fakehome = tmp_path / "home"
@@ -2289,7 +2299,7 @@ def test_r18_shim_invalid_config(tmp_path, monkeypatch):
 
 
 def test_r18_search_commons_busy_fallback(monkeypatch):
-    """R18: cirrussearch-too-busy (a 200 with an error body — the
+    """Cirrussearch-too-busy (a 200 with an error body — the
     feedback ③/④ shape) retries at the JSON layer, then falls down the
     ladder to the Wikipedia REST media-list + imageinfo-by-titles."""
     calls = {"n": 0}
@@ -2327,7 +2337,7 @@ def test_r18_search_commons_busy_fallback(monkeypatch):
 
 
 def test_r18_era_medium_filters(env, capsys):
-    """R18 P1 (agent feedback ⑤): era/medium facets — meta JSON via
+    """: era/medium facets — meta JSON via
     json_extract; annotate writes, search filters."""
     fig = env.asset_at("book/fig/fig01.png")
     assert cli_mod.main(["annotate", "book/fig/fig01.png", "--meta",

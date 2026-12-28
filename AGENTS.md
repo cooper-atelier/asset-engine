@@ -51,7 +51,12 @@ data/assets.db       # the engine DB (gitignored)
   description layer — adopted descriptions (`meta.manifest_desc`/`meta.okf`)
   + tags + path, CJK runs pre-split into bigrams by `search.bigram_tokens`;
   mid-run CJK matches score via bm25 instead of the LIKE scan; kept in sync
-  by `refresh_fts`/`reindex_fts`) · `assets_fts` (**contentless** FTS5, index only,
+  by `refresh_fts`/`reindex_fts`) · `assets_body_fts` (**v5**: contentless
+  FTS5 over every `texts.body`, CJK runs pre-split into overlapping
+  bigrams — a CJK term's query expression is its bigrams OR-joined (any
+  bigram matches, bm25 ranks by how many), the body LIKE demoted to drift
+  diagnostics; populated by the v5 migration + `reindex-fts`, ~78 s on the
+  production db) · `assets_fts` (**contentless** FTS5, index only,
   `rowid = asset_id`; column reads return NULL — consumers use `rowid`) ·
   `collections`/`collection_assets` · `optimize_runs`/`optimize_proposals`
   (case-keyed staging).
@@ -62,9 +67,10 @@ data/assets.db       # the engine DB (gitignored)
   semantics + tokenizer: contract.md §Query surface; rebuild via
   `ae db reindex-fts` (from `texts.body`). Drift is auditable with
   `db.check_fts()` (CLI `ae db check-fts`, MCP `db` action `check_fts`):
-  per-tag `asset_tags` vs FTS `tags_text` counts + row delta. Every
+  per-tag `asset_tags` vs FTS `tags_text` counts + row delta + the
+  desc/body bigram indexes' rows/expected/missing. Every
   refresh call site must COMMIT after refreshing — adopt/okf once
-  refreshed-then-closed and the index silently drifted (R15-1).
+  refreshed-then-closed and the index silently drifted.
 - `db.gc_assets()` (shared by CLI `db gc` and the MCP `db` tool): collects
   `status='missing' ∧ lifecycle='superseded'` assets older than `--days`.
   Invariants: a live (non-gone) location blocks collection; the `<=`
@@ -107,7 +113,7 @@ data/assets.db       # the engine DB (gitignored)
 - Root self-heal: the scan_state fast path relinks `root_id` when a root was
   removed and re-added, so `--root` filters / sidecars / the missing pass
   recover on the next scan.
-- **Invariant (R3-1/R4-1):** a live (non-gone) location ⇒ `status='ok'`.
+- **Invariant:** a live (non-gone) location ⇒ `status='ok'`.
   The lifecycle rollback is **conditional on the old status**: `missing ∧
   superseded` (auto-demoted by an in-place edit) re-qualifies to `active`;
   `ok ∧ superseded` (a `version-supersede` verdict, status untouched)
@@ -134,43 +140,46 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 
 | module | role |
 |---|---|
-| `db.py` | connect/migrate (v4), tag helpers (`ensure_tag`/`add_tag`/`remove_tag`/`tags_of`/alias+parent tree; explicit `ns` + an already-prefixed name strips the prefix — idempotent, R22 N4), `set_rating`, `gc_assets`, `check_fts`, `primary_path` |
+| `db.py` | connect/migrate (v5), tag helpers (`ensure_tag`/`add_tag`/`remove_tag`/`tags_of`/alias+parent tree; explicit `ns` + an already-prefixed name strips the prefix — idempotent), `set_rating`, `gc_assets`, `check_fts`, `primary_path` |
 | `model.py` | `norm_tag` (NFC)/`split_tag`/`tag_display` + `SOURCE_RANK` |
 | `scan.py` | walk + scan_state + sha256 + hardlink merge + supersede + missing pass + `.aeignore` |
 | `formats.py` | the format registry (REVIEW appendix B): one `Format` per ext; every ext-set in the engine derives from it; `EXTRACTORS` + `MIME_OVERRIDES` + `load_dropins` (`formats.d/` / `$AE_FORMATS_D`, broken modules isolated) |
 | `extract.py` | table-driven off `formats.FORMATS`: Pillow dims, mp4 boxes, MP3 frames, WAV RIFF, FLAC STREAMINFO, OGG pages, SMF (duration + text events), SVG dims, ipynb cells, text bodies → `texts.body`, `write_body` (SLM backfill) |
-| `classify.py` + `rules.py` | facet NULL-fill; starter TOPIC_RULES/subtype/tag rules kit; ext-sets + `KIND_BY_EXT` derived from the registry |
+| `classify.py` + `rules.py` | facet NULL-fill; starter TOPIC_RULES/subtype/tag rules kit; **profile.toml** (`--profile`/`AE_PROFILE`: `[topics]`/`[dirs]`/`[hero]` extend the built-ins — `set_profile`/`topic_rules`/`render_dirs`/`figure_dirs`/`zh_dirs`/`hero_kinds`, schema errors with file+line); ext-sets + `KIND_BY_EXT` derived from the registry |
 | `adopt.py` | manifest + list-scan adoption; works/collections CRUD (`works_add`) |
 | `relations.py` | generated-by / translation-of / version-of / part-of / ocr-hint + `RELATION_TYPES` |
-| `search.py` | search + `resolve_ref` + `reindex_fts`/`refresh_fts`/`reindex_desc` + `asset_bundle` + stats + `bigram_tokens`/`bigram_phrase`. Query: per-term AND groups — Latin probe→MATCH/miss→LIKE; **CJK (or `--substring`): `(desc-bigram OR MATCH OR LIKE)`** (R12-1/R13; FTS5 rejects MATCH inside an OR-branch of a join WHERE, so each MATCH lives in its own subquery); score = correlated `bm25(assets_fts,5,8,2,1)` + `bm25(assets_desc_fts,8)`, NULL only when neither index matched; the LIKE-only tier ranks by `_rank_score` (idf × field evidence: tag 8 > path 5 > body 1 — R13 §2.3); `--media`/`--hero` presets multiply hero kinds (photo/plate/vector) by 2 (R17-1) **and order curated heroes above uncurated** (R21 P2-1, the rest marked `why:uncurated`); `--expand`/`--kind` lists + category aliases — synonyms fire even on probe-hit terms (group form, R21 P2-2) + a plural stem (`students`→`student`→its vocabulary); `--exact` stays the hard filter while the default demotes prefix-only rows (×0.5 + `why:substring`, R21 P1-9); `--diverse` folds on dHash / shared provenance / relation edges (tag-Jaccard+stem only with `--diverse-stem`, R22 N2), `also:[ids]`, over-fetch ×3 (R21 P1-8); rows carry rights (license/publishable/attribution_required) + era/medium (R21 P1-2); `media_hint` covers zero-row (R16-1), fetch-vs-buried (R17-4), and zero-row **filter diagnosis** — a narrowing filter (`_NARROW_KEYS`) that emptied the result is named as such, with meta-coverage + rights-coverage + exact sub-hints (R21 P1-1); namespace-coverage hint for empty tag namespaces (R21 P1-6); stale-index shapes (R15-2). R18: per-row `why` (tag:/synonym:/path/body/desc/like) + `curated`; `--min/max-width/height` + `--orient` + multi-license + `--era`/`--medium` (meta JSON via json_extract); `hints[0]` = db identity line; zero-row extra hints (top tags/categories/--expand). R22: the filter diagnosis REPLACES media_hint's zero-row coverage advice (`suppress_coverage`, N6); prefix-only terms (prefix hits, no whole-word hits under the active filters) get the "top rows are prefix matches" hint + the demoted class orders by prefix-token length difference (N5); `--diverse-stem` opts the tag+stem fold back in (N2), the fold window covers the offset and slices after folding (stable pages) |
-| `importer.py` | `ae import` (dedupe, place, ingest, metadata, report; `--dry-run`/`--keep-tree`/`--dropped`) + `checkout_paths` (the reverse: copy out + credits + work part; `--work` writes a `used_for <date> -> <dir>` note (+ the R21 `--purpose`), rights gaps named in `warnings` + `⚠ no license recorded` in CREDITS, `--require-rights` refuses before any move, R21 P1-3) + `tag_bulk_file` (the R21 P1-6 batch entry, shared CLI/MCP; `added` counts the real attachment delta — a re-run adds 0, R22 N4). Journal hooks: every imported/relocated item records a `deposit` event, every checkout an `extract` event (P0); `--session` pins the target (R21 P0-2; `allow_closed` appends to a closed session, R22 N3) |
-| `session.py` | the session journal (P0/P2, design in `docs/design/session-journal.md`): `sessions` + `asset_events` (v4), uid (32-symbol base32, time-sortable), resolution explicit > `AE_SESSION` > newest-open — **an explicit ref is strict** (a bogus one errors, R21 P0-1), implicit open on deposit/extract/note (project = cwd), duplicate-project open guarded unless `allow_multiple` (R21 P0-2), `record_event` (never commits — hook-safe; purpose inheritance marked `purpose_inherited`, R21 P0-3), tag snapshots at event time, `list/show(reads hidden unless include_reads)/assets/touched/find/gaps(+event detail, filters bind the whole purpose-less predicate — N1)/annotate_event`, `journal_stats` for doctor/db info. R22 N3: an explicit ref onto a CLOSED session is a post-hoc append across the seal — errors unless `allow_closed` (note/annotate are user intent, always allowed). Hooks: the read one lives in `search.asset_bundle` (active-session only); a mid-session `relate` is stamped `relations.source='session'` (SOURCE_RANK) and journaled note/relate (P2) |
+| `search.py` | search + `resolve_ref` + `reindex_fts`/`refresh_fts`/`reindex_desc`/`reindex_body_fts` + `asset_bundle` + stats + `bigram_tokens`/`bigram_phrase`/`body_bigram_expr`. Query: per-term AND groups (`--any` OR-combines) — Latin probe→MATCH/miss→LIKE; **CJK (or `--substring`): `(body-bigram OR desc-bigram OR MATCH OR LIKE)`**, the body-bigram index replacing the body LIKE when it covers the term (FTS5 rejects MATCH inside an OR-branch of a join WHERE, so each MATCH lives in its own subquery); score = **batched** bm25 — one MATCH pass per index into a temp table, not a correlated subquery per candidate row (the cliff scaled with hit count: 数学 20.2 s → 0.68 s) — `bm25(assets_fts,5,8,2,1)` + `bm25(assets_body_fts,2)` + `bm25(assets_desc_fts,8)`, NULL only when no index matched; rows carry `score` (2dp) + `score_parts`; the LIKE-only tier ranks by `_rank_score` (idf × field evidence: tag 8 > path 5 > body 1) in BOTH assemblies; the slow-query guard times the LIKE tier and hints past `--max-ms`; `--media`/`--hero` presets multiply hero kinds (photo/plate/vector) by 2 **and order curated heroes above uncurated** (the rest marked `why:uncurated`); `--expand`/`--kind` lists + category aliases — synonyms fire even on probe-hit terms (group form) + a plural stem (`students`→`student`→its vocabulary); `--exact` stays the hard filter while the default demotes prefix-only rows (×0.5 + `why:substring`); `--diverse` folds on dHash / shared provenance / relation edges (tag-Jaccard+stem only with `--diverse-stem`), `also:[ids]`, over-fetch ×3; rows carry rights (license/publishable/attribution_required) + era/medium; `media_hint` covers zero-row, fetch-vs-buried, and zero-row **filter diagnosis** — a narrowing filter (`_NARROW_KEYS`) that emptied the result is named as such, with meta-coverage + rights-coverage + exact sub-hints; namespace-coverage hint for empty tag namespaces; stale-index shapes. per-row `why` (tag:/synonym:/path/body/desc/like) + `curated`; `--min/max-width/height` + `--orient` + multi-license + `--era`/`--medium` (meta JSON via json_extract); `hints[0]` = db identity line; zero-row extra hints (top tags/categories/--expand). the filter diagnosis REPLACES media_hint's zero-row coverage advice (`suppress_coverage`, N6); prefix-only terms (prefix hits, no whole-word hits under the active filters) get the "top rows are prefix matches" hint + the demoted class orders by prefix-token length difference; `--diverse-stem` opts the tag+stem fold back in, the fold window covers the offset and slices after folding (stable pages) |
+| `importer.py` | `ae import` (dedupe, place, ingest, metadata, report; `--dry-run`/`--keep-tree`/`--dropped`) + `checkout_paths` (the reverse: copy out + credits + work part; `--work` writes a `used_for <date> -> <dir>` note (+ the `--purpose`), rights gaps named in `warnings` + `⚠ no license recorded` in CREDITS, `--require-rights` refuses before any move) + `tag_bulk_file` (the batch entry, shared CLI/MCP; `added` counts the real attachment delta — a re-run adds 0). Journal hooks: every imported/relocated item records a `deposit` event, every checkout an `extract` event; `--session` pins the target (`allow_closed` appends to a closed session) |
+| `session.py` | the session journal (design in `docs/design/session-journal.md`): `sessions` + `asset_events` (v4), uid (32-symbol base32, time-sortable), resolution explicit > `AE_SESSION` > newest-open — **an explicit ref is strict** (a bogus one errors), implicit open on deposit/extract/note (project = cwd), duplicate-project open guarded unless `allow_multiple`, `record_event` (never commits — hook-safe; purpose inheritance marked `purpose_inherited`), tag snapshots at event time, `list/show(reads hidden unless include_reads)/assets/touched/find/gaps(+event detail, filters bind the whole purpose-less predicate)/annotate_event`, `journal_stats` for doctor/db info. an explicit ref onto a CLOSED session is a post-hoc append across the seal — errors unless `allow_closed` (note/annotate are user intent, always allowed). Hooks: the read one lives in `search.asset_bundle` (active-session only); a mid-session `relate` is stamped `relations.source='session'` (SOURCE_RANK) and journaled note/relate |
 | `exporting.py` | `ae export` — CSV/JSONL/BibTeX read-only snapshots |
-| `near.py` | dHash near-duplicates (report-only, meta-cached; identical hashes fold into `exact_groups`, bounded heap keeps the closest `limit`, `total_pairs` counted pre-truncation; `--threshold ≤ 7` pigeonhole bound, R10-1; `--all`; `params` echo) |
-| `fetch.py` | `ae fetch` — the optional external adapter (R18 §2.8): Commons `generator=search`+imageinfo → thumb at a standard width (1280/960/500/330) → sha256-URL cache + real UA + 429/5xx backoff (stdlib urllib only) → import with per-file rights (extmetadata or forced) + provenance. Not a crawler; `search_fn`/`fetch_fn` injectable for tests |
+| `near.py` | dHash near-duplicates (report-only, meta-cached; identical hashes fold into `exact_groups`, bounded heap keeps the closest `limit`, `total_pairs` counted pre-truncation; `--threshold ≤ 7` pigeonhole bound; `--all`; `params` echo) |
+| `fetch.py` | `ae fetch` — the optional external adapter: Commons `generator=search`+imageinfo → thumb at a standard width (1280/960/500/330) → sha256-URL cache + real UA + 429/5xx backoff (stdlib urllib only) → import with per-file rights (extmetadata or forced) + provenance. Not a crawler; `search_fn`/`fetch_fn` injectable for tests |
 | `optimize.py` | report/apply + quarantine |
 | `sidecars.py` | `.ae/` export + `import_sidecars` read-back |
-| `sheet.py` | `ae sheet` — Pillow contact sheets (D4); placeholder cells for non-raster sources; third label line (dims + why + `+N also` for folded rows, R22 N2) for search rows; `search --sheet` reuses `items_from_rows`/`make_sheet` |
+| `sheet.py` | `ae sheet` — Pillow contact sheets; placeholder cells for non-raster sources; third label line (dims + why + `+N also` for folded rows) for search rows; `search --sheet` reuses `items_from_rows`/`make_sheet` |
 | `okf.py` | `ae export-okf`/`adopt-okf` — OKF description-layer mirror (frontmatter hand-parsed incl. `|`/`>` block scalars; recursive adopt; `--overwrite` + `skipped_nonempty`; `meta.okf={"sha","desc_written"}`; DB stays truth) |
-| `cli.py` / `mcp.py` | surfaces (parity guarded by `test_cli_mcp_parity`). DB resolution (R13-1, R18 P0): `--db` > `AE_DB` > config (`$XDG_CONFIG_HOME`/`~/.config` + `asset-engine/config`, absolute paths R19-4, validated: missing/foreign/temp-with-0-assets fall back to walk-up with a warning R18 P0-2) > walk-up repo root; only `init` creates — and a `--db`/`AE_DB` path that does not exist errors instead of letting sqlite silently create an empty db (R22 verification find). The config-db soft warning rides the **structured output** — `warnings` on every `--json` (via `_out`; `stats` included), search `hints[1:]`, a checkout-DB comparison when ≥10× larger (R21 P0-4). `bin/ae` keeps the caller's cwd (`--project`), hints on writes, and applies its default only when the config is absent OR invalid (R19-1/R19-2/R18 P0-6). Every `--json` payload carries `db_path`+`assets`; search `hints[0]` is the db identity line (R18 P0-4); `ae doctor` reports the environment (P0-5) + `db_candidates` (each source's path + asset count, R21 P0-4). `sheet` carries the full search filter surface (`_search_kwargs`, R21 P1-4); `report rights|synonyms`, `facets --field era/medium/license/root/status/lifecycle/namespace --meta-keys`, `tag bulk --from-file`, `works report --with-assets`, `tags --limit` (R21) |
+| `service.py` | the payload builders both surfaces share: `IDENTITY` (set by `_open_db`), `config_path`/`read_config_db`, `search_payload` (search_response + db identity + ms + config warnings — ONE shape for CLI/MCP), `doctor_payload`, `vocabulary_coverage` (the 0-hit term/topic count shared by `report synonyms` + `doctor`). The layering rule (`test_layering.py`): mcp.py imports the service, never the cli |
+| `cli.py` / `mcp.py` | surfaces (parity guarded by `test_cli_mcp_parity`). DB resolution: `--db` > `AE_DB` > config (`$XDG_CONFIG_HOME`/`~/.config` + `asset-engine/config`, absolute paths, validated: missing/foreign/temp-with-0-assets fall back to walk-up with a warning) > walk-up repo root; only `init` creates — and a `--db`/`AE_DB` path that does not exist errors instead of letting sqlite silently create an empty db (found during verification). The config-db soft warning rides the **structured output** — `warnings` on every `--json` (via `_out`; `stats` included), search `hints[1:]`, a checkout-DB comparison when ≥10× larger. `bin/ae` keeps the caller's cwd (`--project`), hints on writes, and applies its default only when the config is absent OR invalid. Every `--json` payload carries `db_path`+`assets`; search `hints[0]` is the db identity line; `ae doctor` reports the environment + `db_candidates` (each source's path + asset count). `sheet` carries the full search filter surface (`_search_kwargs`); `report rights|synonyms`, `facets --field era/medium/license/root/status/lifecycle/namespace --meta-keys`, `tag bulk --from-file`, `works report --with-assets`, `tags --limit` |
 
 ## Tests
 
 ```sh
-uv run pytest tests/ -q        # 245 tests, seconds
+uv run pytest tests/ -q        # 397 tests, seconds
 ```
 
 Fixture corpus (`tests/conftest.py`): a generic book tree (source ebook,
 chapter md + translation, fig PNGs, manim render mp4, scripts, hardlink
 pair, version pair) + committed real audio fixtures (`tests/fixtures/`:
 2 s stereo vorbis-in-Ogg + FLAC + Opus). Suites: per-module basics,
-review-round regressions keyed to IDs (P0-1…P2-20, N1–N11, R3-1…R3-4,
-R4-1…R4-3, R5-1…R5-5, R6-1…R6-7 + R7-1, R8-1…R8-2, R14-1…R14-6,
-R15-1…R15-3, R16-1…R17-3, R18-1…R18-6, D-1…D-5, R21 P0-1…P2-4,
-R22 N1–N7), a SELF-CONTAINED
-golden ranking set (`test_ranking.py`, R18-3: builds its own fixture
-corpus — 12 golden queries + hero pins + the R18-1 curation signal +
-the curated filter + CJK rank/no-leak + coverage shape; runs anywhere),
+review-round regressions keyed to the private QA ledger (`docs/reviews/`,
+not shipped — see `docs/decisions/INDEX.md` for what each round decided),
+a SELF-CONTAINED golden ranking set (`eval/golden.py` — the public set;
+`test_ranking.py` builds it anywhere: 12 golden queries + hero pins +
+the curation signal + the curated filter + CJK rank/no-leak + coverage
+shape), format-container fuzz (6 containers × 6 malformed inputs),
+MCP protocol abuse (invalid JSON / missing+dup ids / oversized
+payload), profile externalization, the import-layering AST guard, the
+doc guards (`test_doc_links.py`, `test_doc_counts.py`),
 format registry tests (A-1…A-8 coverage +
 B.4 guards + drop-in loader + extractor-error
 lifecycle), a write→read-back matrix (every mutating command read back
@@ -181,9 +190,20 @@ CLI↔MCP parity, query/ref fuzz, feature tests, the session-journal suite
 order, verbs, gaps queue, find, mid-session relates, CLI/MCP flows), and
 the AST dead-name guard (`test_dead_names.py`, REVIEW C.1).
 
+The corpus-driven harnesses live in a separate repo —
+**[asset-engine-benchmark](https://github.com/cooper-atelier/asset-engine-benchmark)**
+(L1 retrieval metrics over public corpora, the L2 five-mode CJK latency
+bench + its committed 6k public subset, L3 task metrics, the
+rebuild-from-source scripts and the recorded scores). This repo keeps
+`eval/golden.py` (the public golden set — L4 reuses the engine's own
+suite) and nothing else benchmark-shaped.
+
 ## MCP server (`ae mcp`)
 
-Newline-delimited JSON-RPC 2.0 over stdio, no SDK; 18 tools. Wire semantics
+Newline-delimited JSON-RPC 2.0 over stdio, no SDK; 18 tools. The search
+schema keeps 14 top-level params and moves the rarer filter surface into
+a `filters` object (unknown filter keys error); payloads come from
+`service.py` — the server imports no cli private. Wire semantics
 (error codes, unknown-argument rejection, tool list, client registration):
 contract.md §MCP server. CLI↔MCP parity is guarded by
 `tests/test_regressions.py::test_cli_mcp_parity`; the dead-name guard in
@@ -202,7 +222,7 @@ contract.md §MCP server. CLI↔MCP parity is guarded by
 - **HNSW/graph indexes, IVF/PQ quantization**: overkill below ~100k
   vectors; revisit only if vectors enter the engine at that scale.
 - **`--near --threshold > 7`**: the 8×8-bit scheme's recall bound is 7;
-  above it, reject instead of silently under-reporting (R10-1). An
+  above it, reject instead of silently under-reporting. An
   `nflip`-style widening would need a different bucketing, not a bigger
   threshold.
 - **Multi-user service / watcher daemon**: one DB, one operator, cron
@@ -219,14 +239,14 @@ contract.md §MCP server. CLI↔MCP parity is guarded by
   that touched the engine means guessing across all of them. The agent
   that did the work opens the journal; missing purpose is the gaps
   flow's job, not log archaeology.
-- **Hero exclusion vs demotion** (R21 P2-1): `--hero` keeps uncurated
+- **Hero exclusion vs demotion**: `--hero` keeps uncurated
   rows reachable (offset past the curated ones) instead of dropping
   them — the tier orders, the `why:uncurated` mark explains.
-- **`--exact` as the default ranking mechanism** (R21 P1-9): the
+- **`--exact` as the default ranking mechanism**: the
   default demotes prefix-only rows (×0.5 + `why:substring`) so a
   whole-word hit wins but the page still fills; `--exact` stays the
   hard filter for the rare case that needs it.
-- **Tag+stem as a default `--diverse` signal** (R22 N2): on a real
+- **Tag+stem as a default `--diverse` signal**: on a real
   corpus it cannot tell same-work crops (the Aquinas quadrant photos:
   identical tags, dHash 30+ apart, distinct source_paths) from a
   chapter's figure series (figure-2-1..2-10: the SAME shape) — no

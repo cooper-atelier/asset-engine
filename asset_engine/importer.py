@@ -10,9 +10,9 @@ Per file:
    existing path (nothing placed twice, nothing mis-shelved). Deposit
    metadata (facets/tags/work/rights) is applied to present files too (N2 —
    the report never claims writes that didn't happen), and ``--link move``
-   relocates the source file into the corpus instead of no-opping (N10).
+   relocates the source file into the corpus instead of no-opping.
 2. Destination: ``--to`` (root-relative, containment-checked against the
-   root — N1) > the work's ``dir`` when it sits under the root >
+   root) > the work's ``dir`` when it sits under the root >
    ``<root>/imports/<work-title-slug>``. Name collisions get a ``-2``/``-3``
    suffix. The destination is checked against the root's ``.aeignore`` (N9 —
    a deposit into a scanner-skipped dir would be half-tracked); ``--force``
@@ -112,7 +112,7 @@ def _dry_kind(src: str) -> str | None:
 
 
 def _dry_category(conn, root_name: str, relpath: str):
-    """category preview for the dry-run plan. R9-2: dest-relative for
+    """category preview for the dry-run plan. dest-relative for
     would_import items; the existing live path (root-relative) for
     already_present — the preview must match the classification the file
     would actually get, not the source basename."""
@@ -134,7 +134,7 @@ def _file_dest_dir(dest_dir: str, src: str, base: str | None, keep_tree: bool) -
 def _dest_dir(conn: sqlite3.Connection, root: dict, to: str | None,
               work_id: int | None) -> str:
     if to:
-        # N1: --to is root-relative; normpath + containment so ``..`` or an
+        # --to is root-relative; normpath + containment so ``..`` or an
         # absolute path can't deposit outside the root.
         d = os.path.normpath(os.path.join(root["path"], to))
         rp = root["path"]
@@ -172,7 +172,7 @@ def _apply_deposit_meta(conn: sqlite3.Connection, asset_id: int, work_id: int | 
                         credit: str | None) -> bool:
     """Facet overrides + manual tags + work part + rights. Returns whether
     anything was written (the caller refreshes FTS). Used for both new and
-    already-present assets (N2)."""
+    already-present assets."""
     applied = False
     if topic is not None or project is not None:
         conn.execute(
@@ -223,7 +223,7 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
     summary = scan_mod.ScanSummary()
     roots_map = scan_mod._roots_map(conn)
     dest_dir = _dest_dir(conn, root_row, to, work_id)
-    # N9: a deposit into a dir the scanner skips (.aeignore) would be
+    # A deposit into a dir the scanner skips (.aeignore) would be
     # half-tracked — never rehashed, never extracted on rescan. Check every
     # ancestor of the destination; --force overrides.
     ignore = scan_mod.Ignore.from_file(
@@ -272,7 +272,7 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
                         # D-2: plan the relocation, don't perform it
                         status, dest = "would_relocate", cand
                     else:
-                        # N10: relocate intent — move the source file in and
+                        # Relocate intent — move the source file in and
                         # give the existing asset the new location (scan
                         # pipeline), instead of silently no-opping.
                         os.makedirs(fdir, exist_ok=True)
@@ -289,7 +289,7 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
                             dest, status = cand, "relocated"
                 if dry_run:
                     already += 1
-                    # R9-2: category from the existing live path (root-
+                    # Category from the existing live path (root-
                     # relative), not the source basename
                     cat_rel = (os.path.relpath(existing, root_row["path"])
                                if existing and existing.startswith(root_row["path"])
@@ -304,7 +304,7 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
                         "tags": list(tags or []),
                     })
                     continue
-                # N2: deposit metadata applies to present files too — the
+                # Deposit metadata applies to present files too — the
                 # report must never claim writes that didn't happen.
                 applied = _apply_deposit_meta(
                     conn, aid, work_id, role, tags, topic, project, license_, credit
@@ -380,7 +380,7 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
             "items": items,
         }
         if dropped is not None:
-            # R9-2: symmetric shape — both modes report dropped_count; the
+            # Symmetric shape — both modes report dropped_count; the
             # list itself travels in --report
             result["dropped_count"] = len(dropped)
     else:
@@ -392,7 +392,7 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
                if it.get("asset_id")
                and it.get("status") in ("imported", "relocated")]
         if dep:
-            # R21 P0-2: --session pins the journal target (explicit >
+            # --session pins the journal target (explicit >
             # AE_SESSION > newest open); parallel agents disambiguate
             sess = session_mod.resolve_or_open(conn, session,
                                                allow_closed=allow_closed)
@@ -434,7 +434,7 @@ def import_paths(conn: sqlite3.Connection, paths: list[str], root: str | None = 
         result["report"] = report
     return result
 
-# ------------------------------------------------------------------ checkout (D5)
+# ------------------------------------------------------------------ checkout
 
 def checkout_paths(conn: sqlite3.Connection, refs: list[str], to: str,
                    credits: str | None = None, work_id: int | None = None,
@@ -460,7 +460,7 @@ def checkout_paths(conn: sqlite3.Connection, refs: list[str], to: str,
     errors: list[dict] = []
     warnings: list[str] = []
     from . import search as search_mod
-    # R21 P1-3: the rights pre-check — 63.5% of a real corpus has no
+    # The rights pre-check — 63.5% of a real corpus has no
     # rights row, and a blank license cell in CREDITS.md reads as
     # "checked" downstream. --require-rights refuses the whole checkout
     # BEFORE any file moves; otherwise each gap is named in warnings.
@@ -518,8 +518,8 @@ def checkout_paths(conn: sqlite3.Connection, refs: list[str], to: str,
             "credit": rights["credit"] if rights else None,
         })
         if work_id is not None:
-            # R18 P2 (agent feedback ⑥): the consumption trail — the work
-            # part note names the checkout (+ the R21 purpose), so
+            # : the consumption trail — the work
+            # part note names the checkout (+ the purpose), so
             # `works report --with-assets` shows what was used, where it
             # went, and for which slot
             note = f"used_for {now_iso()} -> {to}"
@@ -561,7 +561,7 @@ def checkout_paths(conn: sqlite3.Connection, refs: list[str], to: str,
 
 
 def tag_bulk_file(conn: sqlite3.Connection, path: str) -> dict:
-    """R21 P1-6: batch tag add from a jsonl file — one
+    """Batch tag add from a jsonl file — one
     ``{ref|refs, tags, ns?}`` object per line. "95 photos need subject:*
     tags" was 95 `tag add` calls; this is one file, one commit. Shared
     by the CLI (`ae tag bulk --from-file`) and the MCP tag tool."""
@@ -586,7 +586,7 @@ def tag_bulk_file(conn: sqlite3.Connection, path: str) -> dict:
             if aid is None:
                 errors.append({"ref": ref, "error": "unresolved ref"})
                 continue
-            # R22 N4: the real attachment delta — a repeated tag used
+            # The real attachment delta — a repeated tag used
             # to count (added: 1, actually 0 new)
             before = conn.execute(
                 "SELECT COUNT(*) FROM asset_tags WHERE asset_id=?",

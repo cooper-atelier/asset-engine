@@ -10,11 +10,11 @@ subset (scalars + flow lists), parsed and emitted by hand — no pyyaml.
   ``ae adopt-okf <DIR>``                                     → read back
 
 Adopt is idempotent: description → ``texts.body`` only when the body is
-empty (never clobbers extracted text; ``--overwrite`` replaces — R14-2),
-tags → manual tags (counted new-only — R14-4), and ``meta.okf`` records
+empty (never clobbers extracted text; ``--overwrite`` replaces),
+tags → manual tags (counted new-only), and ``meta.okf`` records
 ``{"sha", "desc_written"}`` so a re-adopt of an unchanged file is a no-op
 while a desc-skipped file stays reprocessable under ``--overwrite``. Files
-are found recursively (R14-3); ``|``/``>`` block scalars parse properly.
+are found recursively; ``|``/``>`` block scalars parse properly.
 """
 
 from __future__ import annotations
@@ -61,7 +61,7 @@ def _unquote(v: str) -> str:
     """Undo ``_yaml_scalar``'s quoting: strip one layer of matching quotes
     and resolve its ``\\\\`` / ``\\"`` (plus common control) escapes —
     without this, a desc containing a quote re-adopts with ``\\"`` in the
-    body and never matches the export echo (R14-2)."""
+    body and never matches the export echo."""
     if len(v) < 2 or v[0] != v[-1] or v[0] not in "\"'":
         return v
     inner = v[1:-1]
@@ -82,7 +82,7 @@ def _unquote(v: str) -> str:
 
 def parse_frontmatter(text: str) -> tuple[dict, str]:
     """Minimal OKF frontmatter reader: scalars, flow lists, and YAML block
-    scalars (R14-3: ``key: |`` / ``>`` with indented continuation lines —
+    scalars ``key: |`` / ``>`` with indented continuation lines —
     literal keeps newlines, folded joins with spaces; chomping indicators
     accepted, clip behaviour). Without this a block-scalar description was
     written to texts.body as the literal ``'|'``."""
@@ -210,9 +210,9 @@ def adopt_okf(conn: sqlite3.Connection, bundle: str, overwrite: bool = False) ->
     """Read a bundle back: description → texts.body, tags → manual tags.
     Idempotent via meta.okf sha256 per file. Descriptions write only into
     EMPTY bodies by default (never clobbers extracted text); ``--overwrite``
-    lets a maintained bundle replace existing descriptions (R14-2) and
+    lets a maintained bundle replace existing descriptions and
     non-empty skips are counted (``skipped_nonempty``). Files are found
-    RECURSIVELY — OKF bundles are hierarchical (R14-3)."""
+    RECURSIVELY — OKF bundles are hierarchical."""
     bundle = os.path.abspath(os.path.expanduser(bundle))
     read = skipped = tagged = skipped_nonempty = 0
     touched: list[int] = []
@@ -241,7 +241,7 @@ def adopt_okf(conn: sqlite3.Connection, bundle: str, overwrite: bool = False) ->
             ameta = {}
         if not isinstance(ameta, dict):
             ameta = {}
-        # R14-2: the guard records whether the description was actually
+        # The guard records whether the description was actually
         # written — a file whose desc was skipped-nonempty must still be
         # reprocessable under --overwrite (the sha alone can't tell).
         # Legacy v1 stored the bare sha string.
@@ -261,7 +261,7 @@ def adopt_okf(conn: sqlite3.Connection, bundle: str, overwrite: bool = False) ->
                 extract_mod.write_body(conn, aid, desc)
                 read += 1
             elif overwrite:
-                # R14-2: the bundle's desc wins — but an engine echo
+                # The bundle's desc wins — but an engine echo
                 # (desc == body, or the export's fold+truncation of it:
                 # body.strip().replace("\n"," ")[:300]+"…") is not an
                 # edit; rewriting those would truncate every long body
@@ -285,7 +285,7 @@ def adopt_okf(conn: sqlite3.Connection, bundle: str, overwrite: bool = False) ->
                      (json.dumps(ameta, ensure_ascii=False), aid))
         for tag in _flow_list(meta.get("tags", "")):
             if tag and tag.lower() != "asset":
-                # R14-4: count only NEW tags (add_tag is idempotent and
+                # Count only NEW tags (add_tag is idempotent and
                 # returns nothing — the old code counted every line). The
                 # norm must be computed the way ensure_tag computes it:
                 # "ns:local" splits first (a flat exported name like
@@ -305,7 +305,7 @@ def adopt_okf(conn: sqlite3.Connection, bundle: str, overwrite: bool = False) ->
     if touched:
         from . import search as search_mod
         search_mod.refresh_fts(conn, touched)
-        conn.commit()  # R15-1: post-refresh FTS writes need their own
+        conn.commit()  # Post-refresh FTS writes need their own
         # commit (same rollback-on-close bug as adopt.py)
     return {"bundle": bundle, "descriptions_written": read,
             "tags_added": tagged, "skipped_nonempty": skipped_nonempty,

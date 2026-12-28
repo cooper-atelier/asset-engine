@@ -241,19 +241,19 @@ def test_dropin_loader(tmp_path, monkeypatch):
         formats.FORMATS.pop(".xyz", None)
         formats.EXTRACTORS.pop("xyz_probe", None)
 
-# ============================================================ round 7 (R6/R7)
+# ============================================================ round 7
 
-# ------------------------------------------------------------ R7-1 render set
+# ------------------------------------------------------------ Render set
 
 def test_render_exts_set():
-    """R7-1: the render flag once covered the whole video group and silently
+    """The render flag once covered the whole video group and silently
     widened RENDER_EXTS 4 -> 7 (.mkv/.avi/.m4v became render candidates).
     Pinned: promoting a container is a deliberate one-line change with this
     test updated in the same commit."""
     assert formats.RENDER_EXTS == (".gif", ".mov", ".mp4", ".webm")  # sorted
 
 
-# ------------------------------------------------------------ R6-1 svg variants
+# ------------------------------------------------------------ Svg variants
 
 def test_svg_dims_variants(tmp_path):
     cases = [
@@ -271,7 +271,7 @@ def test_svg_dims_variants(tmp_path):
         assert (got.get("width"), got.get("height")) == want, (svg, got)
 
 
-# ------------------------------------------------------------ R6-2 flac / R6-6 ogg
+# ------------------------------------------------------------ Flac / ogg
 
 def _synthetic_flac(rate: int, total_samples: int, ch: int = 2, bps: int = 16) -> bytes:
     """fLaC + STREAMINFO(34). Payload bit layout (MSB-first):
@@ -338,7 +338,7 @@ def test_ogg_duration_real_fixture():
         assert d is not None and 1999 <= d <= 2002  # encoder granule padding
 
 
-# ------------------------------------------------------------ R6-4 / R6-5
+# ------------------------------------------------------------ 
 
 def test_ipynb_v3_and_yml_subtype(tmp_path):
     nb = {"worksheets": [{"cells": [{"source": ["v3 ", "cell"]},
@@ -351,7 +351,7 @@ def test_ipynb_v3_and_yml_subtype(tmp_path):
     assert formats.get(".json").subtype == "json"
 
 
-# ------------------------------------------------------------ R6-7 midi tempo map
+# ------------------------------------------------------------ Midi tempo map
 
 def test_midi_tempo_map(tmp_path):
     def vlq(n: int) -> bytes:
@@ -375,7 +375,7 @@ def test_midi_tempo_map(tmp_path):
     assert extract_mod.midi_smf(str(p))["duration_ms"] == 750
 
 
-# ------------------------------------------------------------ R6-3 extractor errors
+# ------------------------------------------------------------ Extractor errors
 
 def test_extractor_error_recorded_and_cleared(env, tmp_path, monkeypatch):
     xyz = env.root / "thing.xyz"
@@ -424,7 +424,7 @@ def test_scan_reextract(env):
 
 
 def test_reextract_with_rehash(env):
-    """R8-2: --rehash routes every file to the slow path (hit requires
+    """--rehash routes every file to the slow path (hit requires
     `not rehash`); the combo must still extract, not silently no-op."""
     scan_mod.scan(env.conn, roots=["corpus"])
     s = scan_mod.scan(env.conn, roots=["corpus"], rehash=True, reextract=True)
@@ -432,7 +432,7 @@ def test_reextract_with_rehash(env):
 
 
 def test_registry_audio_extractors():
-    """R8-1 guard: every registered audio ext with an extractor must have a
+    """1 guard: every registered audio ext with an extractor must have a
     wired fn in EXTRACTORS, and the real fixtures must yield durations
     through the registry (the round-5 opus test called the fn directly and
     missed the missing registration)."""

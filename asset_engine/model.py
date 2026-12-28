@@ -16,7 +16,7 @@ SOURCE_RANK = {"scan": 0, "manifest": 1, "rule": 2, "manual": 3, "session": 4}
 
 def norm_tag(name: str) -> str:
     """NFC-normalize; lowercase; fold spaces to underscores; strip. Shared by
-    tags/aliases (P2-20: NFC/NFD ``café`` must be one tag)."""
+    tags/aliases (NFC/NFD ``café`` must be one tag)."""
     return unicodedata.normalize("NFC", str(name)).strip().lower().replace(" ", "_")
 
 
@@ -34,7 +34,15 @@ def split_tag(name: str) -> tuple[str, str]:
 
 
 def tag_display(namespace: str, local: str) -> str:
-    """Inverse of split_tag: ``('style', 'manim')`` -> ``style:manim``."""
-    return local if namespace == "tag" else f"{namespace}:{local}"
+    """Inverse of split_tag: ``('style', 'manim')`` -> ``style:manim``.
+    Idempotent on the namespace prefix — tags store the DISPLAY form
+    (``name='subject:zz'``), so a consumer passing (namespace, t.name)
+    must not render ``subject:subject:zz`` (the session tag snapshot
+    did)."""
+    if namespace == "tag":
+        return local
+    if local.casefold().startswith(namespace.casefold() + ":"):
+        return local
+    return f"{namespace}:{local}"
 
 

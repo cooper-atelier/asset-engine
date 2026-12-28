@@ -19,7 +19,7 @@ import sqlite3
 
 from .model import SOURCE_RANK, norm_tag, split_tag, tag_display
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _FTS_DDL = """
 CREATE VIRTUAL TABLE assets_fts USING fts5(
@@ -34,7 +34,7 @@ CREATE VIRTUAL TABLE assets_fts USING fts5(
 -- behavior (CJK runs tokenize whole; prefix match works).
 """
 
-# v3 (R13 §2.3): the description-layer bigram index — adopted descriptions
+# v3: the description-layer bigram index — adopted descriptions
 # (meta.manifest_desc / meta.okf) + tags + path, CJK runs pre-split into
 # overlapping bigrams by search.bigram_tokens, so mid-run CJK matches
 # score via bm25 instead of the 151 MB texts.body LIKE scan. Book bodies
@@ -210,7 +210,7 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_v3(conn: sqlite3.Connection) -> None:
-    """v2 -> v3: description-layer bigram index (R13 §2.3). Existing DBs
+    """v2 -> v3: description-layer bigram index. Existing DBs
     get the table + a full populate (reindex_desc); fresh DBs reach it
     through the same migrate() chain."""
     conn.executescript(_DESC_FTS_DDL)
@@ -263,6 +263,30 @@ def _migrate_v4(conn: sqlite3.Connection) -> None:
     )
 
 
+_BODY_FTS_DDL = """
+CREATE VIRTUAL TABLE IF NOT EXISTS assets_body_fts USING fts5(
+  body_bi, content='', contentless_delete=1, tokenize='unicode61');
+"""
+
+
+def _migrate_v5(conn: sqlite3.Connection) -> None:
+    """v4 -> v5: the body-layer bigram index. CJK body terms probe
+    unicode61 as one whole-run token and fall to LIKE — the cost scales
+    with the corpus, not --limit (15-21 s for 数学/几何 on the real db,
+    and the benchmark assessment pinned the per-candidate bm25 as the
+    cliff). Bodies are pre-split into overlapping bigrams so the MATCH
+    is primary and LIKE a drift diagnostic. Populate: reindex_body_fts
+    (~0.5 s per 145M chars)."""
+    conn.executescript(_BODY_FTS_DDL)
+    from . import search
+
+    search.reindex_body_fts(conn)
+    conn.execute(
+        "INSERT INTO schema_meta(key, value) VALUES('DB_VERSION', '5') "
+        "ON CONFLICT(key) DO UPDATE SET value='5'"
+    )
+
+
 def connect(path: str | os.PathLike) -> sqlite3.Connection:
     path = str(path)
     if path != ":memory:":
@@ -303,6 +327,8 @@ def migrate(conn: sqlite3.Connection) -> int:
         _migrate_v3(conn)
     if current < 4:
         _migrate_v4(conn)
+    if current < 5:
+        _migrate_v5(conn)
     conn.commit()
     return max(current, SCHEMA_VERSION)
 
@@ -341,7 +367,7 @@ def ensure_tag(conn: sqlite3.Connection, name: str, namespace: str | None = None
     else:
         ns = str(namespace).strip()
         local = str(name).strip()
-        # R22 N4: explicit ns + an already-prefixed name -> strip the
+        # Explicit ns + an already-prefixed name -> strip the
         # prefix (idempotent). "tag add 51 subject:zzz --ns subject"
         # used to produce name='subject:subject:zzz' / norm='subject:zzz'
         # — the --subject filter then missed it.
@@ -349,8 +375,8 @@ def ensure_tag(conn: sqlite3.Connection, name: str, namespace: str | None = None
             local = local[len(ns) + 1:]
     norm = norm_tag(local)
     if not norm:
-        raise ValueError("empty tag name")  # N7
-    # R5-2: an alias resolves to its target tag instead of forking a new tag
+        raise ValueError("empty tag name")
+    # An alias resolves to its target tag instead of forking a new tag
     # with the alias's own name (aligns tag add with tag remove, which
     # already resolves aliases). Explicit --ns still wins.
     if namespace is None:
@@ -377,7 +403,7 @@ RATING_MAX = 5.0
 
 def set_rating(conn: sqlite3.Connection, asset_id: int, value: float,
                note: str | None = None) -> float:
-    """Validate + store a 0..5 rating (N6). Shared by CLI and MCP."""
+    """Validate + store a 0..5 rating. Shared by CLI and MCP."""
     v = float(value)
     if not (0.0 <= v <= RATING_MAX):
         raise ValueError(f"rating out of range 0..{RATING_MAX:g}: {value!r}")
@@ -391,16 +417,16 @@ def set_rating(conn: sqlite3.Connection, asset_id: int, value: float,
 def gc_assets(conn: sqlite3.Connection, days: int = 30, dry_run: bool = False) -> dict:
     """Collect assets that went missing via in-place supersede
     (``status='missing' ∧ lifecycle='superseded'``) older than ``days``.
-    Shared by the CLI ``db gc`` and the MCP ``db`` tool (R4-2).
+    Shared by the CLI ``db gc`` and the MCP ``db`` tool.
 
-    - R3-2: the cutoff uses ``now_iso()`` format (``%Y-%m-%dT%H:%M:%SZ``,
+    - The cutoff uses ``now_iso()`` format (``%Y-%m-%dT%H:%M:%SZ``,
       UTC) — ``datetime('now')``'s space-separated local form never matches.
       The comparison is ``<=``: both sides truncate to whole seconds, so a
       strict ``<`` would drop assets superseded within the same second as
       the call (``--days 0`` must mean "collect everything eligible").
-    - R3-3: live-location guard — flags alone are not trusted; an asset with
+    - Live-location guard — flags alone are not trusted; an asset with
       a non-gone location is never collected.
-    - R3-4: dry-run and real runs share one output shape; ``rows`` is the
+    - Dry-run and real runs share one output shape; ``rows`` is the
       per-table pre-check count of what the delete cascades.
     - Negative ``days`` rejected (both surfaces).
     FK cascades cover locations/asset_tags/work_parts/relations/rights/
@@ -435,11 +461,15 @@ def gc_assets(conn: sqlite3.Connection, days: int = 30, dry_run: bool = False) -
         rows_will_delete["assets_desc_fts"] = conn.execute(
             f"SELECT COUNT(*) FROM assets_desc_fts WHERE rowid IN "
             f"({','.join('?' * len(ids))})", ids).fetchone()[0]
+        rows_will_delete["assets_body_fts"] = conn.execute(
+            f"SELECT COUNT(*) FROM assets_body_fts WHERE rowid IN "
+            f"({','.join('?' * len(ids))})", ids).fetchone()[0]
     if not dry_run and ids:
         q = ",".join("?" * len(ids))
         conn.execute(f"DELETE FROM scan_state WHERE asset_id IN ({q})", ids)
         conn.execute(f"DELETE FROM assets_fts WHERE rowid IN ({q})", ids)
         conn.execute(f"DELETE FROM assets_desc_fts WHERE rowid IN ({q})", ids)
+        conn.execute(f"DELETE FROM assets_body_fts WHERE rowid IN ({q})", ids)
         conn.execute(f"DELETE FROM assets WHERE asset_id IN ({q})", ids)
         conn.commit()
     result = {"collected": len(ids), "dry_run": dry_run, "days": days,
@@ -450,7 +480,7 @@ def gc_assets(conn: sqlite3.Connection, days: int = 30, dry_run: bool = False) -
 
 
 def check_fts(conn: sqlite3.Connection) -> dict:
-    """R15-1: DB<->FTS drift audit — per tag, compare the asset_tags count
+    """DB<->FTS drift audit — per tag, compare the asset_tags count
     against the FTS tags_text hit count, plus the row-count delta. The two
     adopt paths refreshed FTS AFTER their commit; the CLI's connection
     close rolled those refreshes back, leaving 82 tags / 118 rows (and 32
@@ -486,6 +516,41 @@ def check_fts(conn: sqlite3.Connection) -> dict:
     if drift or out["row_delta"]:
         out["drift"] = sorted(drift, key=lambda d: -(d["asset_tags"] - d["fts"]))[:50]
         out["hint"] = "ae db reindex-fts"
+    # The two bigram indexes get the same audit (the drift-incident
+    # class: a refresh that never committed leaves rows unsearchable
+    # silently — CJK still matched via LIKE, so queries never showed
+    # the hole).
+    # Row-count delta plus a sampled membership check (a row that exists
+    # but whose content no longer MATCHes is the subtler drift).
+    for tbl, name, exp_ids in (
+        ("assets_desc_fts", "desc",
+         """SELECT asset_id FROM assets WHERE
+               json_extract(meta,'$.manifest_desc') IS NOT NULL
+               OR json_extract(meta,'$.okf') IS NOT NULL"""),
+        ("assets_body_fts", "body",
+         # The index skips whitespace-only bodies (bigram_tokens().strip()
+         # empties) — trim() only cuts the ENDS, so strip every whitespace
+         # char here or the audit cries drift on 1,106 empty-looking docs
+         "SELECT asset_id FROM texts WHERE body IS NOT NULL "
+         "AND length(replace(replace(replace(replace(body, ' ', ''), "
+         "char(10), ''), char(9), ''), char(13), '')) > 0"),
+    ):
+        has = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (tbl,)).fetchone()
+        if not has:
+            out[f"{name}_rows"] = None
+            continue
+        have = {r[0] for r in conn.execute(f"SELECT rowid FROM {tbl}")}
+        rows = len(have)
+        expected = [r[0] for r in conn.execute(exp_ids)]
+        missing = [aid for aid in expected if aid not in have]
+        out[f"{name}_rows"] = rows
+        out[f"{name}_expected"] = len(expected)
+        out[f"{name}_missing"] = len(missing)
+        if missing:
+            out.setdefault("hint", "ae db reindex-fts")
+            out.setdefault(f"{name}_sample", missing[:10])
     return out
 
 

@@ -1,6 +1,6 @@
-"""tests/test_round21.py — the R21 round: trust/provenance P0s, the
-contract P1s, the hygiene P2s (docs/reviews: round-21 agent-feedback
-review). Session-side P0s live in test_session.py; the Francis/students/
+"""tests/test_cli_surface.py — the CLI surface: trust/provenance,
+contracts, hygiene. Session-side P0s live in test_session.py; the
+Francis/students/
 hero-tier goldens in test_ranking.py. Everything here runs through the
 real funnels (CLI main, import_paths, checkout_paths, _tool_*) on the
 env fixture corpus."""
@@ -24,10 +24,10 @@ def _new_file(tmp_path, name, text):
     return str(p)
 
 
-# ------------------------------------------------- P0-4: config-db warnings
+# ------------------------------------------------- config-db warnings
 
 def test_config_temp_db_warnings(env, tmp_path, capsys, monkeypatch):
-    """R21 P0-4: a config pointing at a temp dir WITH assets still wins
+    """A config pointing at a temp dir WITH assets still wins
     — but the warning must ride the STRUCTURED output (agents read
     stdout/JSON, not stderr), the search hints, and doctor's candidate
     list."""
@@ -69,10 +69,10 @@ def test_config_temp_db_warnings(env, tmp_path, capsys, monkeypatch):
         tconn.close()
 
 
-# ------------------------------------------------- P1-1: filter diagnosis
+# ------------------------------------------------- filter diagnosis
 
 def test_filter_diagnosis(env):
-    """R21 P1-1: a zero-row result narrowed by a filter must be blamed on
+    """A zero-row result narrowed by a filter must be blamed on
     the FILTER, not on the corpus (the 8-round misjudge class)."""
     conn = env.conn
     resp = search_mod.search_response(conn, query="椭圆", limit=5)
@@ -94,10 +94,10 @@ def test_filter_diagnosis(env):
     assert resp2["hints"][0].startswith("using db")
 
 
-# ------------------------------------------------- P1-2: row rights + meta
+# ------------------------------------------------- row rights + meta
 
 def test_row_rights_fields(env):
-    """R21 P1-2: the row carries rights + meta — null license means "no
+    """The row carries rights + meta — null license means "no
     rights row", not "checked"."""
     conn = env.conn
     aid = env.asset_at("a.png")
@@ -124,7 +124,7 @@ def test_row_rights_fields(env):
 
 
 def test_report_rights(env, capsys):
-    """R21 P1-2: the coverage report — symmetric with report uncurated."""
+    """The coverage report — symmetric with report uncurated."""
     conn = env.conn
     dbp = str(env.tmp_path / "assets.db")
     n_assets = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
@@ -140,10 +140,10 @@ def test_report_rights(env, capsys):
     assert out["missing_by_category"]
 
 
-# ------------------------------------------------- P1-3: checkout rights
+# ------------------------------------------------- checkout rights
 
 def test_checkout_rights_warnings(env, tmp_path):
-    """R21 P1-3: a blank license cell in CREDITS.md reads as "checked"
+    """A blank license cell in CREDITS.md reads as "checked"
     downstream — warnings name the gap, --require-rights refuses."""
     conn = env.conn
     dbp = str(env.tmp_path / "assets.db")
@@ -172,10 +172,10 @@ def test_checkout_rights_warnings(env, tmp_path):
     assert "CC0" in open(tmp_path / "C3.md", encoding="utf-8").read()
 
 
-# ------------------------------------------------- P1-4: sheet filters
+# ------------------------------------------------- sheet filters
 
 def test_sheet_full_filters(env, tmp_path, capsys):
-    """R21 P1-4: the sheet carries the full search filter surface —
+    """The sheet carries the full search filter surface —
     `sheet --query X --media` no longer dies on unrecognized arguments
     (and docs stop sneaking into the sheet unasked)."""
     dbp = str(env.tmp_path / "assets.db")
@@ -203,10 +203,10 @@ def test_sheet_full_filters(env, tmp_path, capsys):
     assert "nothing to sheet" in capsys.readouterr().err
 
 
-# ------------------------------------------------- P1-5: facets
+# ------------------------------------------------- facets
 
 def test_facets_new_fields(env, capsys):
-    """R21 P1-5: era/medium/license/root/namespace + the meta vocabulary."""
+    """Era/medium/license/root/namespace + the meta vocabulary."""
     conn = env.conn
     dbp = str(env.tmp_path / "assets.db")
     aid = env.asset_at("a.png")
@@ -233,10 +233,10 @@ def test_facets_new_fields(env, capsys):
     assert out["meta_keys"].get("era") == 1
 
 
-# ------------------------------------------------- P1-6: subject + bulk
+# ------------------------------------------------- subject + bulk
 
 def test_subject_namespace_hint(env):
-    """R21 P1-6: --subject on a db with an empty subject: namespace —
+    """--subject on a db with an empty subject: namespace —
     the coverage hint instead of a silent 0 rows (with or without a
     query)."""
     conn = env.conn
@@ -253,7 +253,7 @@ def test_subject_namespace_hint(env):
 
 
 def test_tag_bulk(env, tmp_path, capsys):
-    """R21 P1-6: the batch entry — one jsonl, one commit (CLI + MCP)."""
+    """The batch entry — one jsonl, one commit (CLI + MCP)."""
     conn = env.conn
     dbp = str(env.tmp_path / "assets.db")
     a = env.asset_at("a.png")
@@ -271,7 +271,7 @@ def test_tag_bulk(env, tmp_path, capsys):
     assert res["added"] == 3 and res["errors"] == []
     names_a = {t["name"] for t in dbmod.tags_of(conn, a)}
     assert {"subject:seal", "style:gothic"} <= names_a
-    # CLI + MCP surfaces — R22 N4: the re-run of the SAME file is
+    # CLI + MCP surfaces: the re-run of the SAME file is
     # idempotent, and `added` counts the real attachment delta (0 now)
     assert cli_mod.main(["tag", "bulk", "--from-file", str(f), "--json",
                          "--db", dbp]) == 0
@@ -284,10 +284,10 @@ def test_tag_bulk(env, tmp_path, capsys):
         imp_mod.tag_bulk_file(conn, str(tmp_path / "bad.jsonl"))
 
 
-# ------------------------------------------------- P1-7: works + purpose
+# ------------------------------------------------- works + purpose
 
 def test_works_purpose_with_assets(env, tmp_path, capsys):
-    """R21 P1-7: checkout --work --purpose lands in the work part note,
+    """Checkout --work --purpose lands in the work part note,
     and works report --with-assets generates the publication table."""
     conn = env.conn
     dbp = str(env.tmp_path / "assets.db")
@@ -312,7 +312,7 @@ def test_works_purpose_with_assets(env, tmp_path, capsys):
     assert "path" in row and "license" in row
 
 
-# ------------------------------------------------- P1-8: diverse signals
+# ------------------------------------------------- diverse signals
 
 def _dv_doc(tmp_path, rel, text):
     p = tmp_path / "dv" / rel
@@ -322,7 +322,7 @@ def _dv_doc(tmp_path, rel, text):
 
 
 def test_diverse_signals(env, tmp_path):
-    """R21 P1-8: the fold is not dHash-only — shared provenance, a
+    """The fold is not dHash-only — shared provenance, a
     relation edge, or tag-overlap + stem prefix fold too; the kept row
     carries `also`; over-fetch stops the under-fill."""
     conn = env.conn
@@ -344,7 +344,7 @@ def test_diverse_signals(env, tmp_path):
         aid = env.asset_at(f"dv/{base}")
         search_mod.edit_tags(conn, aid, "add", [grp, pair_tag])
         aids[base] = aid
-    # R22 N2: the tag+stem signal is opt-in (--diverse-stem) — a real
+    # The tag+stem signal is opt-in (--diverse-stem) — a real
     # corpus cannot tell same-work crops from a figure series without
     # user intent
     rows = search_mod.search(conn, tags=["subject:grp"], diverse=True,
@@ -352,7 +352,7 @@ def test_diverse_signals(env, tmp_path):
     assert len(rows) == 3                      # three pairs, three kept
     for r in rows:
         assert len(r.get("also", [])) == 1     # folded, not vanished
-    # R22 N2: without the opt-in the six docs stay unfolded (the signal
+    # Without the opt-in the six docs stay unfolded (the signal
     # is off; dHash/provenance/relations cannot fold them)
     assert len(search_mod.search(conn, tags=["subject:grp"], diverse=True,
                                  limit=10)) == 6
@@ -397,10 +397,10 @@ def test_diverse_signals(env, tmp_path):
     assert len(rows) == 1 and rows[0]["also"] == [b2]
 
 
-# ------------------------------------------------- P2-2: synonyms hygiene
+# ------------------------------------------------- synonyms hygiene
 
 def test_report_synonyms(env, capsys):
-    """R21 P2-2: the vocabulary maintenance report — dead terms listed."""
+    """The vocabulary maintenance report — dead terms listed."""
     dbp = str(env.tmp_path / "assets.db")
     assert cli_mod.main(["report", "synonyms", "--json", "--db", dbp]) == 0
     out = json.loads(capsys.readouterr().out)
@@ -412,7 +412,7 @@ def test_report_synonyms(env, capsys):
 
 
 def test_expand_hint(env):
-    """R21 P2-2: the zero-row expand hint reports the ACTUAL effect."""
+    """The zero-row expand hint reports the ACTUAL effect."""
     conn = env.conn
     resp = search_mod.search_response(conn, query="zzz-nothing-here",
                                       expand=True, limit=3)
@@ -421,7 +421,7 @@ def test_expand_hint(env):
                for h in resp["hints"])
 
 
-# ------------------------------------------------- MCP surfaces (R21)
+# ------------------------------------------------- MCP surfaces
 
 def test_mcp_r21(env, tmp_path):
     """The MCP side of the round: strict refs, the duplicate-open guard,

@@ -22,6 +22,7 @@ from . import near as near_mod
 from . import scan as scan_mod
 from . import session as session_mod
 from . import search as search_mod
+from . import service
 from . import sidecars as sidecars_mod
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -47,41 +48,64 @@ _TOOLS = [
     },
     {
         "name": "search",
-        "description": "Facet + FTS5 + tag search. tags = AND; tag_not = exclusion; tag_ns constrains bare-tag namespaces. Free text: CJK terms (or --substring) match FTS-prefix OR description-bigram OR path/body LIKE (R12-1/R13); --expand ORs synonym/alias targets; --media presets visual/audio kinds with the hero x2 prior on CURATED hero rows (R17-1/R18-1), --hero narrows to photo/plate/vector; curated filters to tagged/described/rated assets (R18-2); kind accepts a list or comma string and category aliases (R13-3). Response: {rows, hints, media_hits, hero_hits}.",
+        "description": "Facet + FTS5 + tag search. Top level carries the high-frequency surface (query/kind/tags + the presets + the query-shape knobs); every rarer filter goes in the `filters` object (still schema-documented, merged before the query). Free text: CJK terms ride the body-bigram index (MATCH first), --substring keeps the LIKE tier; --expand ORs synonym/alias targets; --any OR-combines the terms; --media presets visual/audio kinds with the hero x2 prior on CURATED hero rows, --hero narrows to hero kinds; curated filters to tagged/described/rated assets. Response: {rows, hints, media_hits, hero_hits, db_path, assets, ms}; rows carry score/score_parts/why.",
         "inputSchema": _schema({
             "query": {"type": "string"},
-            "tags": {"type": "array", "items": {"type": "string"}},
-            "tag_ns": {"type": "string"},
-            "tag_not": {"type": "array", "items": {"type": "string"}},
-            "category": {"type": "string"},
             "kind": {"type": ["string", "array"], "items": {"type": "string"}},
-            "exclude_kind": {"type": ["string", "array"], "items": {"type": "string"}},
+            "tags": {"type": "array", "items": {"type": "string"}},
             "media": {"type": "boolean"}, "hero": {"type": "boolean"},
             "curated": {"type": "boolean"},
-            "substring": {"type": "boolean"}, "expand": {"type": "boolean"},
-            "subtype": {"type": "string"}, "topic": {"type": "string"},
-            "project": {"type": "string"}, "root": {"type": "string"},
-            "license": {"type": "string"}, "status": {"type": "string"},
-            "lifecycle": {"type": "string"}, "rating_min": {"type": "number"},
-            "min_bytes": {"type": "integer"}, "max_bytes": {"type": "integer"},
+            "license": {"type": "string"},
             "publishable": {"type": "boolean"},
-            "has_dims": {"type": "boolean"},
-            "exact": {"type": "boolean"}, "diverse": {"type": "boolean"},
-            "diverse_threshold": {"type": "integer",
-                                  "description": "max Hamming distance for "
-                                  "diverse (default 5, the `ae similar` "
-                                  "metric; R21 P1-8)"},
-            "diverse_stem": {"type": "boolean",
-                             "description": "diverse: also fold on "
-                             "tag-overlap + filename-stem prefix — opt-in "
-                             "(R22 N2)"},
-            "min_width": {"type": "integer"}, "max_width": {"type": "integer"},
-            "min_height": {"type": "integer"}, "max_height": {"type": "integer"},
-            "orient": {"type": "string",
-                       "enum": ["portrait", "landscape", "square"]},
-            "era": {"type": "string"}, "medium": {"type": "string"},
-            "subject": {"type": ["string", "array"], "items": {"type": "string"}},
+            "expand": {"type": "boolean"}, "exact": {"type": "boolean"},
+            "any": {"type": "boolean"},
             "limit": {"type": "integer"}, "offset": {"type": "integer"},
+            "max_ms": {"type": "number",
+                       "description": "slow-query budget in ms; past it a "
+                       "hint says so (LIKE-tier scan names the char "
+                       "count). Labels a hint, does not abort"},
+            "filters": {
+                "type": "object",
+                "description": "the rarer filter surface, merged before "
+                               "the query (unknown keys error)",
+                "properties": {
+                    "category": {"type": "string"},
+                    "tag_ns": {"type": "string"},
+                    "tag_not": {"type": "array", "items": {"type": "string"}},
+                    "exclude_kind": {"type": ["string", "array"],
+                                     "items": {"type": "string"}},
+                    "subtype": {"type": "string"},
+                    "topic": {"type": "string"},
+                    "project": {"type": "string"},
+                    "root": {"type": "string"},
+                    "status": {"type": "string"},
+                    "lifecycle": {"type": "string"},
+                    "rating_min": {"type": "number"},
+                    "min_bytes": {"type": "integer"},
+                    "max_bytes": {"type": "integer"},
+                    "has_dims": {"type": "boolean"},
+                    "substring": {"type": "boolean"},
+                    "diverse": {"type": "boolean"},
+                    "diverse_threshold": {"type": "integer",
+                                          "description": "max Hamming "
+                                          "distance for diverse (default "
+                                          "5, the `ae similar` metric)"},
+                    "diverse_stem": {"type": "boolean",
+                                     "description": "diverse: also fold "
+                                     "on tag-overlap + filename-stem "
+                                     "prefix — opt-in"},
+                    "subject": {"type": ["string", "array"],
+                                "items": {"type": "string"}},
+                    "min_width": {"type": "integer"},
+                    "max_width": {"type": "integer"},
+                    "min_height": {"type": "integer"},
+                    "max_height": {"type": "integer"},
+                    "orient": {"type": "string",
+                               "enum": ["portrait", "landscape", "square"]},
+                    "era": {"type": "string"},
+                    "medium": {"type": "string"},
+                },
+            },
         }),
     },
     {
@@ -96,7 +120,7 @@ _TOOLS = [
                        "alias_list/parent_add/parent_remove/parent_list (name+target; "
                        "parents are declarative hints, no query-time inheritance), "
                        "or bulk (file: a jsonl of {ref|refs, tags, ns?} lines — "
-                       "the batch entry, R21 P1-6).",
+                       "the batch entry).",
         "inputSchema": _schema({
             "action": {"type": "string", "enum": [
                 "add", "remove", "alias_add", "alias_remove", "alias_list",
@@ -175,10 +199,10 @@ _TOOLS = [
             "session": {"type": "string",
                         "description": "journal target (uid|id; default: "
                                       "resolve — explicit > AE_SESSION > "
-                                      "newest open; R21 P0-2)"},
+                                      "newest open)"},
             "allow_closed": {"type": "boolean",
                              "description": "with session: append to a "
-                             "closed session instead of erroring (R22 N3)"},
+                             "closed session instead of erroring"},
         }, ["paths"]),
     },
     {
@@ -212,12 +236,12 @@ _TOOLS = [
     },
     {
         "name": "doctor",
-        "description": "Environment + db health report (R18 P0-5): db_path + resolution source, roots with location counts, assets/locations, curated coverage, FTS drift (check_fts), last_seen, config file contents, shim status — 'which db am I in, is it healthy'.",
+        "description": "Environment + db health report: db_path + resolution source, roots with location counts, assets/locations, curated coverage, FTS drift (check_fts), last_seen, config file contents, shim status — 'which db am I in, is it healthy'.",
         "inputSchema": _schema({}),
     },
     {
         "name": "fetch",
-        "description": "Wikimedia Commons search -> download (sha256-URL cache, real UA + 429/5xx backoff) -> import into out_dir with per-file rights (imageinfo extmetadata or forced license/credit) + a provenance row (R18 §2.8). Not a crawler: one source, image search -> fetch -> import. width snaps to the standard table (1280/960/500/330).",
+        "description": "Wikimedia Commons search -> download (sha256-URL cache, real UA + 429/5xx backoff) -> import into out_dir with per-file rights (imageinfo extmetadata or forced license/credit) + a provenance row. Not a crawler: one source, image search -> fetch -> import. width snaps to the standard table (1280/960/500/330).",
         "inputSchema": _schema({
             "query": {"type": "string"},
             "limit": {"type": "integer"},
@@ -234,15 +258,15 @@ _TOOLS = [
             "session": {"type": "string",
                         "description": "journal target (uid|id; default: "
                                       "resolve — explicit > AE_SESSION > "
-                                      "newest open; R21 P0-2)"},
+                                      "newest open)"},
             "allow_closed": {"type": "boolean",
                              "description": "with session: append to a "
-                             "closed session instead of erroring (R22 N3)"},
+                             "closed session instead of erroring"},
         }, ["query"]),
     },
     {
         "name": "session",
-        "description": "Session journal: what moved, when, why. open/note/close/annotate write; list/show/assets/touched/find/gaps read (find = LIKE over purposes and notes). Active-session resolution: explicit `session` ref > AE_SESSION env > newest open; an explicit ref is STRICT (a bogus one errors, R21 P0-1). A second open for a project with one open errors unless allow_multiple (R21 P0-2). import/checkout/get/relate hooks journal automatically (deposit/extract/read events + note/relate); note is the on-demand '在储存之前做了什么' entry; gaps is the ask-user queue — sessions AND events without a purpose, with the repair path annotate --event (R21 P0-3); show hides read events unless all.",
+        "description": "Session journal: what moved, when, why. open/note/close/annotate write; list/show/assets/touched/find/gaps read (find = LIKE over purposes and notes). Active-session resolution: explicit `session` ref > AE_SESSION env > newest open; an explicit ref is STRICT (a bogus one errors). A second open for a project with one open errors unless allow_multiple. import/checkout/get/relate hooks journal automatically (deposit/extract/read events + note/relate); note is the on-demand '在储存之前做了什么' entry; gaps is the ask-user queue — sessions AND events without a purpose, with the repair path annotate --event; show hides read events unless all.",
         "inputSchema": _schema({
             "action": {"type": "string",
                        "enum": ["open", "note", "close", "annotate", "list",
@@ -274,7 +298,7 @@ _TOOLS = [
     },
     {
         "name": "db",
-        "description": "db info | reindex_fts | check_fts | gc — check_fts audits DB<->FTS drift per tag (R15-1); gc collects superseded-missing assets older than days days (dry_run previews with the same output shape).",
+        "description": "db info | reindex_fts | check_fts | gc — check_fts audits DB<->FTS drift per tag; gc collects superseded-missing assets older than days days (dry_run previews with the same output shape).",
         "inputSchema": _schema({
             "action": {"type": "string",
                        "enum": ["info", "reindex_fts", "check_fts", "gc"]},
@@ -283,7 +307,7 @@ _TOOLS = [
     },
     {
         "name": "similar",
-        "description": "Find-similar (R12-6): the seed asset's closest near-duplicate pairs (dHash Hamming, report-only — nothing is moved). seed = id/sha256/path. limit=None-ish via all=true for every within-threshold pair.",
+        "description": "Find-similar: the seed asset's closest near-duplicate pairs (dHash Hamming, report-only — nothing is moved). seed = id/sha256/path. limit=None-ish via all=true for every within-threshold pair.",
         "inputSchema": _schema({
             "ref": {"type": "string"},
             "threshold": {"type": "integer"},
@@ -303,38 +327,51 @@ def _tool_scan(conn, args):
 
 
 def _tool_search(conn, args):
-    keys = ("query", "tags", "tag_ns", "tag_not", "category", "kind", "exclude_kind",
-            "media", "hero", "curated", "substring", "expand", "exact", "diverse",
-            "diverse_threshold", "diverse_stem",
-            "subtype", "topic",
-            "project", "root", "license", "status", "lifecycle", "rating_min", "min_bytes",
-            "max_bytes", "has_dims", "publishable", "min_width", "max_width",
-            "min_height", "max_height", "orient", "era", "medium",
-            "limit", "offset")
+    # Top level: the high-frequency surface. `filters`: the rarer one,
+    # merged before the query (an unknown key errors instead of
+    # silently returning the unfiltered page)
+    keys = ("query", "kind", "tags", "media", "hero", "curated", "license",
+            "publishable", "expand", "exact", "limit", "offset", "max_ms")
     kw = {k: args[k] for k in keys if k in args}
-    # R18 P2: subject = --tag subject:X convenience (same merge as the CLI)
-    subj = args.get("subject")
-    if subj:
+    if args.get("any"):
+        kw["any_"] = True
+    filters = args.get("filters")
+    if filters is not None:
+        if not isinstance(filters, dict):
+            raise ValueError("filters must be an object")
+        valid = set(_SEARCH_FILTER_KEYS)
+        unknown = sorted(set(filters) - valid)
+        if unknown:
+            raise ValueError(
+                f"unknown filters key(s): {', '.join(unknown)} — valid: "
+                + ", ".join(sorted(valid)))
+        kw.update({k: v for k, v in filters.items() if k in valid})
+    # Subject = --tag subject:X convenience (same merge as the CLI;
+    # subject may arrive top-level (legacy) or via filters)
+    subj = args.get("subject") or kw.get("subject")
+    if subj is not None:
+        kw.pop("subject", None)
         if isinstance(subj, str):
             subj = [subj]
         kw["tags"] = list(kw.get("tags") or []) + [f"subject:{s}" for s in subj]
-    # R14-5: one shape for CLI --json and MCP — {rows, hints, media_hits,
-    # hero_hits}; R18 P0-4: the db identity rides along on both surfaces
-    resp = search_mod.search_response(conn, **kw)
-    resp["db_path"] = conn.execute("PRAGMA database_list").fetchone()[2]
-    resp["assets"] = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
-    # R21 P0-4: config-db warnings ride hints (same plumbing as the CLI;
-    # the server shares the process, so _IDENTITY is current)
-    from . import cli as cli_mod  # lazy: cli imports mcp at dispatch time
-    w = cli_mod._IDENTITY.get("warnings")
-    if w:
-        resp["hints"][1:1] = list(w)
-    return resp
+    # One shape for CLI --json and MCP — service.search_payload builds
+    # it (search_response + db identity + ms + config warnings)
+    return service.search_payload(conn, **kw)
 
 
 def _tool_doctor(conn, args):
-    from . import cli as cli_mod  # lazy: cli must not import mcp at module level
-    return cli_mod._doctor_payload(conn)
+    return service.doctor_payload(conn)
+
+
+# The `filters` object's valid keys — the rarer half of the search
+# surface (the top level keeps the high-frequency one)
+_SEARCH_FILTER_KEYS = (
+    "category", "tag_ns", "tag_not", "exclude_kind", "subtype", "topic",
+    "project", "root", "status", "lifecycle", "rating_min", "min_bytes",
+    "max_bytes", "has_dims", "substring", "diverse", "diverse_threshold",
+    "diverse_stem", "subject", "min_width", "max_width", "min_height",
+    "max_height", "orient", "era", "medium",
+)
 
 
 def _tool_fetch(conn, args):
@@ -380,7 +417,7 @@ def _tool_session(conn, args):
         return s
     if action == "annotate":
         if args.get("event") is not None:
-            # R21 P0-3: the event-level repair path
+            # The event-level repair path
             if args.get("purpose") is None:
                 raise ValueError("annotate --event needs purpose")
             return session_mod.annotate_event(
@@ -479,7 +516,7 @@ def _tool_rate(conn, args):
     aid = search_mod.resolve_ref(conn, args["ref"])
     if aid is None:
         raise ValueError(f"unresolved ref: {args['ref']}")
-    v = dbmod.set_rating(conn, aid, args["rating"], args.get("note"))  # N6
+    v = dbmod.set_rating(conn, aid, args["rating"], args.get("note"))
     conn.commit()
     return {"asset_id": aid, "rating": v}
 
@@ -489,13 +526,13 @@ def _tool_relate(conn, args):
     dst = search_mod.resolve_ref(conn, args["dst"])
     if src is None or dst is None:
         raise ValueError("unresolved ref")
-    sess = session_mod.resolve(conn)  # P2: mirrors _cmd_relate — a
+    sess = session_mod.resolve(conn)  # Mirrors _cmd_relate — a
     # mid-session relate is stamped source='session' and journaled
     # note/relate (the session identity the bare flag would lose).
     changed = relations_mod._write_relation(
         conn, src, dst, args["type"], "session" if sess else "manual",
         args.get("note"), validate=not args.get("force", False),
-    )  # N5
+    )
     if sess:
         session_mod.record_event(
             conn, "note", "relate", session=sess, purpose_note=args.get("note"),
@@ -521,7 +558,7 @@ def _tool_annotate(conn, args):
         return {"asset_id": aid, "chars": chars, "source": tf}
     patch = args["meta"]
     if not isinstance(patch, dict):
-        raise ValueError("--meta must be a JSON object")  # N4
+        raise ValueError("--meta must be a JSON object")
     row = conn.execute("SELECT meta FROM assets WHERE asset_id=?", (aid,)).fetchone()
     try:
         meta = json.loads(row["meta"]) if row and row["meta"] else {}
@@ -616,7 +653,7 @@ def _tool_export_sidecars(conn, args):
         dry_run=bool(args.get("dry_run", False)),
         only_tagged=bool(args.get("only_tagged", False)),
         skip_kinds=sk,
-    )  # R4-3: silent arg drops used to turn dry_run into a real write
+    )  # Silent arg drops used to turn dry_run into a real write
 
 
 def _tool_db(conn, args):
@@ -702,7 +739,7 @@ def handle_message(conn, msg: dict) -> dict | None:
                 "content": [{"type": "text", "text": f"unknown tool: {name}"}],
                 "isError": True,
             })
-        # R4-3 root cause: the JSON-RPC layer never checked arguments, so a
+        # 3 root cause: the JSON-RPC layer never checked arguments, so a
         # typo'd or undeclared key was silently dropped — "dry_run" that
         # degraded into a real write. Unknown keys now error out.
         allowed = next((set(t["inputSchema"].get("properties", {}))

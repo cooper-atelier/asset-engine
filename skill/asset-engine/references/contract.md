@@ -32,25 +32,25 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
 ## Query surface (`ae search`)
 
 - Facet filters: `category/kind/subtype/topic/project/status/lifecycle`
-  (equality), `root` (has a location under), `license` (rights; R18:
-  comma-joined multi-value), `rating_min`/`min_bytes`/`max_bytes`
+  (equality), `root` (has a location under), `license`
+  (comma-joined multi-value), `rating_min`/`min_bytes`/`max_bytes`
   (range), `min_width`/`max_width`/`min_height`/`max_height` + `orient`
-  portrait|landscape|square (R18 P1: the dims columns, pure SQL),
-  `has_dims`, `publishable`, `era`/`medium` (R18: meta JSON via
+  portrait|landscape|square (The dims columns, pure SQL),
+  `has_dims`, `publishable`, `era`/`medium` Meta JSON via
   `json_extract`, free-form — `annotate --meta '{"era": …}'` writes).
 - Tags: repeated `--tag` = AND; `--tag-not` = NOT EXISTS; `--tag-ns NS`
   constrains bare tags to NS. Namespaced tags (`style:gothic`) match on
   namespace+norm; a bare tag matches any namespace. `tag_aliases` resolve.
-  `--subject X` is the `--tag subject:X` convenience (R18 P2).
-- R18/R21 response anatomy: `hints[0]` is the db identity line
+  `--subject X` is the `--tag subject:X` convenience.
+- Response anatomy: `hints[0]` is the db identity line
   (`using db <path> (N assets)` — "the environment is the first
-  filter"), then any config-db warnings (R21 P0-4); every `--json`
+  filter"), then any config-db warnings; every `--json`
   payload on both surfaces carries `db_path` + `assets` (+ `warnings`
   when the config db is soft-suspect). Rows carry `why` (which field
   hit: `tag:<name>`, `synonym:<a>→<b>`, `path`, `body`, `desc`, `like`,
-  `substring` (R21 P1-9: prefix-only match), `uncurated` (R21 P2-1,
-  under a media/hero preset)), `curated` (the R18-2 signal), and the
-  rights/meta fields (R21 P1-2): `license`/`publishable`/
+  `substring` (Prefix-only match), `uncurated`
+  (under a media/hero preset)), `curated` (the signal), and the
+  rights/meta fields: `license`/`publishable`/
   `attribution_required` (null = **no rights row** — not "checked") +
   `era`/`medium` (meta JSON). `--publishable` keeps only
   `rights.publishable=1` — an asset without a rights row counts as not
@@ -59,82 +59,119 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
   LIKE tier for Latin (Francis ≠ francisco); the DEFAULT demotes
   prefix-only rows instead (score ×0.5 + `why:substring`) so a
   whole-word hit wins but the page still fills; the demoted class
-  orders by prefix-token length difference (R22 N5), and when a term
+  orders by prefix-token length difference, and when a term
   has prefix hits but NO whole-word hits under the active filters the
   hint says "the top rows are prefix matches". `--diverse` folds
   near-dups out in rank order on dHash ≤ `--diverse-threshold` (5, the
   `ae similar` metric), shared provenance `source_path`, or a
   `part-of`/`variant-of` relation edge — tag Jaccard ≥ 0.8 with an
-  ≥8-char filename-stem prefix folds only with `--diverse-stem` (R22
-  N2: a real corpus cannot tell same-work crops from a chapter's
+  ≥8-char filename-stem prefix folds only with `--diverse-stem`.
+  A real corpus cannot tell same-work crops from a chapter's
   figure series without user intent — the opt-in IS the
   discriminator); the kept row carries `also: [ids]` and the sheet
   cell says `+N also`; the page over-fetches ×3 (window covering the
   offset) and slices `[offset, offset+limit)` AFTER folding, so
-  paginated pages stay stable (R21 P1-8, R22 N2). Under a media/hero
-  preset, curated hero rows rank ABOVE uncurated ones (R21 P2-1).
+  paginated pages stay stable. Under a media/hero
+  preset, curated hero rows rank ABOVE uncurated ones.
   `--sheet PATH` (+ `--cols`/`--thumb`) renders the result page as a
   contact sheet with a dims+why third label line (CLI-only — MCP agents
   read rows). Zero-row queries get: **filter diagnosis** — when a
   narrowing filter (`era/medium/orient/min|max width|height/
   publishable/license/curated/rating_min`) emptied the result,
   "N rows without --X — the filter, not the corpus" + meta-coverage
-  (`meta.era has 0 values…`) + rights-coverage + exact sub-hints (R21
-  P1-1); a tag filter naming an EMPTY namespace gets the namespace
-  coverage hint (R21 P1-6); `--expand` reports its actual effect
-  ("added N synonym/stem variants — still 0 rows", R21 P2-2); plus
+  (`meta.era has 0 values…`) + rights-coverage + exact sub-hints;
+  a tag filter naming an EMPTY namespace gets the namespace
+  coverage hint; `--expand` reports its actual effect
+  ("added N synonym/stem variants — still 0 rows"); plus
   top-tags/categories guidance (agent feedback ⑩).
 - Free text (`--query`): one AND-combined group per term. len≥2 Latin:
   FTS5 probe (`"term"*` prefix); probe hits AND-combine into one `MATCH`,
   a miss becomes a LIKE condition. **CJK terms (or `--substring` on any
   term): `(FTS OR LIKE)`** — unicode61 tokenizes a CJK run whole, so the
   prefix probe only hits sentence-initial positions; the LIKE fallback
-  (`%term%`, escaped, against `locations.path` + `texts.body`) restores
-  mid-sentence recall (R12-1: without it, CJK recall was 10–30%).
+   (`%term%`, escaped, against `locations.path`; `texts.body` only when
+   no bigram index covers the term) restores mid-sentence recall
+   (Without it, CJK recall was 10–30%).
    `--expand` additionally ORs the term's `tag_aliases` targets +
    `rules.SYNONYMS` (bidirectional, editable CN/EN starter table) merged
    with `~/.config/asset-engine/synonyms.json` (same shape, extend-not-
    replace; `ae tag alias add` is the per-tag alternative), LIKE against
-   path/body/**tags** (R12-2 cross-language bridge).
-   **Description-layer bigram index** (R13 §2.3, schema v3): CJK terms
+   path/body/**tags** (cross-language bridge).
+   **Description-layer bigram index** (schema v3): CJK terms
    also probe `assets_desc_fts` — adopted descriptions (`meta.manifest_desc`
    /`meta.okf`) + tags + path with CJK runs pre-split into overlapping
    bigrams — so mid-run CJK matches score via bm25 instead of the LIKE
-   scan (book bodies stay on LIKE; the index is the few-MB description
-   layer). Kept in sync by `refresh_fts`/`reindex_fts`.
-- Ranking: score = `bm25(assets_fts, 5, 8, 2, 1)` + `bm25(assets_desc_fts,
-  8)`, NULL only when neither index matched (R12-3: long doc bodies no
-  longer drown tag-only media). The LIKE-only tier ranks by a synthetic
-  score — per-term idf × field evidence (tag name 8 > path 5 > body 1),
-  the evidence batched into a temp table once per term instead of three
-  per-row EXISTS scans (R18-6) — instead of `asset_id` (R13 §2.3:
-  86–91% of CJK hits carry no bm25 score). `--media`/`--hero` multiply
-  **curated** hero rows by 2 (R17-1/R18-1: photo/plate/vector AND a
+   scan. Kept in sync by `refresh_fts`/`reindex_fts`.
+   **Body-layer bigram index** (schema v5): every `texts.body` is
+   pre-split into overlapping bigrams (`assets_body_fts`); a CJK term's
+   query expression is its bigrams OR-joined (the reference retrieval
+   model: any bigram matches, bm25 ranks by how many — a natural-language
+   question hits the docs holding its content words). The body LIKE scan
+   is **demoted to drift diagnostics**: when the index covers the term
+   (a CJK run ≥ 2), membership is `(body-bigram OR desc-bigram OR probe)`
+   and the path/tag LIKEs stay (cheap, filename evidence); `--substring`
+   keeps the LIKE tier (explicit substring semantics); single-char terms
+   stay on LIKE. Populate: the v5 migration + `ae db reindex-fts`
+   (~0.5 s per 145M chars for the tokenization; the FTS5 build is the
+   slow part — ~78 s on the 33k-asset production db). Audit:
+   `ae db check-fts` reports `desc_*`/`body_*` rows/expected/missing.
+- `--any`: OR-combine the terms (a long natural-language query
+  AND-combined returned 0 rows on 49.5% of the nfcorpus qrels — every
+  term had to hit the same row). Works over bare probe terms too
+  (subquery membership + one OR-joined bm25 pass) — a bare MATCH in an
+  OR-branch of a join WHERE is "unable to use function MATCH in the
+  requested context". A zero-row multi-term query where every term has
+  hits alone gets the AND-kill diagnosis ("try --any or fewer terms")
+  instead of the fetch-externally advice.
+- Slow-query guard: `search` times itself; past `--max-ms` (default
+  1000 — labels a hint, does NOT abort) a CJK/`--substring` probe miss
+  that scanned the body via LIKE says so ("went through the substring
+  fallback — LIKE over N body chars in X ms"), and any slower query
+  reports its ms. The response carries `ms`.
+- Ranking: score = `bm25(assets_fts, 5, 8, 2, 1)` + `bm25(assets_body_fts,
+  2)` + `bm25(assets_desc_fts, 8)`, NULL only when no index matched. The
+  bm25 components are **batched**: one MATCH pass per index into a temp
+  table instead of a correlated subquery per candidate row (the cliff
+  scaled with HIT COUNT, not --limit — 数学 20.2 s → 0.68 s on the
+  production body before the v5 index). Rows carry `score` (2dp) +
+  `score_parts` (`bm25_body`/`bm25_bigram`/`bm25_desc`/`prior`, plus
+  `substring_demote` on demoted rows) — the invariant is
+  `score = Σ bm25 parts × prior × substring_demote`. The desc layer
+  indexes `manifest_desc` + tags + path; the BODY lives in the body
+  index only (indexing it twice scored desc-layer assets ~2× on their
+  own text). The
+  LIKE-only tier ranks by a synthetic score — per-term idf × field
+  evidence (tag name 8 > path 5 > body 1), the evidence batched into a
+  temp table once per term — in **both** assemblies (branch A's LIKE
+  tier used to sort by asset_id silently). `--media`/`--hero` multiply
+  **curated** hero rows by 2 Photo/plate/vector AND a
   curation signal — a tag, a description, or a non-hash file name;
   hash-named bulk exports stop outranking real material. Paris photo
   #33 → #1). Rows carry `name` (basename) alongside `path`. Snippets
   from `texts.body`, final page only.
 - `--media`: preset `kind IN (photo, plate, image, vector, animation,
   video, font, music)`; `--hero`: the same narrowed to photo/plate/
-  vector. `--curated` (R18-2): tag ∨ description ∨ rating — the
+  vector. `--curated`: tag ∨ description ∨ rating — the
   "someone looked at this" set. `--kind` accepts repeated/comma values,
-  and a value naming a **category** acts as `--category` (R13-3);
+  and a value naming a **category** acts as `--category` — but only
+  when NO asset carries it as a kind (a `category='photo'` used to
+  shadow `kind='photo'` and filter the 537 photos down to the handful);
   `--exclude-kind` subtracts; commas split inside list elements too
-  (`--kind photo,plate`, R14-6). When a free-text query with no media
+  (`--kind photo,plate`). When a free-text query with no media
   filter returns rows whose PAGE shows no media kind, the hint counts the
   FULL hit set (one COUNT): `hint: N media hits in the full result set…`
-  (or `0 media hits…` when the set truly has none — R14-1; the page-based
+  (or `0 media hits…` when the set truly has none; the page-based
   hint used to say 0 while media sat below). With `--tag` active and
   zero media, the hint instead names the two causes of that shape — a
   stale FTS index (`ae db check-fts`; ASCII terms have no LIKE fallback,
   so drift is invisible for them while CJK still matches via
   `texts.body`) or a term with no coverage (`ae tag alias add` /
-  `synonyms.json`) — R15-2.
-- Response shape (CLI `--json` **and** MCP `search` — R14-5):
+  `synonyms.json`).
+- Response shape (CLI `--json` **and** MCP `search`):
   `{"rows": [...], "hints": [...], "media_hits": N|null,
   "hero_hits": N|null}` — both counts are full-set (a media/hero preset
   computes them even at zero rows; `hero_hits` needs the preset and
-  counts only CURATED hero rows, R18-1), else `null`. Hints cover every zero-media shape (R16-1/R17-4): zero rows
+  counts only CURATED hero rows), else `null`. Hints cover every zero-media shape: zero rows
   (--tag guidance / coverage / external fetch), `media_hits == 0`
   (corpus lacks the subject → fetch externally), `hero_hits == 0`
   (book figures dominate → `--hero`), hero buried (→ `--hero`),
@@ -152,7 +189,7 @@ re-runs are idempotent. Tag normalization: NFC, lowercase, spaces→
 underscores. `tag_parents` are declarative hints (no query-time inheritance
 yet). Aliases resolve on lookup in both directions: `tag add <alias>`
 interns the **target** (no tag fork; `tag remove` already did), and
-`--tag <alias>` / `--tag-not <alias>` match the target's assets (R5-1/R5-2).
+`--tag <alias>` / `--tag-not <alias>` match the target's assets.
 
 ## Optimize workflow
 
@@ -216,7 +253,7 @@ work/lifecycle stay engine-written.
 
 ## Works + roles
 
-`works` kinds: book | topic | project | series | episode (R18: episode
+`works` kinds: book | topic | project | series | episode Episode
 works for slot-based projects) (`dir` unique). `work_parts`
 roles: `source` (ebook) · `original_md` · `translation` · `figure` ·
 `render` · `draft` · `supplement` (book-dir conventions fill these at
@@ -233,7 +270,7 @@ The journal records **what moved, when, why** — pi journals the
 conversation; the engine journals the asset events of the conversation,
 plus a pointer back to it (`harness`/`harness_session_id` are optional
 metadata the agent supplies; nothing reads a harness's log files).
-Design: `docs/design/session-journal.md` (kept out of the public tree).
+Design: `docs/design/session-journal.md`.
 
 Tables (schema v4, additive): `sessions` (uid, project, harness,
 purpose, status open|closed, opened/closed) + `asset_events`
@@ -254,7 +291,7 @@ transaction covers it (the get hook commits its own read branch).
 
 Queries: `list` (project/since/status filters, per-kind counts) ·
 `show` (the timeline: events with asset name + tag snapshot; `read`
-events hide unless `--all` — R21 P2-4) · `assets` (the assets a session
+events hide unless `--all`) · `assets` (the assets a session
 moved, deposited/extracted flags) · `touched <ref>` (reverse: every
 session that touched one asset, with purposes) · `find <text>` (LIKE
 over `sessions.purpose` + event `purpose_note` — the journal is
@@ -262,24 +299,24 @@ hundreds of rows a year; FTS here would be dead weight) · `gaps
 [--project P] [--since ISO]` (the ask-user queue: sessions without
 purpose + the deposit/extract events without purpose_note — WITH the
 event detail (id/asset/kind/project), each line printing its repair
-  command; absence is a visible state, not a silent hole — R21 P0-3.
+  command; absence is a visible state, not a silent hole.
   The filters bind the WHOLE purpose-less predicate — parens matter,
   a NULL-purpose session used to bypass `--project`/`--since` entirely
-  (R22 N1)).
+ ).
 `--purpose` on import/checkout/fetch stamps the event why at write
 time; an event WITHOUT its own purpose inherits the session's (marked
 `purpose_inherited` — one forgotten flag no longer opens a permanent
 gap); `annotate` fills session purposes after the fact AND backfills
 the session's events; `annotate --event <id> --purpose "…"` fills a
 single event (the gaps repair path).
-R21 P0 integrity: **an explicit session ref is STRICT** — `close 999`
+Integrity: **an explicit session ref is STRICT** — `close 999`
 with a bogus ref errors instead of falling through to the active
 session (the old fallback sealed provenance on the wrong boundary,
 exit 0 and reporting the wrong session as changed); a second `open`
 for a project that already has one open errors naming the uid unless
 `--allow-multiple` (parallel agents disambiguate via `AE_SESSION`);
 `--session <uid|id>` on import/checkout/fetch pins the journal target
-instead of racing the newest-open fallback. R22 N3: an explicit ref
+instead of racing the newest-open fallback. an explicit ref
 onto a CLOSED session is a post-hoc append across the seal boundary —
 it errors ("pass --allow-closed") unless `--allow-closed`; `note`/
 `annotate` are user intent and stay allowed on closed sessions.
@@ -300,7 +337,7 @@ active uid).
 
 ## Near-duplicates (`report duplicates --near`)
 
-Pillow dHash (8×8 gradient, 64-bit) cached in `assets.meta.dhash`. R5-5
+Pillow dHash (8×8 gradient, 64-bit) cached in `assets.meta.dhash`.
 shape: assets with an **identical** hash fold into `exact_groups`
 (`{dhash, count, members[≤10], members_total}`) — never expanded into
 C(n,2) pairs; near pairs are enumerated over unique-hash representatives
@@ -311,26 +348,26 @@ exact_group_assets, candidate_pairs, total_pairs, oversized_buckets,
 pairs, truncated}`. Candidates, never decisions. Bounds and shape:
 `--threshold ≤ 7` (the 8×8-bit bucketing is multi-index hashing; the
 pigeonhole bound guarantees recall only for distance ≤ 7 — above it the
-candidate set is silently incomplete, so `> 7` is rejected, R10-1);
+candidate set is silently incomplete, so `> 7` is rejected);
 `--all` returns every within-threshold pair (no `--limit` truncation);
 the report echoes `params: {dhash, blocks, threshold, bucket_cap}`
 (index_factory-style reproducibility).
 
-## Discovery + checkout (D3/D4/D5) + OKF (G.4)
+## Discovery + checkout + OKF (G.4)
 
 - `ae facets [--field F] [--meta-keys]` — values + counts + a sample
   asset_id per value for category/kind/subtype/topic/project/tag +
-  (R21 P1-5) `era`/`medium` (meta JSON), `license` (rights), `root`,
+  `era`/`medium` (meta JSON), `license` (rights), `root`,
   `status`, `lifecycle`, `namespace` (tag namespaces); `--meta-keys`
   lists the top-level meta keys with counts (which vocabulary actually
   exists). Browse before you query: agents stop guessing filter strings
-  (R12-5).
+ .
 - `ae sheet <refs…> | <full search filter surface> --out FILE [--cols N]
   [--thumb PX]` — Pillow contact sheet, each cell labelled
   `#asset_id + license + basename`; ids go straight back into `get` /
   `checkout`. Non-raster sources (svg, missing files) get a placeholder
-  cell. With no refs, the FULL search filter surface applies (R21
-  P1-4 — `sheet --query X --media` used to die on unrecognized
+  cell. With no refs, the FULL search filter surface applies
+  (`sheet --query X --media` used to die on unrecognized
   arguments while `sheet --query X` mixed docs into the sheet).
 - `ae preview <ref> [--open]` — path + dims + rights + tags of one asset.
 - `ae checkout <refs…> --to DIR [--credits CREDITS.md] [--work ID]
@@ -339,59 +376,59 @@ the report echoes `params: {dhash, blocks, threshold, bucket_cap}`
   (default) assets out and appends a Markdown credits row per checkout
   (file/title/license/credit/asset_id/sha256/timestamp; a rights gap
   writes `⚠ no license recorded` instead of a blank cell and is named
-  in the result's `warnings` — R21 P1-3; `--require-rights` refuses
+  in the result's `warnings`; `--require-rights` refuses
   the whole checkout BEFORE any file moves); `--work` records the
-  consumption (the note carries the `--purpose`, R21 P1-7);
+  consumption (the note carries the `--purpose`);
   `--session` pins the journal target. Re-checkout gets a `-2` name,
   never an overwrite.
 - `ae tag bulk --from-file F` — batch tag add from a jsonl
   (`{ref|refs, tags, ns?}` per line; `ns` applies to BARE tags —
   `"seal"` + `ns:subject` stores `subject:seal`; an ALREADY-prefixed
-  name with `ns` strips the prefix — idempotent, R22 N4). `added`
+  name with `ns` strips the prefix — idempotent). `added`
   counts the real attachment delta (a re-run adds 0). "95 photos need
-  subject:* tags" was 95 commands; this is one file, one commit (R21
-  P1-6). The MCP tag tool takes the same file via `file`.
+  subject:* tags" was 95 commands; this is one file, one commit.
+  The MCP tag tool takes the same file via `file`.
 - `ae report rights` — rights coverage: assets/with_rights/
   coverage_pct + by_license + missing_by_category (symmetric with
-  `report uncurated`; R21 P1-2). `ae report synonyms` — the vocabulary
+  `report uncurated`. `ae report synonyms` — the vocabulary
   maintenance report: every SYNONYMS/synonyms.json term with 0 hits in
   THIS db (the `--expand` advice is only as good as the table's
-  coverage; R21 P2-2). `ae tags --limit N` (default 200, 0 = all).
+  coverage. `ae tags --limit N` (default 200, 0 = all).
   `ae works report <id> --with-assets` — the part detail (id/role/
-  note/path/license) in one shot (R21 P1-7).
+  note/path/license) in one shot.
 - `ae export-okf [--root R] [--only-tagged] [--out DIR]` / `ae adopt-okf
   BUNDLE [--overwrite]` — OKF description-layer mirror: one `.md` per asset
   (`type: Asset`, title/description/tags/resource/sources[]←rights/
   status←lifecycle) + an `index.md` navigation page built from facet
   counts. **The DB stays the source of truth** — OKF is a mirror for
   exchange and for humans/agents to read. Adopt finds files RECURSIVELY
-  (R14-3) and parses `|`/`>` block scalars properly (R14-3). Idempotent
+  and parses `|`/`>` block scalars properly. Idempotent
   via `meta.okf = {"sha", "desc_written"}`: description → `texts.body`
   only when the body is empty (never clobbers extracted text);
   `--overwrite` lets a maintained bundle replace existing descriptions,
-  and the state dict keeps a desc-skipped file reprocessable (R14-2);
+  and the state dict keeps a desc-skipped file reprocessable;
   an **echo** (desc == body, or the export's fold+300-char truncation of
   it) is not an edit — `--overwrite` on a full export rewrites only real
   edits, never truncating bodies (quoted scalars round-trip through
   `_unquote`); non-empty skips are counted (`skipped_nonempty`); tags →
-  manual tags, counted NEW-only with the split-aware norm (R14-4).
-- DB resolution (R13-1, R18 P0): `--db` > `AE_DB` > the config
+  manual tags, counted NEW-only with the split-aware norm.
+- DB resolution: `--db` > `AE_DB` > the config
   (`<config dir>/config`, `db = <path>`; config dir = `$XDG_CONFIG_HOME`
   or `~/.config`, then `asset-engine/`) > walk-up repo root
   (`pyproject.toml` + `data/assets.db`). None found → clean error;
   **only `ae init` creates a DB** (no more silent `./data/assets.db`
-  from a random cwd). R18 P0-2: a config db that is missing, foreign
+  from a random cwd). a config db that is missing, foreign
   (no `roots` table), or a TEMP db with 0 assets — the trust incident:
   a manual `init --db ./t.db` from /tmp persisted and every command on
   the machine searched an empty db — falls back to walk-up with a
   stderr warning; a temp db WITH assets or a fresh empty db warns and
-  keeps — and (R21 P0-4) the soft warning rides the STRUCTURED output:
+  keeps — and the soft warning rides the STRUCTURED output:
   `warnings` on every `--json` payload, search `hints[1:]`, and a
   checkout-DB comparison when it is ≥10× larger ("config db has 2
   assets; checkout db … has 32476 — pass --db or fix the config").
-  `ae init` names an overwrite (`old → new`, P0-3). `ae doctor`
-  (P0-5, CLI + MCP): db_path + resolution source, `db_candidates`
-  (each resolution source's path + asset count — R21 P0-4), roots with
+  `ae init` names an overwrite (`old → new`). `ae doctor`
+  (CLI + MCP): db_path + resolution source, `db_candidates`
+  (each resolution source's path + asset count), roots with
   location counts, assets/locations, curated coverage, FTS drift,
   last_seen, config contents, shim status.
 
@@ -417,12 +454,12 @@ cells. `MIME_OVERRIDES` fixes mimetypes' wrong guesses (.ts etc.).
    covers well-formedness, derived-set equality, no bare-ext subtype) and
    the text-row guard (`test_text_exts_get_texts`). If the format is a
    render container, keep `formats.RENDER_EXTS` pinned by
-   `test_render_exts_set` (R7-1: the flag once silently widened it 4 → 7).
+   `test_render_exts_set` (The flag once silently widened it 4 → 7).
 4. Third-party/heavy formats stay L0: external tool → `ae annotate
    --text-file` / `ae import` / `ae relate`. L2 drop-ins: `formats.d/*.py`
    (package dir or `$AE_FORMATS_D`) calling `register`/`register_extractor`;
    import failures are skipped at load, call failures land in
-   `meta.extract.error` (R6-3).
+   `meta.extract.error`.
 5. Backfill: extraction only runs on new/changed files — existing assets
    get the new format via `ae scan --reextract` (re-runs extractors on
    unchanged files; a clean re-run clears stale `meta.extract.error`).
@@ -434,7 +471,7 @@ copy/hardlink from the primary location. Record consumption: `works add
 <title> --kind project` + `works part add <id> <ref> --role reference`;
 `checkout --work <id>` additionally writes a `used_for <date> -> <dir>`
 note into the work part, and `works report <id>` shows the per-role
-coverage (slots). **External supply** (R18 §2.8): when the hints say
+coverage (slots). **External supply**: when the hints say
 the corpus lacks the subject (`media_hits: 0` + fetch guidance),
 `ae fetch --query <terms> [--limit N] [--out DIR --root R] [--license L]
 [--credit C] [--work ID]` searches Wikimedia Commons (generator=search +
@@ -469,20 +506,25 @@ same flags (`dropped` as an array argument).
 
 Newline-delimited JSON-RPC 2.0 over stdio, protocolVersion `2024-11-05`.
 18 tools: `scan`, `search` (same `{rows, hints, media_hits, hero_hits,
-db_path, assets}` shape as the CLI; R18 flags: exact/diverse/
-diverse_threshold/diverse_stem/min_width/max_width/min_height/
-max_height/orient/subject), `get`, `tag` (add/remove + alias_/parent_
+db_path, assets, ms}` shape as the CLI; 14 top-level params — query/
+kind/tags/media/hero/curated/license/publishable/expand/exact/any/
+limit/offset/max_ms — plus a `filters` object carrying the rarer
+surface (category/tag_ns/tag_not/exclude_kind/subtype/topic/project/
+root/status/lifecycle/rating_min/min_bytes/max_bytes/has_dims/
+substring/diverse/diverse_threshold/diverse_stem/subject/
+min_width/max_width/min_height/max_height/orient/era/medium; unknown
+filter keys error). Payloads come from
+`service.py` — the server imports no cli private), `get`, `tag` (add/remove + alias_/parent_
 actions + `bulk`
-(file: a jsonl of {ref|refs, tags, ns?} lines — R21 P1-6)), `rate`,
+(file: a jsonl of {ref|refs, tags, ns?} lines)), `rate`,
 `relate`, `annotate` (meta | text_file), `works` (list/show/add/
-`part_add/merge), `import` (+ `session` journal target + `allow_closed`,
-R21 P0-2 / R22 N3),
+`part_add/merge), `import` (+ `session` journal target + `allow_closed`),
 `optimize_report`, `optimize_apply`, `stats`, `export_sidecars`, `db`
-(info | reindex_fts | check_fts | gc), `similar` (R12-6 find-similar
-over the cached dHash pairs — R15-3: seed mode enumerates only the
+(info | reindex_fts | check_fts | gc), `similar` (find-similar
+over the cached dHash pairs: seed mode enumerates only the
 seed's 8 buckets, same pairs as full mode filtered to the seed),
-`doctor` (R18 P0-5 — the same payload as `ae doctor --json`), `fetch`
-(R18 §2.8 — the Commons adapter, + `session`), `session` (P0/P2/R21 —
+`doctor` (the same payload as `ae doctor --json`), `fetch`
+(the Commons adapter, + `session`), `session` (
 the journal: open(+allow_multiple)/note/close/annotate(+event) write;
 list/show(+all)/assets/touched/find/gaps read; strict refs; a
 mid-session relate stamps `relations.source='session'`).

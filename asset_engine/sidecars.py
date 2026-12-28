@@ -6,7 +6,7 @@ tags grouped by namespace, rating, lifecycle, status, relations, work,
 rights, note). Export is a mirror; the DB is source of truth. No import path
 (agents write tags via CLI/MCP). Zero-byte/missing/gone locations skipped.
 
-Conservative options (P2-17): ``dry_run`` counts without writing;
+Conservative options: ``dry_run`` counts without writing;
 ``only_tagged`` skips assets carrying no tags; ``skip_kinds`` drops whole
 kinds (e.g. code/font sidecars with no metadata value).
 

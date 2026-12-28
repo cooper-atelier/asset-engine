@@ -1,7 +1,6 @@
-"""tests/test_round22.py — the R22 round: the six review findings from
-the post-R21 retest (docs/reviews round-22 supplement). N1 gaps filter
-precedence, N2 diverse opt-in stem + also-in-sheet + offset, N3 the
-closed-session seal, N4 ns-prefix idempotence + the real added count,
+"""tests/test_cli_guards.py — CLI guards: gaps filter precedence, the
+diverse opt-in stem + also-in-sheet + offset, the closed-session seal,
+ns-prefix idempotence + the real added count,
 N5 prefix-only ranking/hint + subdrop coverage, N6 diagnosis replaces
 the coverage hint, N7 the exit-2 convention. Everything through the real
 funnels (CLI main, module fns) on the env fixture corpus."""
@@ -32,7 +31,7 @@ def _doc(tmp_path, rel, text):
 # ------------------------------------------------- N1: gaps filter precedence
 
 def test_gaps_project_since_filter_null_purpose(env, capsys):
-    """R22 N1: the sessions-side WHERE needs its parens —
+    """The sessions-side WHERE needs its parens —
     `purpose IS NULL OR purpose='' AND project LIKE ?` binds the filter
     to the empty-string branch only, so every purpose-less session (the
     exact population gaps exists for) bypassed --project/--since."""
@@ -72,7 +71,7 @@ def _dv_pairs(tmp_path, conn, env, n=3):
 
 
 def test_diverse_stem_optin_and_offset(env, tmp_path):
-    """R22 N2: tag+stem folds only with --diverse-stem (a real corpus
+    """Tag+stem folds only with --diverse-stem (a real corpus
     cannot tell same-work crops from a figure series without user
     intent); --diverse + --offset paginates the folded order."""
     conn = env.conn
@@ -95,7 +94,7 @@ def test_diverse_stem_optin_and_offset(env, tmp_path):
 
 
 def test_diverse_also_in_sheet_label(env, tmp_path, capsys):
-    """R22 N2: a folded row renders as `+N also` in the sheet cell —
+    """A folded row renders as `+N also` in the sheet cell —
     'folded, not vanished' holds at the looking layer."""
     conn = env.conn
     _dv_pairs(tmp_path, conn, env, n=2)
@@ -110,7 +109,7 @@ def test_diverse_also_in_sheet_label(env, tmp_path, capsys):
 # ------------------------------------------------- N3: the closed seal
 
 def test_closed_session_guard(env, tmp_path, capsys):
-    """R22 N3: an explicit --session onto a CLOSED session is a post-hoc
+    """An explicit --session onto a CLOSED session is a post-hoc
     append across the seal boundary — error unless --allow-closed; the
     note/annotate verbs are user intent and stay allowed."""
     conn = env.conn
@@ -151,7 +150,7 @@ def test_closed_session_guard(env, tmp_path, capsys):
 # ------------------------------------------------- N4: ns-prefix idempotence
 
 def test_tag_ns_prefix_idempotent(env, tmp_path, capsys):
-    """R22 N4: explicit --ns + an already-prefixed name used to produce
+    """Explicit --ns + an already-prefixed name used to produce
     name='subject:subject:zzz' — the --subject filter then missed it.
     Strip the prefix (idempotent); `added` counts the real delta."""
     conn = env.conn
@@ -176,14 +175,14 @@ def test_tag_ns_prefix_idempotent(env, tmp_path, capsys):
     assert r["added"] == 1
     names = {t["name"] for t in dbmod.tags_of(conn, a)}
     assert "subject:yyy" in names
-    # re-run: the real delta is 0 (R22 N4 counter)
+    # re-run: the real delta is 0 (counter)
     assert imp_mod.tag_bulk_file(conn, str(f))["added"] == 0
 
 
 # ------------------------------------------------- N5: prefix-only ranking
 
 def test_subdrop_under_expand_and_substring(env, tmp_path):
-    """R22 N5: subdrop was collected in exactly one branch (probe-hit,
+    """Subdrop was collected in exactly one branch (probe-hit,
     no synonyms, no substring) — --expand/--substring silently lost the
     demotion + why:substring. Every probe-hit branch collects now."""
     conn = env.conn
@@ -215,7 +214,7 @@ def test_subdrop_under_expand_and_substring(env, tmp_path):
                                      "students notes\n")],
                          root="corpus", to="r22n5")
     fs = env.asset_at("r22n5/students.md")
-    fts_conds, group_parts, like_parts, terms, desc, subdrop = (
+    fts_conds, group_parts, like_parts, terms, desc, subdrop, body_bi = (
         search_mod._query_groups(conn, "students", False, True, False))
     assert subdrop, "the syns branch must collect subdrop"
     rows = search_mod.search(conn, query="students", expand=True, limit=10)
@@ -223,7 +222,7 @@ def test_subdrop_under_expand_and_substring(env, tmp_path):
 
 
 def test_prefix_only_hint(env, tmp_path, capsys):
-    """R22 N5 golden: the no-whole-word shape — the term has prefix hits
+    """Golden: the no-whole-word shape — the term has prefix hits
     but no whole-word hits UNDER THESE FILTERS; the page is prefix
     matches and the hint says so (the Francis/Francisco real-db shape:
     the whole-word book rows drop out under --hero)."""
@@ -246,7 +245,7 @@ def test_prefix_only_hint(env, tmp_path, capsys):
 # ------------------------------------------------- N6: diagnosis replaces advice
 
 def test_diagnosis_suppresses_coverage_hint(env, capsys):
-    """R22 N6: when the filter diagnosis fired, media_hint's zero-row
+    """When the filter diagnosis fired, media_hint's zero-row
     'corpus lacks this subject (fetch externally …)' branch was still
     appended below it — the agent reading the last line went back to
     fetching. Diagnosis replaces, not appends."""
@@ -258,8 +257,10 @@ def test_diagnosis_suppresses_coverage_hint(env, capsys):
     assert not any("fetch externally" in h for h in resp["hints"]), \
         resp["hints"]
     # the control: no diagnosis (no narrowing filter) -> the coverage
-    # advice stands
-    resp = search_mod.search_response(conn, query="椭圆zzzqqq")
+    # advice stands. The control term must miss EVERY tier — a mixed
+    # term like 椭圆zzzqqq now matches via its CJK bigram (the body
+    # index's OR model), so the nonsense has to be pure.
+    resp = search_mod.search_response(conn, query="玫瑰窗")
     assert resp["rows"] == []
     assert any("fetch externally" in h for h in resp["hints"])
 
@@ -267,7 +268,7 @@ def test_diagnosis_suppresses_coverage_hint(env, capsys):
 # ------------------------------------- verification find: the db-exists guard
 
 def test_missing_db_path_errors(env, tmp_path, monkeypatch, capsys):
-    """R22 (verification find): sqlite CREATES a missing file on connect
+    """: sqlite CREATES a missing file on connect
     — a typo'd --db or a stale AE_DB silently became an empty 0-asset db
     (the 0-rows-incident family the config path already guards). Only
     `ae init` creates. Found for real: a lingering AE_DB from a copy
@@ -280,8 +281,10 @@ def test_missing_db_path_errors(env, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("AE_DB", missing)
     assert cli_mod.main(["stats", "--json"]) == 2
     capsys.readouterr()
-    # init still creates
-    assert cli_mod.main(["init", "--db", missing, "--json"]) == 0
+    # init still creates (--no-save-config: the session fixture already
+    # isolates XDG; the flag keeps this test honest without it)
+    assert cli_mod.main(["init", "--db", missing, "--no-save-config",
+                         "--json"]) == 0
     capsys.readouterr()
     assert os.path.exists(missing)
     # and the existing db is untouched by the guard
@@ -291,7 +294,7 @@ def test_missing_db_path_errors(env, tmp_path, monkeypatch, capsys):
 # ------------------------------------------------- N7: exit codes
 
 def test_exit_codes_unified(env, tmp_path, capsys):
-    """R22 N7: session/tag-side errors followed main()'s ValueError ->
+    """Session/tag-side errors followed main()'s ValueError ->
     exit 2 convention instead of SystemExit's 1."""
     dbp = _db(env)
     assert cli_mod.main(["session", "close", "999", "--json",
@@ -303,3 +306,16 @@ def test_exit_codes_unified(env, tmp_path, capsys):
     bad.write_text("not json\n", encoding="utf-8")
     assert cli_mod.main(["tag", "bulk", "--from-file", str(bad),
                          "--db", dbp]) == 2
+
+
+def test_config_dir_isolated_from_real_home():
+    """Guard: the conftest session fixture keeps config_dir()
+    inside pytest's tmp — if this fails, an init-writing test is
+    silently poisoning the real ~/.config/asset-engine/config again
+    (the round-6 wrong-DB class: every command warns, every --json
+    carries `warnings`, and a temp db WITH assets silently wins)."""
+    import tempfile
+    from asset_engine import rules
+    cfg = rules.config_dir()
+    assert "pytest" in cfg or os.path.realpath(cfg).startswith(
+        os.path.realpath(tempfile.gettempdir())), cfg

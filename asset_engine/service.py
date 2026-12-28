@@ -1,0 +1,177 @@
+"""asset_engine/service.py — the payload builders shared by CLI and MCP.
+
+The surfaces stay thin: cli.py parses argparse, mcp.py speaks JSON-RPC,
+and the payload construction — the db identity, the config helpers, the
+doctor report, the search response — lives here. The layering rule
+(``tests/test_layering.py``): mcp.py imports the service, never the
+cli's privates.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sqlite3
+
+from . import db as dbmod
+from . import rules as rules_mod
+from . import search as search_mod
+from . import session as session_mod
+
+# The resolved db identity, set by the cli's _open_db: db_path,
+# db_source, warnings (config-db soft warnings), conn. Both surfaces
+# read it — the server shares the process, so it is always current.
+IDENTITY: dict = {}
+
+
+def identity_warnings() -> list[str]:
+    return list(IDENTITY.get("warnings") or [])
+
+
+def config_path() -> str:
+    """XDG_CONFIG_HOME-aware config location (rules.config_dir)."""
+    return os.path.join(rules_mod.config_dir(), "config")
+
+
+def read_config_db() -> tuple[str | None, str]:
+    """(absolute db path, config path) from the config file."""
+    cfg = config_path()
+    if not os.path.exists(cfg):
+        return None, cfg
+    try:
+        with open(cfg, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("db") and "=" in line:
+                    v = line.split("=", 1)[1].strip()
+                    if v:
+                        # Hand-written (or older) configs may hold a
+                        # relative path — it is cwd-dependent, so normalise
+                        # at read time as well as at save time.
+                        return os.path.abspath(os.path.expanduser(v)), cfg
+    except OSError:
+        pass
+    return None, cfg
+
+
+def search_payload(conn: sqlite3.Connection, **filters) -> dict:
+    """The search response as ONE shape for both surfaces:
+    search_response + db identity + the slow-query ms + the config-db
+    warnings after the identity hint."""
+    stats: dict = {}
+    resp = search_mod.search_response(conn, stats=stats, **filters)
+    resp["db_path"] = conn.execute("PRAGMA database_list").fetchone()[2]
+    resp["assets"] = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+    resp["ms"] = stats.get("ms")
+    w = identity_warnings()
+    if w:
+        resp["hints"][1:1] = w
+    return resp
+
+
+def vocabulary_coverage(conn: sqlite3.Connection) -> dict:
+    """Which vocabulary terms have 0 hits in THIS db — the
+    report-synonyms count, shared by `ae report synonyms` and
+    `ae doctor` (the zero-cost half of the rule externalization: a
+    topic/synonym vocabulary the corpus never touches is visible
+    without a second command)."""
+    terms: set[str] = set()
+    for k, vs in rules_mod.synonyms().items():
+        terms.add(k)
+        terms.update(vs)
+    dead = []
+    for t in sorted(terms):
+        pat = "%" + search_mod.like_escape(t) + "%"
+        hit = (conn.execute(
+                   "SELECT 1 FROM locations WHERE path LIKE ? "
+                   "ESCAPE '\\' LIMIT 1", (pat,)).fetchone()
+               or conn.execute(
+                   "SELECT 1 FROM texts WHERE body LIKE ? ESCAPE '\\' "
+                   "LIMIT 1", (pat,)).fetchone()
+               or conn.execute(
+                   "SELECT 1 FROM tags t JOIN asset_tags at2 "
+                   "ON at2.tag_id=t.tag_id WHERE t.name LIKE ? "
+                   "ESCAPE '\\' OR t.norm LIKE ? ESCAPE '\\' LIMIT 1",
+                   (pat, pat)).fetchone())
+        if not hit:
+            dead.append(t)
+    # Topic rules: zero path hits across the primary locations
+    paths = [r[0] for r in conn.execute(
+        "SELECT path FROM locations WHERE is_primary=1")]
+    zero_topics = []
+    for name, rx in rules_mod.topic_rules():
+        if not any(rx.search(p) for p in paths):
+            zero_topics.append(name)
+    return {"terms_total": len(terms), "dead_terms": dead,
+            "topics_total": len(rules_mod.topic_rules()),
+            "zero_topics": zero_topics,
+            "profile": rules_mod.profile_path()}
+
+
+def _cand_count(p: str):
+    try:
+        c = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+        try:
+            return c.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+        finally:
+            c.close()
+    except (sqlite3.Error, OSError):
+        return None
+
+
+def doctor_payload(conn: sqlite3.Connection) -> dict:
+    """The doctor report as a plain dict — the CLI `ae doctor --json`
+    and the MCP `doctor` tool share it verbatim."""
+    cfgp = config_path()
+    cfg_text = None
+    if os.path.exists(cfgp):
+        try:
+            with open(cfgp, encoding="utf-8") as f:
+                cfg_text = f.read().strip()
+        except OSError:
+            cfg_text = None
+    roots = []
+    for r in conn.execute(
+            "SELECT root_id, name, path FROM roots ORDER BY root_id"):
+        n = conn.execute("SELECT COUNT(*) FROM locations WHERE root_id=?",
+                         (r["root_id"],)).fetchone()[0]
+        roots.append({"root_id": r["root_id"], "name": r["name"],
+                      "path": r["path"], "locations": n})
+    assets = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+    locations = conn.execute("SELECT COUNT(*) FROM locations").fetchone()[0]
+    curated = conn.execute(
+        f"SELECT COUNT(*) FROM assets a WHERE {search_mod._CURATED_COND}"
+    ).fetchone()[0]
+    checkout = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    # Db candidates — which path each resolution source names
+    # and how many assets it holds (the temp-db incident class: "which
+    # db am I in" should never need a second command to answer)
+    cands: list[dict] = []
+    seen: set[str] = set()
+    for src_name, p in (("AE_DB", os.environ.get("AE_DB")),
+                        ("config", read_config_db()[0]),
+                        ("checkout", os.path.join(checkout, "data", "assets.db"))):
+        if p and os.path.realpath(p) not in seen:
+            seen.add(os.path.realpath(p))
+            cands.append({"source": src_name, "path": p,
+                          "assets": _cand_count(p)})
+    return {
+        "db_path": IDENTITY.get("db_path"),
+        "db_source": IDENTITY.get("db_source"),
+        "db_candidates": cands,
+        "schema_version": dbmod.SCHEMA_VERSION,
+        "assets": assets,
+        "locations": locations,
+        "curated": curated,
+        "curated_coverage_pct": round(100.0 * curated / assets, 1) if assets else None,
+        "roots": roots,
+        "fts_drift": dbmod.check_fts(conn),
+        "last_seen": conn.execute(
+            "SELECT MAX(last_seen) FROM assets").fetchone()[0],
+        "config": {"path": cfgp, "exists": os.path.exists(cfgp),
+                   "content": cfg_text},
+        "shim": {"ae_on_path": shutil.which("ae"),
+                 "checkout_bin": os.path.join(checkout, "bin", "ae")},
+        "session": session_mod.journal_stats(conn),
+        "vocabulary": vocabulary_coverage(conn),
+    }

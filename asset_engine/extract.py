@@ -116,7 +116,7 @@ def mp4_duration_ms(path: str) -> int | None:
 def mp3_duration_ms(path: str) -> int | None:
     """Frame-header walk after ID3v2 skip. Counts every frame, so VBR files
     are exact (duration = frames * samples_per_frame / sample_rate); no
-    Xing/VBRI needed. P2-13."""
+    Xing/VBRI needed."""
     try:
         with open(path, "rb") as f:
             head = f.read(10)
@@ -170,7 +170,7 @@ def mp3_duration_ms(path: str) -> int | None:
 
 
 def wav_duration_ms(path: str) -> int | None:
-    """RIFF walk: fmt 'nAvgBytesPerSec' + data chunk size. P2-13."""
+    """RIFF walk: fmt 'nAvgBytesPerSec' + data chunk size."""
     try:
         with open(path, "rb") as f:
             hdr = f.read(12)
@@ -203,7 +203,7 @@ def wav_duration_ms(path: str) -> int | None:
 
 
 def flac_duration_ms(path: str) -> int | None:
-    """STREAMINFO total-samples field (A-7). R6-2: the sample rate is **20
+    """STREAMINFO total-samples field (A-7). the sample rate is **20
     bits** — ``si[10:13] >> 4``; the old ``si[10:14] >> 4`` grabbed 28 bits
     (rate + channels + bps) and turned a real 2 s file into 7 ms. The old
     ``(max_block-1)*min_block`` fallback was dimensionally wrong and
@@ -242,7 +242,7 @@ def _ogg_page_end(buf: bytes, off: int) -> int | None:
 
 def ogg_duration_ms(path: str) -> int | None:
     """Identification header (vorbis sample rate, or OpusHead pre-skip on the
-    48 kHz grid) + the last page's granule position. R6-6: reads a head
+    48 kHz grid) + the last page's granule position. reads a head
     window and a tail window only — the old whole-file read blew up on
     hundred-MB audio. Opus duration = (last_granule - pre_skip) / 48000."""
     try:
@@ -300,7 +300,7 @@ def ogg_duration_ms(path: str) -> int | None:
 
 def midi_smf(path: str) -> dict:
     """Standard MIDI File walk (A-6): FF 01/02/03/05 text events -> text_body;
-    max end-of-track tick + tempo-map accumulation -> duration_ms (R6-7)."""
+    max end-of-track tick + tempo-map accumulation -> duration_ms."""
     out: dict = {}
     try:
         with open(path, "rb") as f:
@@ -314,7 +314,7 @@ def midi_smf(path: str) -> dict:
     if division & 0x8000:
         division = 0  # SMPTE timecode — unsupported
     texts: list[str] = []
-    tempo_events: list[tuple[int, int]] = []  # (tick, tempo µs/quarter) — R6-7
+    tempo_events: list[tuple[int, int]] = []  # (tick, tempo µs/quarter)
     max_tick = 0
     pos = 14
     for _ in range(ntrks):
@@ -376,7 +376,7 @@ def midi_smf(path: str) -> dict:
             break  # truncated track — keep what we have
         pos = end
     if division and max_tick:
-        # R6-7: accumulate Δticks × tempo between tempo changes (the old
+        # Accumulate Δticks × tempo between tempo changes (the old
         # "last tempo × all ticks" drifted on pieces with tempo maps:
         # 480 ticks @500000 + 480 @250000 @480dpi read 500 ms instead of 750).
         tempo_events.sort()
@@ -396,7 +396,7 @@ def midi_smf(path: str) -> dict:
 
 
 _SVG_ROOT_RE = re.compile(r"<svg\b[^>]*>", re.I)
-# R6-1: both quotes (single + double) and an optional ``px`` suffix, with the
+# Both quotes (single + double) and an optional ``px`` suffix, with the
 # closing quote REQUIRED — the old ``(?![%a-z])`` lookahead backtracked a digit
 # instead of failing, so ``width="100%"`` yielded 10 and ``width="240px"``
 # yielded 24. Now ``%``/``pt``/``em``/… simply don't match → viewBox fallback.
@@ -438,7 +438,7 @@ def svg_dims(path: str) -> dict:
 
 def ipynb_cells(path: str) -> dict:
     """Notebook JSON -> cells[].source joined (A-2). v4 ``cells[]`` or v3
-    ``worksheets[].cells[]`` (R6-4)."""
+    ``worksheets[].cells[]``."""
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             nb = json.load(f)
@@ -538,7 +538,7 @@ def extract_asset(conn: sqlite3.Connection, asset_id: int, abspath: str,
                 res = fn(abspath) or {}
                 ran_ok = True
             except Exception as e:
-                # R6-3: surface extractor failures (the old bare except
+                # Surface extractor failures (the old bare except
                 # swallowed them silently — formats.d/README.md claimed
                 # `unreadable` counting). A file that parses but fails
                 # extraction is not unreadable: it lands in meta.extract.error.
@@ -596,7 +596,7 @@ def extract_asset(conn: sqlite3.Connection, asset_id: int, abspath: str,
             meta.setdefault("extract", {}).update(extract_meta)
         ex = meta.get("extract")
         if ran_ok and isinstance(ex, dict) and "error" in ex:
-            # R6-3: a clean re-run (e.g. --reextract after fixing a drop-in)
+            # A clean re-run (e.g. --reextract after fixing a drop-in)
             # clears the stale error marker — keyed off ran_ok, not the else
             # branch, because this run may also write fresh extract keys
             ex.pop("error")

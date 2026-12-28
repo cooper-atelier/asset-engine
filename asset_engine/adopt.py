@@ -56,12 +56,12 @@ def adopt_manifest(conn: sqlite3.Connection, path: str) -> dict:
             try:
                 row = json.loads(line)
             except ValueError:
-                bad_lines += 1  # P2-20: one bad line must not kill the batch
+                bad_lines += 1  # One bad line must not kill the batch
                 if len(bad_samples) < 5:
                     bad_samples.append(lineno)
                 continue
             if not isinstance(row, dict):
-                # R11-1: a bare string/list line used to crash the batch
+                # A bare string/list line used to crash the batch
                 # (AttributeError on .get)
                 bad_lines += 1
                 if len(bad_samples) < 5:
@@ -84,7 +84,7 @@ def adopt_manifest(conn: sqlite3.Connection, path: str) -> dict:
                         if asset_id:
                             break
             if asset_id is None:
-                # R11-2: manifests that carry no sha/path the roots can
+                # Manifests that carry no sha/path the roots can
                 # resolve — try source_asset_id / id against the manifest_id
                 # the assets_lib manifest adoption recorded in meta
                 for key in ("source_asset_id", "id"):
@@ -110,8 +110,8 @@ def adopt_manifest(conn: sqlite3.Connection, path: str) -> dict:
     if touched:
         from . import search as search_mod
 
-        search_mod.refresh_fts(conn, touched)  # P0-6
-        # R15-1: refresh runs AFTER the commit above, so the FTS writes
+        search_mod.refresh_fts(conn, touched)
+        # Refresh runs AFTER the commit above, so the FTS writes
         # need their own commit — without it the CLI's connection close
         # rolled them back and the index drifted from asset_tags/texts.
         conn.commit()
@@ -146,7 +146,7 @@ def works_add(conn: sqlite3.Connection, title: str, kind: str = "project",
 
 
 def _adopt_row(conn: sqlite3.Connection, asset_id: int, row: dict) -> None:
-    # COALESCE everywhere (R11-2 follow-up): a SPARSE manifest (description
+    # COALESCE everywhere: a SPARSE manifest (description
     # layer only, no facet fields) must not NULL out the facets a fuller
     # manifest/classify had set — manifest wins where present, existing
     # value survives where the row is silent. (A real description-only
@@ -194,7 +194,7 @@ def _adopt_row(conn: sqlite3.Connection, asset_id: int, row: dict) -> None:
         meta = {}
     if row.get("id"):
         meta["manifest_id"] = row["id"]
-    # R12-4/D6: the description layer — title/description/suggested_use
+    # The description layer — title/description/suggested_use
     # become searchable text. Written to texts.body only when the body is
     # empty (never clobbers extracted text); always recorded in
     # meta.manifest_desc. refresh_fts runs after the batch (touched set).

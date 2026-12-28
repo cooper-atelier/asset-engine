@@ -1,4 +1,4 @@
-"""``ae fetch`` — the optional external adapter (R18 §2.8, agent feedback
+"""``ae fetch`` — the optional external adapter (agent feedback
 ④/⑧).
 
 One source (Wikimedia Commons), image search → download at a standard
@@ -263,7 +263,7 @@ def fetch(conn, query: str, *, source: str = "commons", limit: int = 10,
 
     # name -> Commons item, so the import result maps back to rights.
     # already_present entries have dest=None but keep their src — match
-    # on either so a re-fetch still reports the assets (R18 polish).
+    # on either so a re-fetch still reports the assets.
     by_name = {os.path.basename(d["path"]): (it, d)
                for it, d in zip(items, downloaded)}
     result = importer_mod.import_paths(

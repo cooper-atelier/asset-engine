@@ -51,13 +51,6 @@ PREVIEW_RE = re.compile(
 )
 
 
-def classify_topic(rel: str) -> str:
-    for topic, rx in TOPIC_RULES:
-        if rx.search(rel):
-            return topic
-    return "other"
-
-
 def project_slug(key: str) -> str:
     s = key.replace("/", "__").replace("\\", "__")
     s = re.sub(r"\s+", "_", s)
@@ -86,7 +79,7 @@ def doc_kind(rel: str) -> str:
     return "notes"
 
 
-# ------------------------------------------------------------------ synonym table (--expand, R12-2/D2)
+# ------------------------------------------------------------------ synonym table (--expand)
 # Editable CN/EN starter kit: search --expand ORs each query term against
 # its alias targets (tag_aliases) + these synonyms, bidirectionally. Keep
 # it small and corpus-shaped — this is a bridge for the common creative
@@ -126,7 +119,7 @@ SYNONYMS: dict[str, list[str]] = {
     "Abelard": ["阿贝拉尔", "eloise", "sic et non"],
     "bull": ["bulla", "seal", "papal"],
     "school": ["scola", "schola", "academy"],
-    # R21 P2-2: scolastic/studentes measured 0 hits against a real corpus
+    # Scolastic/studentes measured 0 hits against a real corpus
     # (ae report synonyms lists the dead); the plural stem rule covers
     # students -> student (991 hits)
     "student": ["scholastic", "scholastica", "scholar"],
@@ -135,7 +128,7 @@ SYNONYMS: dict[str, list[str]] = {
 
 
 def config_dir() -> str:
-    """R18 P0-1: XDG_CONFIG_HOME first — tests/containers/CI can isolate
+    """XDG_CONFIG_HOME first — tests/containers/CI can isolate
     the config (and synonyms) without touching the real $HOME."""
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
         os.path.expanduser("~"), ".config")
@@ -161,6 +154,136 @@ def synonyms() -> dict[str, list[str]]:
                 merged.setdefault(k, []).extend(
                     str(v) for v in vs if isinstance(v, str))
     return merged
+
+
+# ------------------------------------------------------------------ profile (profile.toml)
+# The corpus-shaped rule sets (TOPIC_RULES's 行间读天/Platos-Ghost, the
+# fig/zh/media dir conventions, the hero kinds) ship as the DEFAULT
+# profile; a profile.toml EXTENDS them (never replaces — the built-ins
+# keep priority). Selected by --profile or AE_PROFILE, resolved once at
+# startup. Schema errors carry the file and the line tomllib reports.
+
+_PROFILE_PATH: str | None = None
+_PROFILE: dict | None = None
+_TOPIC_RULES_CACHE: list | None = None
+
+
+def set_profile(path: str | None) -> None:
+    """Point the rule sets at a profile.toml (None = built-ins only).
+    Resets the caches — called once per process (cli main / MCP)."""
+    global _PROFILE_PATH, _PROFILE, _TOPIC_RULES_CACHE
+    _PROFILE_PATH = path or None
+    _PROFILE = None
+    _TOPIC_RULES_CACHE = None
+
+
+def profile_path() -> str | None:
+    return _PROFILE_PATH
+
+
+def profile() -> dict:
+    """The loaded profile (cached; {} without a profile file).
+    Sections: [topics] name = regex-or-keyword-list, [dirs] name =
+    [dir-names…], [hero] kinds = [kind…]."""
+    global _PROFILE
+    if _PROFILE is not None:
+        return _PROFILE
+    if not _PROFILE_PATH:
+        _PROFILE = {}
+        return _PROFILE
+    import tomllib
+    p = os.path.expanduser(_PROFILE_PATH)
+    if not os.path.exists(p):
+        raise ValueError(f"profile: {p} does not exist")
+    try:
+        with open(p, "rb") as f:
+            data = tomllib.load(f)
+    except tomllib.TOMLDecodeError as e:
+        raise ValueError(f"profile {p}: {e}") from e
+    except OSError as e:
+        raise ValueError(f"profile {p}: {e}") from e
+    _validate_profile(p, data)
+    _PROFILE = data
+    return data
+
+
+def _validate_profile(p: str, data: dict) -> None:
+    allowed = {"topics", "dirs", "hero"}
+    for k in data:
+        if k not in allowed:
+            raise ValueError(
+                f"profile {p}: unknown section [{k}] "
+                f"(known: {', '.join(sorted(allowed))})")
+    topics = data.get("topics", {})
+    if not isinstance(topics, dict):
+        raise ValueError(f"profile {p}: [topics] must be a table of "
+                         f"name = pattern")
+    for k, v in topics.items():
+        if isinstance(v, str):
+            continue
+        if isinstance(v, list) and all(isinstance(x, str) for x in v):
+            continue
+        raise ValueError(f"profile {p}: [topics] {k!r} must be a regex "
+                         f"string or a list of strings")
+    dirs = data.get("dirs", {})
+    if not isinstance(dirs, dict):
+        raise ValueError(f"profile {p}: [dirs] must be a table of "
+                         f"name = [dir-names]")
+    for k, v in dirs.items():
+        if not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
+            raise ValueError(f"profile {p}: [dirs] {k!r} must be a list "
+                             f"of directory names")
+    hero = data.get("hero", {})
+    if not isinstance(hero, dict):
+        raise ValueError(f"profile {p}: [hero] must be a table")
+    kinds = hero.get("kinds", [])
+    if not (isinstance(kinds, list) and all(isinstance(x, str) for x in kinds)):
+        raise ValueError(f"profile {p}: [hero] kinds must be a list")
+
+
+def topic_rules() -> list:
+    """Built-in TOPIC_RULES + the profile's [topics] appended (a
+    profile topic fires only when no built-in matched). Cached."""
+    global _TOPIC_RULES_CACHE
+    if _TOPIC_RULES_CACHE is None:
+        merged = list(TOPIC_RULES)
+        for name, val in profile().get("topics", {}).items():
+            pat = val if isinstance(val, str) else "|".join(
+                re.escape(x) for x in val)
+            merged.append((name, re.compile(pat, re.I)))
+        _TOPIC_RULES_CACHE = merged
+    return _TOPIC_RULES_CACHE
+
+
+def classify_topic(rel: str) -> str:
+    for topic, rx in topic_rules():
+        if rx.search(rel):
+            return topic
+    return "other"
+
+
+def _merge_dirs(builtin: tuple | set, key: str) -> tuple:
+    extra = profile().get("dirs", {}).get(key, [])
+    return tuple(dict.fromkeys(list(builtin) + [str(x) for x in extra]))
+
+
+def render_dirs() -> tuple:
+    return _merge_dirs(("media/videos/", "partial_movie_files/"), "render")
+
+
+def figure_dirs() -> tuple:
+    return _merge_dirs(("fig", "figs"), "figures")
+
+
+def zh_dirs() -> tuple:
+    return _merge_dirs(tuple(sorted(ZH_DIRS)), "translation")
+
+
+def hero_kinds() -> tuple:
+    """The hero preset kinds — built-ins + the profile's [hero]."""
+    extra = profile().get("hero", {}).get("kinds", [])
+    return tuple(dict.fromkeys(
+        list(("photo", "plate", "vector")) + [str(x) for x in extra]))
 
 
 # ------------------------------------------------------------------ engine extension maps
@@ -215,11 +338,11 @@ def category_for(root_name: str, relpath: str, ext: str, abspath: str | None = N
     low = "/" + relpath.lower()
 
     # 1. manim render caches (the 7,109-mp4 mass)
-    if "media/videos/" in low or "partial_movie_files/" in low:
+    if any(d in low for d in render_dirs()):
         return "animations", "render"
 
     # 2. figure trees
-    if any(p in ("fig", "figs") for p in parts[:-1]):
+    if any(p in figure_dirs() for p in parts[:-1]):
         if ext in VECTOR_EXTS:
             return "svg", "svg-diagram"
         if PREVIEW_RE.search(base):
@@ -229,7 +352,7 @@ def category_for(root_name: str, relpath: str, ext: str, abspath: str | None = N
         return "figures", "figure"
 
     # 3. translations (zh dirs / _zh suffixes)
-    if any(p in ZH_DIRS for p in parts[:-1]) or TRANSLATION_SUFFIX_RE.search(base):
+    if any(p in zh_dirs() for p in parts[:-1]) or TRANSLATION_SUFFIX_RE.search(base):
         return "docs", "translation"
 
     # 4. root-level ebooks (loose books at corpus root)

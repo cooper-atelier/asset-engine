@@ -158,7 +158,7 @@ def test_note_annotate_gaps(env, tmp_path):
     sess_mod.annotate_session(conn, None, purpose="the rose-window chapter")
     g2 = sess_mod.gaps(conn)
     assert g2["sessions"] == []  # purpose filled
-    # R21 P0-3: annotate backfills — the event-level gap closes with the
+    # Annotate backfills — the event-level gap closes with the
     # session's (the old assertion pinned "unrepairable" as the contract)
     assert g2["events_without_purpose"] == 0
     data = sess_mod.show(conn, None)
@@ -206,7 +206,7 @@ def test_touched(env, tmp_path):
 def test_uid_shape():
     uids = [sess_mod.new_uid() for _ in range(20)]
     assert len(set(uids)) == 20
-    assert all(len(u) == 13 for u in uids)
+    assert all(len(u) == 15 for u in uids)
     alphabet = set(sess_mod._ALPHABET)
     assert all(set(u) <= alphabet for u in uids)
 
@@ -330,7 +330,7 @@ def test_find_cli_and_mcp(env, capsys):
 
 
 def test_relate_mid_session(env, capsys):
-    """P2: a relate made while a session is active is stamped
+    """A relate made while a session is active is stamped
     source='session' (SOURCE_RANK) and journaled note/relate carrying the
     session identity; without a session it stays manual and silent."""
     conn = env.conn
@@ -375,10 +375,10 @@ def test_relate_mid_session(env, capsys):
                         (a, c)).fetchone()["source"] == "session"
     assert len(_events(conn)) == 2
 
-# ------------------------------------------------- R21: strict refs, guards, gaps
+# ------------------------------------------------- strict refs, guards, gaps
 
 def test_strict_session_ref(env):
-    """R21 P0-1: an explicit ref that does not resolve is an ERROR —
+    """An explicit ref that does not resolve is an ERROR —
     `close 999` used to fall through to the active session and seal
     provenance on the wrong boundary, exit 0 and all."""
     conn = env.conn
@@ -399,7 +399,7 @@ def test_strict_ref_cli(env, capsys):
     assert cli_mod.main(["session", "open", "--project", "/w/cli",
                          "--purpose", "p", "--json", "--db", dbp]) == 0
     uid = json.loads(capsys.readouterr().out)["session_uid"]
-    # R22 N7: session-side errors follow main()'s exit-2 convention
+    # Session-side errors follow main()'s exit-2 convention
     assert cli_mod.main(["session", "close", "999", "--json",
                          "--db", dbp]) == 2
     assert cli_mod.main(["session", "show", "999", "--json",
@@ -413,7 +413,7 @@ def test_strict_ref_cli(env, capsys):
 
 
 def test_duplicate_open_guard(env):
-    """R21 P0-2: a second open for a project with one open is a forgotten
+    """A second open for a project with one open is a forgotten
     close — guard it; --allow-multiple is the parallel-agent escape."""
     conn = env.conn
     s1 = sess_mod.open_session(conn, project="/w/proj", purpose="first")
@@ -428,7 +428,7 @@ def test_duplicate_open_guard(env):
 
 
 def test_import_session_flag(env, tmp_path):
-    """R21 P0-2: --session pins the journal target — parallel agents
+    """--session pins the journal target — parallel agents
     disambiguate without racing the newest-open fallback."""
     conn = env.conn
     s1 = sess_mod.open_session(conn, project="/w/a", purpose="slot one")
@@ -440,13 +440,13 @@ def test_import_session_flag(env, tmp_path):
     dep = [e for e in _events(conn) if e["kind"] == "deposit"]
     assert len(dep) == 1
     assert dep[0]["session_id"] == s1["session_id"]   # not s2 (newest)
-    # R21 P0-3: the session's purpose inherits (marked)
+    # The session's purpose inherits (marked)
     assert dep[0]["purpose_note"] == "slot one"
     assert json.loads(dep[0]["detail"])["purpose_inherited"] is True
 
 
 def test_gaps_event_detail_and_repair(env, tmp_path):
-    """R21 P0-3: gaps lists the EVENTS (with the repair command), and
+    """Gaps lists the EVENTS (with the repair command), and
     annotate --event closes one."""
     conn = env.conn
     src = _new_file(tmp_path, "gap.md", "g\n")
@@ -463,7 +463,7 @@ def test_gaps_event_detail_and_repair(env, tmp_path):
 
 
 def test_purpose_inheritance(env, tmp_path):
-    """R21 P0-3: a deposit without --purpose inherits the session's,
+    """A deposit without --purpose inherits the session's,
     marked purpose_inherited — one forgotten flag no longer opens a
     permanent gap."""
     conn = env.conn
@@ -476,7 +476,7 @@ def test_purpose_inheritance(env, tmp_path):
 
 
 def test_show_hides_reads(env, tmp_path):
-    """R21 P2-4: the timeline is deposits and extracts — reads hide
+    """The timeline is deposits and extracts — reads hide
     unless --all."""
     conn = env.conn
     sess_mod.open_session(conn, project="/w/r")
