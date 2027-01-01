@@ -45,10 +45,21 @@ def _tracked() -> list[Path]:
     if p.suffix in (".md", ".py", ".toml")
 ])
 def test_no_dangling_docs_refs(rel):
+    """A tracked file citing `docs/...` must cite a path the SHIPPED tree
+    carries: missing on disk, or present only in the local (ignored)
+    docs/ — the CI clone has no docs/, and a fresh checkout would dangle
+    (the round-26 CI catch: recommend.py's docstring cited the local
+    design doc)."""
     text = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
-    missing = sorted({m for m in DOC_REF.findall(text)
-                      if not (ROOT / m).exists()})
-    assert not missing, f"{rel}: dangling docs refs {missing}"
+    tracked = {p.relative_to(ROOT).as_posix() for p in _tracked()}
+    bad = []
+    for m in sorted(set(DOC_REF.findall(text))):
+        p = ROOT / m
+        if not p.exists():
+            bad.append(m)
+        elif m not in tracked:
+            bad.append(f"{m} (untracked — shipped tree dangles)")
+    assert not bad, f"{rel}: dangling docs refs {bad}"
 
 
 @pytest.mark.parametrize("rel", [

@@ -1,6 +1,7 @@
 """The recommendation ladder — route + R0 + house render + events.
 
-Decision 0011 / `docs/design/recommendation-architecture.md`: one pluggable
+Decision 0011 (the design doc lives local under docs/design/ — the
+shipped tree carries no docs/): one pluggable
 function ``score(state, candidates) -> ranked + confidence`` behind
 ``ae recommend`` / MCP ``recommend``. Four rungs, one contract: R0 (rules,
 always available, the control arm), v0 (zero-shot StartLux-4B letter readout),
