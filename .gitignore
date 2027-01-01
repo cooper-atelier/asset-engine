@@ -1,6 +1,8 @@
 # --- engine data & env ---
 data/
 .venv/
+# --- recommendation model (weights never vendored; CC BY-NC terms) ---
+models/
 __pycache__/
 *.egg-info/
 .pytest_cache/

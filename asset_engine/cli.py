@@ -24,6 +24,7 @@ from . import exporting as exporting_mod
 from . import fetch as fetch_mod
 from . import importer as importer_mod
 from . import near as near_mod
+from . import recommend as recommend_mod
 from . import session as session_mod
 from . import okf as okf_mod
 from . import optimize as optimize_mod
@@ -485,6 +486,72 @@ def _cmd_search(conn, args) -> int:
     return 0
 
 
+def _cmd_recommend(conn, args) -> int:
+    """The ladder's call surface: engine recall → R0 → house render →
+    letter readout (when routed) → recommend event (when a session is
+    open). The table prints the served order; letters ride the event's
+    cand_order (seeded shuffle — position-bias control)."""
+    filters: dict = {}
+    for key in ("kind", "tags", "media", "hero", "curated", "license",
+                "publishable", "expand"):
+        v = getattr(args, key, None)
+        if v not in (None, False, [], {}):
+            filters[key] = v
+    if getattr(args, "any", False):
+        filters["any_"] = True
+    out = recommend_mod.recommend(
+        conn, args.query, k=args.k, model=args.model,
+        session=args.session, project=args.project,
+        exclude=args.exclude, explore=args.explore, seed=args.seed,
+        filters=filters or None)
+    if args.json:
+        _out(args, out)
+        return 0
+    print(f"route     {out['model']}  ({out['reason']})")
+    print(f"event     {out['event_id'] or '(no session — not journaled)'}"
+          f"   seed {out['seed']}   profile {out['profile_src']}"
+          f"   ms {out['ms']}"
+          + (f"   tokens {out['tokens']}" if out.get("tokens") else ""))
+    if out.get("none_probability") is not None:
+        print(f"none      {out['none_probability']:.3f}"
+              + ("  [abstain]" if out["abstain"] else ""))
+    rows = []
+    for r in out["rows"]:
+        rows.append({"#": r["rank"], "letter": r["letter"],
+                     "id": r["asset_id"], "kind": r.get("kind") or "",
+                     "name": (r.get("name") or "")[:36],
+                     "r0": r.get("r0"), "p": r.get("p"),
+                     "why": ",".join((r.get("why") or [])[:2])})
+    print(_table(rows, ["#", "letter", "id", "kind", "name", "r0", "p",
+                        "why"]))
+    for h in out.get("hints", []):
+        print(f"hint: {h}")
+    return 0
+
+
+def _cmd_model(conn, args) -> int:
+    """The ladder's model state: discovery, the letter-id pin, the
+    router's decision and the counters behind it."""
+    rs = service.recommend_state(conn)
+    if args.json:
+        _out(args, rs)
+        return 0
+    md = rs.get("model_dir")
+    print(f"model     {md or '(none)'}"
+          + ("  [installed]" if rs.get("installed") else "  [not found]"))
+    print(f"kernel    {rs.get('kernel') or '(none)'}"
+          f"   venv {recommend_mod.venv_python() or '(none)'}"
+          f"   server {rs.get('server') or '(none)'}")
+    print(f"letters   {'pinned (26)' if rs.get('letter_ids_pinned') else 'UNPINNED'}"
+          f"   render_ver {rs.get('render_ver')}")
+    rt = rs.get("route") or {}
+    c = rs.get("counts") or {}
+    print(f"route     {rt.get('model', '?')} ({rt.get('reason', '?')})"
+          f"   resolved {c.get('resolved', 0)}/{recommend_mod.TRAIN_MIN}"
+          f"   shared {c.get('shared', 0)}")
+    return 0
+
+
 def _cmd_doctor(conn, args) -> int:
     """One command that answers "which db am I in, is it
     healthy, and what does the environment look like" — the incident a
@@ -519,6 +586,13 @@ def _cmd_doctor(conn, args) -> int:
           f"  {sj.get('events', 0)} events"
           + (f"  active {sj['active']}" if sj.get("active") else "")
           + "   [resolution: explicit > AE_SESSION > newest open]")
+    rs = out.get("recommend") or {}
+    rt = rs.get("route") or {}
+    rc = rs.get("counts") or {}
+    print(f"route     {rt.get('model', '?')} ({rt.get('reason', '?')})"
+          f"   model {rs.get('model_dir') or '(none)'}"
+          + ("  [pinned]" if rs.get("letter_ids_pinned") else "")
+          + f"   resolved {rc.get('resolved', 0)}/{recommend_mod.TRAIN_MIN}")
     for c in out.get("db_candidates") or []:
         print(f"db cand   {c['source']:8} {c['path']}  ({c['assets']} assets)")
     return 0
@@ -644,6 +718,24 @@ def _cmd_session(conn, args) -> int:
                   f"session {e['session_uid']} ({e['project'] or ''})  "
                   f"purpose: {e['session_purpose'] or '(none)'}"
                   + (f"  — {e['purpose_note']}" if e.get("purpose_note") else ""))
+        return 0
+    if act == "export":
+        # §1.6 — the training-data builder over resolved recommend events
+        if not args.for_train:
+            raise ValueError(
+                "usage: ae session export --for-train "
+                "[--out PATH] [--format jsonl|startlux]")
+        data = recommend_mod.export_for_train(
+            conn, out_path=args.out, project=args.project,
+            since=args.since, fmt=args.format)
+        if args.json:
+            _out(args, data)
+            return 0
+        print(f"exported {data['events']} recommend event(s): "
+              f"{data['accepted']} accepted / {data['miss']} miss / "
+              f"{data['superseded']} superseded"
+              + (f"   -> {data['out']}" if data.get("out")
+                 else "  (stdout)"))
         return 0
     if act == "find":
         rows = session_mod.find(conn, args.text)
@@ -1485,6 +1577,10 @@ def _dispatch(conn, args) -> int:
         return _cmd_infer_relations(conn, args)
     if cmd == "search":
         return _cmd_search(conn, args)
+    if cmd == "recommend":
+        return _cmd_recommend(conn, args)
+    if cmd == "model":
+        return _cmd_model(conn, args)
     if cmd == "get":
         return _cmd_get(conn, args)
     if cmd == "tags":
@@ -2185,6 +2281,54 @@ With no refs, the FULL search filter surface applies —
                          help="LIKE search over session purposes and notes")
     sf.add_argument("text")
     sf.add_argument("--json", action="store_true")
+
+    se = ssub.add_parser("export", parents=[common],
+                         help="training-data builder over resolved "
+                              "recommend events (stored renders, soft "
+                              "targets over accepted letters)")
+    se.add_argument("--for-train", action="store_true",
+                    help="required — the export's intent marker")
+    se.add_argument("--out")
+    se.add_argument("--project")
+    se.add_argument("--since")
+    se.add_argument("--format", choices=("jsonl", "startlux"),
+                    default="jsonl")
+    se.add_argument("--json", action="store_true")
+
+    rec = sub.add_parser("recommend", parents=[common],
+                         help="the recommendation ladder: engine recall -> "
+                              "R0 -> house render -> letter readout; "
+                              "journaled as a recommend event")
+    rec.add_argument("query")
+    rec.add_argument("--k", type=int, default=recommend_mod.MAX_CANDIDATES)
+    rec.add_argument("--model", default="auto",
+                     help="auto|r0|v0|v1[:tag]|none|shadow")
+    rec.add_argument("--session",
+                     help="session ref (strict; default: resolve)")
+    rec.add_argument("--project")
+    rec.add_argument("--exclude", action="append",
+                     help="orient=square | tag:X | license=X | kind=X | "
+                          "media (engine-enforced), or free text "
+                          "(prompt-only)")
+    rec.add_argument("--explore", type=int, default=0,
+                     help="explore seats for journal-unseen assets")
+    rec.add_argument("--seed", type=int,
+                     help="candidate-order shuffle seed (deterministic)")
+    rec.add_argument("--kind")
+    rec.add_argument("--tags", action="append")
+    rec.add_argument("--media", action="store_true")
+    rec.add_argument("--hero", action="store_true")
+    rec.add_argument("--curated", action="store_true")
+    rec.add_argument("--license")
+    rec.add_argument("--publishable", action="store_true")
+    rec.add_argument("--expand", action="store_true")
+    rec.add_argument("--any", action="store_true")
+    rec.add_argument("--json", action="store_true")
+
+    mo = sub.add_parser("model", parents=[common],
+                        help="the recommendation ladder's model state: "
+                             "discovery, letter pin, route, counters")
+    mo.add_argument("--json", action="store_true")
 
     eo = sub.add_parser("export-okf", parents=[common],
                         help="OKF description-layer mirror (one .md per asset + index.md)")

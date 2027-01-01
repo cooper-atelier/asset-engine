@@ -1,7 +1,7 @@
 """Hand-rolled MCP stdio server (``ae mcp``).
 
 Newline-delimited JSON-RPC 2.0, one message per line; protocolVersion echo
-``2024-11-05``. No threads, no async — a synchronous line loop. 14 tools map
+``2024-11-05``. No threads, no async — a synchronous line loop. 19 tools map
 onto core functions. Unknown method -> ``-32601``; bad JSON line ->
 ``-32700``; unknown tool -> ``isError``.
 """
@@ -19,6 +19,7 @@ from . import importer as importer_mod
 from . import optimize as optimize_mod
 from . import relations as relations_mod
 from . import near as near_mod
+from . import recommend as recommend_mod
 from . import scan as scan_mod
 from . import session as session_mod
 from . import search as search_mod
@@ -107,6 +108,42 @@ _TOOLS = [
                 },
             },
         }),
+    },
+    {
+        "name": "recommend",
+        "description": "The recommendation ladder: engine recall -> R0 rules "
+                       "(RRF fusion over the engine's tiers + shrinkage-gated "
+                       "reuse) -> house render (25 candidates + none, seeded "
+                       "shuffle for position-bias control) -> letter readout "
+                       "when routed (StartLux-4B, one forward pass over the "
+                       "option letters) -> recommend event when a session is "
+                       "open (stored render, cand_order, R0 control vector, "
+                       "soft targets at export). model: auto (route) | r0 | "
+                       "v0 | none | shadow. exclude: orient=square|tag:X|"
+                       "license=X|kind=X|media (engine-enforced) or free text "
+                       "(prompt-only). Response: {query, model, reason, rows "
+                       "(rank/letter/asset_id/r0/p/why), none_probability, "
+                       "abstain, tokens, event_id, profile_src, hints, ms}.",
+        "inputSchema": _schema({
+            "query": {"type": "string"},
+            "k": {"type": "integer"},
+            "model": {"type": "string",
+                      "description": "auto (route) | r0 | v0 | v1[:tag] | "
+                                     "none | shadow"},
+            "session": {"type": "string"},
+            "project": {"type": "string"},
+            "exclude": {"type": "array", "items": {"type": "string"}},
+            "explore": {"type": "integer"},
+            "seed": {"type": "integer"},
+            "kind": {"type": ["string", "array"], "items": {"type": "string"}},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "media": {"type": "boolean"}, "hero": {"type": "boolean"},
+            "curated": {"type": "boolean"},
+            "license": {"type": "string"},
+            "publishable": {"type": "boolean"},
+            "expand": {"type": "boolean"},
+            "any": {"type": "boolean"},
+        }, ["query"]),
     },
     {
         "name": "get",
@@ -270,7 +307,8 @@ _TOOLS = [
         "inputSchema": _schema({
             "action": {"type": "string",
                        "enum": ["open", "note", "close", "annotate", "list",
-                                "show", "assets", "touched", "find", "gaps"]},
+                                "show", "assets", "touched", "find", "gaps",
+                                "export"]},
             "session": {"type": "string",
                         "description": "session uid or id (default: resolve)"},
             "project": {"type": "string"},
@@ -294,6 +332,16 @@ _TOOLS = [
             "status": {"type": "string", "enum": ["open", "closed"]},
             "ref": {"type": "string",
                     "description": "asset ref (action=touched)"},
+            "for_train": {"type": "boolean",
+                          "description": "action=export: required intent "
+                                         "marker"},
+            "out": {"type": "string",
+                    "description": "action=export: output path (default: "
+                                   "the jsonl lines)"},
+            "format": {"type": "string", "enum": ["jsonl", "startlux"],
+                       "description": "action=export: envelope (startlux = "
+                                      "the interchange shape, not the "
+                                      "training renderer)"},
         }, ["action"]),
     },
     {
@@ -357,6 +405,23 @@ def _tool_search(conn, args):
     # One shape for CLI --json and MCP — service.search_payload builds
     # it (search_response + db identity + ms + config warnings)
     return service.search_payload(conn, **kw)
+
+
+def _tool_recommend(conn, args):
+    kw = {k: args[k] for k in ("k", "model", "session", "project",
+                               "exclude", "explore", "seed") if k in args}
+    if kw.get("exclude") is not None and not isinstance(kw["exclude"], list):
+        kw["exclude"] = [kw["exclude"]]
+    filters: dict = {}
+    for key in ("kind", "tags", "media", "hero", "curated", "license",
+                "publishable", "expand"):
+        if args.get(key) not in (None, False, [], {}):
+            filters[key] = args[key]
+    if args.get("any"):
+        filters["any_"] = True
+    if filters:
+        kw["filters"] = filters
+    return recommend_mod.recommend(conn, args["query"], **kw)
 
 
 def _tool_doctor(conn, args):
@@ -458,6 +523,13 @@ def _tool_session(conn, args):
         if not args.get("text"):
             raise ValueError("action=find needs text")
         return {"matches": session_mod.find(conn, args["text"])}
+
+    if action == "export":
+        if not args.get("for_train"):
+            raise ValueError("action=export needs for_train=true")
+        return recommend_mod.export_for_train(
+            conn, out_path=args.get("out"), project=args.get("project"),
+            since=args.get("since"), fmt=args.get("format") or "jsonl")
 
     if action == "gaps":
         return session_mod.gaps(conn, project=args.get("project"),
@@ -682,6 +754,7 @@ def _tool_db(conn, args):
 TOOL_FUNCS = {
     "scan": _tool_scan,
     "search": _tool_search,
+    "recommend": _tool_recommend,
     "get": _tool_get,
     "tag": _tool_tag,
     "rate": _tool_rate,

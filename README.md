@@ -93,9 +93,9 @@ vocabulary with 0 hits in YOUR db. The no-Python surfaces also include
 
 ## Agent integration
 
-**MCP** (18 tools: scan / search / similar / get / tag / rate / relate /
-annotate / works / import / optimize_report / optimize_apply / stats /
-export_sidecars / db / doctor / fetch / session):
+**MCP** (19 tools: scan / search / recommend / similar / get / tag / rate /
+relate / annotate / works / import / optimize_report / optimize_apply /
+stats / export_sidecars / db / doctor / fetch / session):
 
 ```json
 {
@@ -146,7 +146,7 @@ ae session close         # or let the next deposit open the next session
 | "What moved, when, why?" | the `session` journal — import/checkout/get record deposit/extract/read events automatically (tag snapshot at event time); `session touched <ref>` reverses, `gaps` queues the ask-user purpose completion |
 | The corpus lacks the subject | `fetch --query` — Commons search → cache + backoff → import with per-file rights + provenance; zero-row hints name the gap |
 | Which db am I in? | `doctor` — db identity + resolution source, roots, curated coverage, FTS drift, config contents, shim status; every `--json` payload carries `db_path` |
-| The agent needs a contract | 18 MCP tools + one CLI + a bundled skill; CLI↔MCP parity is tested |
+| The agent needs a contract | 19 MCP tools + one CLI + a bundled skill; CLI↔MCP parity is tested |
 | Formats keep growing | One format registry drives every ext-set; `formats.d/` drop-ins add formats without touching the core |
 | Descriptions written elsewhere | `export-okf` / `adopt-okf` — a description-layer mirror (one `.md` per asset + navigation index); the DB stays truth |
 

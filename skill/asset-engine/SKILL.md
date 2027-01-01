@@ -56,6 +56,32 @@ the exact command for your checkout, and `uv tool install -e
 
 ## Recipes
 
+**Recommend (the ladder)** — the decision-moment entry point. When a
+session is open and you are about to pick material for a task, ask the
+ladder instead of hand-querying:
+
+```sh
+ae session open --project <cwd> --purpose "the rose-window chapter" \
+    --harness <agent>
+ae recommend "玫瑰窗 gothic" --json          # or the MCP recommend tool
+```
+
+The engine recalls (FTS + bigram + priors), fuses with R0 (RRF over its
+tiers + a reuse term gated by the project's history), renders 25
+candidates + `none` (seeded shuffle — position-bias control), reads the
+letters with StartLux-4B when routed, and journals a `recommend` event:
+candidate set, served order, R0's control vector, the rendered bytes.
+Take from the top rows (`ae get` → `ae checkout`) — the checkout
+**resolves** the event batch-aware (everything taken in the window is
+accepted, the rest negatives). `abstain`/`none_probability` = the model
+says nothing fits — verify the query covers the corpus before trusting
+it. Knobs: `--model r0|v0|none|shadow` (force a rung / record both
+vectors), `--exclude orient=square tag:nocturne 水印版` (structured =
+engine-enforced filter; free text = prompt-only — there is no watermark
+tag), `--explore ε` (journal-unseen seats), `--seed` (deterministic
+replay). `ae model` = the ladder's state; `ae doctor` prints the route
+line. The training pool: `ae session export --for-train`.
+
 **Find files** — browse before you query, media before text:
 
 1. `ae facets --json` — what category/kind/topic/project/tag values exist
@@ -167,9 +193,13 @@ the plan as `needs.json` in the project folder and loop the slots:
 }
 ```
 
-1. **Motif slots** — `ae search --media --query <q> --json`: read the
-   `why` field per row (tag:/path/body/desc/synonym/like/substring —
-   why this row, not just a score) and `curated`. Zero rows? Read the
+1. **Motif slots** — with a session open, `ae recommend "<slot q>"
+   --json` first (the ladder: recall → R0 → letter readout → your
+   checkout resolves the event); without one (or when the route is
+   `project-cold` and you want to browse), `ae search --media --query
+   <q> --json`: read the `why` field per row (tag:/path/body/desc/
+   synonym/like/substring — why this row, not just a score) and
+   `curated`. Zero rows? Read the
    hints in order: a FILTER-DIAGNOSIS line means a narrowing filter
    (`--era`/`--orient`/`--publishable`/…) emptied the result — the
    filter, not the corpus. `media_hits: 0` + the fetch hint
@@ -260,6 +290,18 @@ is a post-hoc append across the seal boundary — it errors unless
 `--allow-closed` (note/annotate stay allowed: user intent); `session
 show` hides `read` events unless `--all`; `gaps --project/--since`
 filter the whole purpose-less predicate.
+
+**The recommend event.** `ae recommend` / the MCP `recommend` tool
+journal a `recommend` event when a session is open: the candidate set,
+the served order (`cand_order`, seeded shuffle), R0's control vector,
+the rendered prompt bytes (stored — export never re-renders). Resolution
+is batch-aware and computed at read time: everything extracted/deposited
+from the candidates before the next recommend or the session close is
+**accepted** (a set — moments average 7.4 acceptances, not one pick);
+the rest are negatives; a next recommend with no extract supersedes; a
+close with none is a miss. Search events ride along too (op='search',
+deduped per session, top-10 ids). The training pool:
+`ae session export --for-train [--out PATH] [--format jsonl|startlux]`.
 
 **Verifying against a production library: use a copy.** Session/
 checkout/fetch probes WRITE (events, extracted files, work parts) — a

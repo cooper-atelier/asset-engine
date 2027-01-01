@@ -9,7 +9,9 @@ Three checks over the TRACKED files (git ls-files):
 3. no residual round markers (``R12-3``, ``R21 P0-1``, ``P0-4``, bare
    ``R13``…) — the private QA ledgers (``docs/reviews/``,
    ``docs/decisions/``) may keep them; ``docs/`` is local by convention
-   (untracked), so the shipped tree carries none.
+   (untracked), so the shipped tree carries none. ``R0`` is exempt: it is
+   the recommendation rung's name (decision 0011), not a round — rounds
+   start at 1.
 """
 
 from __future__ import annotations
@@ -25,10 +27,10 @@ ROOT = Path(__file__).resolve().parent.parent
 DOC_REF = re.compile(r'(?<!")docs/[A-Za-z0-9_./-]+\.(?:md|py|toml|json|jpg|txt)\b')
 MD_LINK = re.compile(r"\[[^\]]*\]\(([^)\s#][^)\s]*)\)")
 MARKER = re.compile(
-    r"\bR\d{1,2}-(?:P\d+|[PNDR]\d+|\d+)\b"      # R12-3, R21-P0, R22-N4
-    r"|\bR\d{1,2} P\d+-\d+\b"                    # R21 P0-2
+    r"\bR[1-9]\d{0,1}-(?:P\d+|[PNDR]\d+|\d+)\b"  # R12-3, R21-P0, R22-N4
+    r"|\bR[1-9]\d{0,1} P\d+-\d+\b"               # R21 P0-2
     r"|\bP\d+-\d+\b"                             # P0-4
-    r"|\bR\d{1,2}\b"                             # bare R13
+    r"|\bR[1-9]\d{0,1}\b"                        # bare R13 (R0 = rung)
 )
 
 

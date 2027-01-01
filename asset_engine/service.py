@@ -57,7 +57,8 @@ def read_config_db() -> tuple[str | None, str]:
 def search_payload(conn: sqlite3.Connection, **filters) -> dict:
     """The search response as ONE shape for both surfaces:
     search_response + db identity + the slow-query ms + the config-db
-    warnings after the identity hint."""
+    warnings after the identity hint. The §1.5 search-event hook rides
+    here — the one chokepoint both surfaces (CLI + MCP) go through."""
     stats: dict = {}
     resp = search_mod.search_response(conn, stats=stats, **filters)
     resp["db_path"] = conn.execute("PRAGMA database_list").fetchone()[2]
@@ -66,6 +67,12 @@ def search_payload(conn: sqlite3.Connection, **filters) -> dict:
     w = identity_warnings()
     if w:
         resp["hints"][1:1] = w
+    from . import recommend as rec_mod
+    rec_mod.record_search_event(
+        conn, filters.get("query"),
+        {k: v for k, v in filters.items()
+         if k not in ("query", "limit", "offset", "max_ms", "stats")},
+        [r["asset_id"] for r in resp["rows"][:10]])
     return resp
 
 
@@ -179,6 +186,26 @@ def doctor_payload(conn: sqlite3.Connection) -> dict:
                        if profile_state().get("valid") is not False
                        else {"error": "profile failed to load"}),
         "profile": profile_state(),
+        "recommend": recommend_state(conn),
+    }
+
+
+def recommend_state(conn: sqlite3.Connection) -> dict:
+    """The ladder's state for doctor: model discovery, the pinned letter
+    ids, the router's decision + reason, and the counters that decided
+    it. `route: v0 (collecting, 87/200)` in one line."""
+    from . import recommend as rec_mod
+    rt = rec_mod.route(conn)
+    cfg = rec_mod.model_config() or {}
+    return {
+        "model_dir": rec_mod.model_dir(),
+        "installed": rec_mod.model_installed(),
+        "kernel": rec_mod.kernel_dir(),
+        "server": rec_mod.server_url(),
+        "letter_ids_pinned": len(cfg.get("letter_token_ids") or []) == 26,
+        "render_ver": rec_mod.RENDER_VER,
+        "route": {k: v for k, v in rt.items() if k != "counts"},
+        "counts": rt.get("counts") or {},
     }
 
 

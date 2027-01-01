@@ -200,7 +200,7 @@ suite) and nothing else benchmark-shaped.
 
 ## MCP server (`ae mcp`)
 
-Newline-delimited JSON-RPC 2.0 over stdio, no SDK; 18 tools. The search
+Newline-delimited JSON-RPC 2.0 over stdio, no SDK; 19 tools. The search
 schema keeps 14 top-level params and moves the rarer filter surface into
 a `filters` object (unknown filter keys error); payloads come from
 `service.py` — the server imports no cli private. Wire semantics

@@ -508,7 +508,7 @@ same flags (`dropped` as an array argument).
 ## MCP server
 
 Newline-delimited JSON-RPC 2.0 over stdio, protocolVersion `2024-11-05`.
-18 tools: `scan`, `search` (same `{rows, hints, media_hits, hero_hits,
+19 tools: `scan`, `search` (same `{rows, hints, media_hits, hero_hits,
 db_path, assets, ms}` shape as the CLI; 14 top-level params — query/
 kind/tags/media/hero/curated/license/publishable/expand/exact/any/
 limit/offset/max_ms — plus a `filters` object carrying the rarer
@@ -517,7 +517,12 @@ root/status/lifecycle/rating_min/min_bytes/max_bytes/has_dims/
 substring/diverse/diverse_threshold/diverse_stem/subject/
 min_width/max_width/min_height/max_height/orient/era/medium; unknown
 filter keys error). Payloads come from
-`service.py` — the server imports no cli private), `get`, `tag` (add/remove + alias_/parent_
+`service.py` — the server imports no cli private), `recommend` (the
+recommendation ladder: engine recall → R0 rules → house render (25+none,
+seeded shuffle) → letter readout when routed → recommend event when a
+session is open; `model`: auto|r0|v0|none|shadow; `exclude`: structured
+predicates engine-enforced, free text prompt-only; same shape as
+`ae recommend --json`), `get`, `tag` (add/remove + alias_/parent_
 actions + `bulk`
 (file: a jsonl of {ref|refs, tags, ns?} lines)), `rate`,
 `relate`, `annotate` (meta | text_file), `works` (list/show/add/

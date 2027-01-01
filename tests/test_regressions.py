@@ -926,6 +926,7 @@ PARITY_MAP = {
     # tool: CLI subcommand paths whose options must all be reachable
     "scan": [["scan"]],
     "search": [["search"]],
+    "recommend": [["recommend"]],
     "get": [["get"]],
     "tag": [["tag", "add"], ["tag", "remove"], ["tag", "bulk"],
             ["tag", "alias", "add"], ["tag", "alias", "remove"], ["tag", "alias", "list"],
@@ -946,7 +947,7 @@ PARITY_MAP = {
     "session": [["session", "open"], ["session", "note"], ["session", "close"],
                 ["session", "annotate"], ["session", "list"], ["session", "show"],
                 ["session", "assets"], ["session", "touched"], ["session", "find"],
-                ["session", "gaps"]],
+                ["session", "gaps"], ["session", "export"]],
 }
 # dests intentionally CLI-only (schema has no counterpart; reason inline)
 PARITY_EXC = {
