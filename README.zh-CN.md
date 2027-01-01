@@ -198,9 +198,30 @@ v0.1.0 + 推荐梯子。484 个测试（fixture 语料黄金排序集、写→�
 梯子的日志原生回测、已记录成绩 —— 住在单独的仓库：
 [asset-engine-benchmark](https://github.com/cooper-atelier/asset-engine-benchmark)。
 已知限制：单字与 `--substring` 的 CJK 词仍走 LIKE 兜底（正文 bigram
-索引覆盖 ≥2 字的连续段）、hero 先验要有策展信号才出彩、没有 embeddings
-——梯子的覆盖率探针也是这么说的（日志里被取资产的 4.5% 落在 top-25
-召回内：下一个实验是召回（embedder），不是重排）。
+索引覆盖 ≥2 字的连续段）、hero 先验要有策展信号才出彩。
+
+### 梯子走到哪了（2027-01）
+
+梯子目前停在 **v0** —— 第一级带模型的台阶：引擎召回 → R0 规则（永远
+是对照臂）→ 25+none 的自家渲染 → 路由到的 StartLux-Decision 模型吐出
+一个字母，每次调用连同冻结的候选集一起写入日志。会话日志已经在记录
+什么动过、为什么（搜索、联系表、推荐、checkout、deposit、说出来的
+目的），`ae session export --for-train` 负责拼训练池。
+
+刻意还没建的：
+
+- **v1 —— journal LoRA。** 日志攒够约 200 个已解决的 moment 之前没有
+  训练数据（目前 3 个会话；观测速率约 2.5 moment/天，即约 8–10 周）。
+  闸门是下面的覆盖率探针，不是日历。
+- **v2 —— embedding 召回。** 没有 `asset_vecs` 表、没有 embedder、没有
+  kNN —— 只有设计。覆盖率探针的读数是 **4.5%**：日志里被取资产的 4.5%
+  落在它们自己陈述的目的的 top-25 召回内，这是对今天检索的诚实判决：
+  词法 + bigram + tag 亲和。重排修不好召回，所以**下一个实验是召回**
+  —— embedder 选型是 v0 窗口内的受控 A/B，v0 是对照臂。
+- **语义检索。** 今天唯一的"语义"组件是 SLM 的偏好读出 —— 它用字母
+  给词法候选重排，不生成候选。真正的语义分析随 v2 的 embedder 到来；
+  引擎今天有的是 bm25、CJK bigram 索引、LIKE、dHash 近重、以及日志的
+  tag/profile 亲和。
 
 两条值得知道的边界：梯子的**模型路径**（路由到 StartLux-Decision-v1-4B
 时）踩着 **CC BY-NC 4.0 权重** —— R0（规则）才是 license-clean 路径，

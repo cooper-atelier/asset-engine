@@ -209,11 +209,36 @@ bench, task metrics, the ladder's journal-native backtest, the recorded
 scores — lives in its own repo:
 [asset-engine-benchmark](https://github.com/cooper-atelier/asset-engine-benchmark).
 Known limits: single-char and `--substring` CJK terms still ride the
-LIKE tier (the body bigram index covers ≥2-char runs), the hero prior
-wants curated signals to shine, no embeddings — and the ladder's
-coverage probe says so too (4.5% of the journal's taken assets sit in
-the top-25 recall: the next experiment is recall, the embedder, not
-the reranker).
+LIKE tier (the body bigram index covers ≥2-char runs), and the hero
+prior wants curated signals to shine.
+
+### Where the ladder stands (2027-01)
+
+The ladder ships at **v0** — the first rung with a model: engine recall
+→ R0 rules (always the control arm) → a 25+none house render → a single
+letter out of a routed StartLux-Decision model, every call journaled with
+the frozen candidate set. The session journal already records what moved
+and why (searches, sheets, recommendations, checkouts, deposits, stated
+purposes), and `ae session export --for-train` builds the training pool.
+
+What is *not* built yet, on purpose:
+
+- **v1 — journal LoRA.** No training data exists until the journal accrues
+  ~200 resolved moments (currently 3 sessions; the observed rate is ~2.5
+  moments/day, so ~8–10 weeks). The gate is the coverage probe below, not
+  the clock.
+- **v2 — embedding recall.** No `asset_vecs` table, no embedder, no kNN —
+  design only. The coverage probe reads **4.5%** of the journal's taken
+  assets sit in the top-25 recall of their own stated purposes, which is
+  the honest verdict on today's retrieval: lexical + bigram + tag
+  affinity. A reranker cannot fix that, so **recall is the next
+  experiment** — embedder choice is a controlled A/B inside the v0
+  window, with v0 as the control arm.
+- **Semantic retrieval.** Today the only "semantic" component is the SLM's
+  preference readout — it reranks lexical candidates by letter, it does
+  not generate them. Real semantic analysis arrives with v2's embedder;
+  what exists in the engine today is bm25, CJK bigram indexes, LIKE,
+  dHash near-dupes, and the journal's tag/profile affinity.
 
 Two boundaries worth knowing: the ladder's **model path** (when
 StartLux-Decision-v1-4B is routed) rides **CC BY-NC 4.0 weights** —
