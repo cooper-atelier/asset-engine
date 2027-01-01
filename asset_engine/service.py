@@ -187,7 +187,54 @@ def doctor_payload(conn: sqlite3.Connection) -> dict:
                        else {"error": "profile failed to load"}),
         "profile": profile_state(),
         "recommend": recommend_state(conn),
+        # The recall-first gate, replayed read-only (review §4.2: a doctor
+        # staple + the benchmark repo's regression) — cheap when the journal
+        # has no moments yet, ~seconds when it does
+        "coverage": rec_mod_coverage(conn),
+        "journal_hygiene": journal_hygiene(conn),
     }
+
+
+def journal_hygiene(conn: sqlite3.Connection) -> dict:
+    """The journal self-audit (review §4.8): the hygiene classes the
+    round-25/26 events introduced, counted WHERE THEY STILL EXIST —
+    pre-hygiene-fix absolute paths in event details, no-op scan notes, test
+    sessions, sessions over the export cap. One line in doctor; the
+    operator's purge/annotate/`--include-unresolved` decisions read it."""
+    from . import recommend as rec_mod
+    def one(sql, *args):
+        return conn.execute(sql, args).fetchone()[0]
+    return {
+        "events": one("SELECT COUNT(*) FROM asset_events"),
+        "oldest": one("SELECT MIN(created_at) FROM asset_events"),
+        "abs_path_events": one(
+            """SELECT COUNT(*) FROM asset_events WHERE detail LIKE '%/Users/%'
+                  OR detail LIKE '%/tmp/%' OR detail LIKE '%/home/%'
+                  OR detail LIKE '%/var/%'"""),
+        "noop_scans": one(
+            """SELECT COUNT(*) FROM asset_events WHERE kind='note'
+                  AND op='scan'
+                 AND COALESCE(json_extract(detail,'$.new'),0)=0
+                 AND COALESCE(json_extract(detail,'$.updated'),0)=0
+                 AND COALESCE(json_extract(detail,'$.missing'),0)=0"""),
+        "test_sessions": one(
+            """SELECT COUNT(*) FROM sessions WHERE meta LIKE '%"test": true%'"""),
+        "over_cap_sessions": one(
+            f"""SELECT COUNT(*) FROM (SELECT session_id FROM asset_events
+                    WHERE kind='recommend' GROUP BY session_id
+                    HAVING COUNT(*) > ?)""",
+            rec_mod.EXPORT_SESSION_CAP),
+    }
+
+
+def rec_mod_coverage(conn: sqlite3.Connection) -> dict:
+    """coverage_probe behind a try/except — doctor reports a recall that
+    errors as `error`, never tracebacks (same discipline as vocabulary)."""
+    from . import recommend as rec_mod
+    try:
+        return rec_mod.coverage_probe(conn)
+    except Exception as exc:  # a probe is diagnostic, never load-bearing
+        return {"error": str(exc)}
 
 
 def recommend_state(conn: sqlite3.Connection) -> dict:
@@ -199,6 +246,7 @@ def recommend_state(conn: sqlite3.Connection) -> dict:
     cfg = rec_mod.model_config() or {}
     return {
         "model_dir": rec_mod.model_dir(),
+        "source": rec_mod.model_source(),
         "installed": rec_mod.model_installed(),
         "kernel": rec_mod.kernel_dir(),
         "server": rec_mod.server_url(),

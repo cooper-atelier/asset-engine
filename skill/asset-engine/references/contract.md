@@ -278,7 +278,15 @@ created_at). Event kinds: `deposit` (import_paths funnel — every
 imported/relocated item; already_present is a dedupe hit, not an
 acquisition) · `extract` (checkout_paths) · `read` (asset_bundle —
 **only when a session is already active**, no implicit open) · `note`
-(on demand). Sources: `agent` (hooks) | `user` (note/annotate).
+(on demand — and the hooks: `op=search` from day 0, the **browse
+layer** `op=sheet`/`op=preview`, `op=scan` session-level batch notes,
+`op=relate`) · `recommend` (the ladder's call: the STORED render +
+cand_order + scores/scores_r0 + arm/coin + the confidence context +
+`readout_ver`/`letter_ids_hash`/`model_temp` (the probability space's
+identity — calibration stratifies on the version) + `path_mix` (seated
+rows per recall tier) + `experiment` ({coin, interleave} — the phasing
+record)).
+Sources: `agent` (hooks) | `user` (note/annotate).
 `detail` carries `{dest, src, tags}` at deposit time — the tag snapshot
 uses `tag_display`, so "what did it contain when it entered" survives
 later retagging.
@@ -290,7 +298,9 @@ transaction covers it (the get hook commits its own read branch).
 
 Queries: `list` (project/since/status filters, per-kind counts) ·
 `show` (the timeline: events with asset name + tag snapshot; `read`
-events hide unless `--all`) · `assets` (the assets a session
+events hide unless `--all`; recommend events carry their `resolution`
+— status / accepted ids / negatives count, the decision moment's
+readable view) · `assets` (the assets a session
 moved, deposited/extracted flags) · `touched <ref>` (reverse: every
 session that touched one asset, with purposes) · `find <text>` (LIKE
 over `sessions.purpose` + event `purpose_note` — the journal is
@@ -320,6 +330,59 @@ onto a CLOSED session is a post-hoc append across the seal boundary —
 it errors ("pass --allow-closed") unless `--allow-closed`; `note`/
 `annotate` are user intent and stay allowed on closed sessions.
 
+Browse layer: `ae sheet` (op=sheet, deduped like search events on
+query+filters) and `ae preview` (op=preview, every look) journal what
+the agent LOOKED at, not only what it took — the coverage probe's root
+cause was that assets were chosen from contact sheets and the journal
+could not see browsing. `ae scan` journals a session-level `note`
+(op=scan: roots + counts) — **never** a deposit event, so resolution
+stays extract-only and "when did this batch arrive" stays queryable.
+HYGIENE (one rule for every event that carries them): user-visible
+filters only (`_visible_filters` — empties and internal defaults like
+diverse_threshold die), sheet `out` stores the BASENAME, preview stores
+the root-relative SEGMENT (not the absolute path), scan stores root
+NAMES, and a scan event rides a CHANGE — `new+updated` deltas plus the
+`missing` INCREASE vs the last scan note (`missing` is state; a
+persistent dangling count would disable the guard forever).
+Test sessions: `session open/annotate --test` marks a verification
+session (`sessions.meta.test`); the coverage probe, the export and the
+backtest EXCLUDE it — a moment from verification scaffolding is not a
+decision. `--no-test` unmarks; doctor counts them.
+Retention: `ae journal purge --before ISO [--project P] [--dry-run]` —
+events older than the stamp die (sessions stay; the uid mapping is
+cheap); `--for-train` files are prompt copies and leave with the
+operator's rm.
+
+Training export: `ae session export --for-train [--include-unresolved]
+[--cap N] [--format jsonl|startlux]` (CLI) / session tool
+`action=export` — the STORED renders (never re-rendered), soft targets
+over the batch-accepted letters, negatives, the R0 control vector.
+Hygiene: accepted-only by default (a superseded/miss/pending window
+carries an all-zero target; `--include-unresolved` ships them for
+eval/audit), the newest `EXPORT_SESSION_CAP` (20, `--cap`) per session
+with the victims REPORTED (`dropped_by_cap {count, event_ids}` — a
+silent truncation is unauditable), test sessions excluded,
+`status_semantics` + `scores_index` in the payload. **The event
+contract is frozen**: `scores` and `scores_r0` are both in OPTIONS space
+(`scores_index: "options"` — one index space, the none slot included);
+`arm`/`coin` record the ε-coin control draw (treatment | control |
+cold); `p_max`/`n_options`/`chance_corrected` the confidence context.
+
+Moments (ONE definition — `journal_moments`, shared by the doctor
+probe, the export and the benchmark backtest): a session WITH recommend
+events yields one moment PER recommend event (key `rec-<event_id>`,
+taken = the window resolution, slate = the stored candidate list); an
+extract-only session yields `(session, purpose)` groups over events
+whose purpose was STATED — `purpose_inherited` creates no moment; test
+sessions and cross-project attaches are excluded. The probe reports TWO
+coverage numbers: `coverage_recall` (a fresh top-cap replay — the
+improvable lower bound, THE GATE) and `coverage_slate` (the assets the
+ladder actually rendered — the reranker's historical ceiling). Synthetic
+queries (`--synthetic-file`) are a SECONDARY tuning set (`probe.synthetic`,
+`gate: false`) — they never enter the gate (circularity: a query
+generated from an asset's stored fields rewards the retriever for
+matching its own generator).
+
 P2 additions: a relate made **while a session is active** is stamped
 `relations.source='session'` (rank above manual; `model.SOURCE_RANK`)
 and journaled as a `note/relate` event carrying the session identity
@@ -329,10 +392,11 @@ conversation. The journal stays local: no export/sidecar surface ships
 it (when `ae export` learns sessions, this becomes an export caveat).
 
 MCP: one `session` tool, `action` param (open/note/close/annotate/
-list/show/assets/touched/find/gaps) — the established action-tool
+list/show/assets/touched/find/gaps/export) — the established action-tool
 pattern.
 `doctor` and `db info` carry `journal_stats` (sessions/open/events/
-active uid).
+active uid) + the `coverage` probe (the recall-first gate, read-only
+replay of the journal's moments: coverage / accepted@k / none-vs-taken).
 
 ## Near-duplicates (`report duplicates --near`)
 
@@ -518,11 +582,14 @@ substring/diverse/diverse_threshold/diverse_stem/subject/
 min_width/max_width/min_height/max_height/orient/era/medium; unknown
 filter keys error). Payloads come from
 `service.py` — the server imports no cli private), `recommend` (the
-recommendation ladder: engine recall → R0 rules → house render (25+none,
-seeded shuffle) → letter readout when routed → recommend event when a
-session is open; `model`: auto|r0|v0|none|shadow; `exclude`: structured
-predicates engine-enforced, free text prompt-only; same shape as
-`ae recommend --json`), `get`, `tag` (add/remove + alias_/parent_
+recommendation ladder: engine recall → R0 rules (per-path quotas,
+first-path-wins attribution) → house render (25+none, seeded shuffle) →
+letter readout when routed → recommend event when a session is open;
+`model`: auto|r0|v0|none|shadow; `exclude`: structured predicates
+engine-enforced, free text prompt-only; `include_superseded` lifts the
+lifecycle exclusion; `interleave` runs the team-draft experiment (coin
+off); response carries `abstain_raw` (uncalibrated) + `path_mix`; same
+shape as `ae recommend --json`), `get`, `tag` (add/remove + alias_/parent_
 actions + `bulk`
 (file: a jsonl of {ref|refs, tags, ns?} lines)), `rate`,
 `relate`, `annotate` (meta | text_file), `works` (list/show/add/
@@ -533,14 +600,15 @@ over the cached dHash pairs: seed mode enumerates only the
 seed's 8 buckets, same pairs as full mode filtered to the seed),
 `doctor` (the same payload as `ae doctor --json`), `fetch`
 (the Commons adapter, + `session`), `session` (
-the journal: open(+allow_multiple)/note/close/annotate(+event) write;
-list/show(+all)/assets/touched/find/gaps read; strict refs; a
-mid-session relate stamps `relations.source='session'`).
+the journal: open(+allow_multiple+test)/note/close/annotate(+event+
+test/no_test) write; list/show(+all)/assets/touched/find/gaps/export
+(+cap) read; strict refs; a mid-session relate stamps
+`relations.source='session'`).
 `tools/call` → `{content:[{type:"text", text:<json>}]}`; tool errors →
 `isError:true`; **unknown argument keys → `isError`**; unknown method →
 `-32601`; bad JSON line → `-32700`. CLI-only commands (no tool): root/init/
 tags/path/adopt/infer-relations/collections/report/stats-sidecars/export/
-import-sidecars/sheet.
+import-sidecars/sheet/journal (purge = retention; the operator's surface).
 
 ```json
 {"mcpServers": {"asset-engine": {"command": "uv", "args": ["run", "--project",

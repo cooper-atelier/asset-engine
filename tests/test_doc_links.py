@@ -69,10 +69,16 @@ def test_no_dangling_md_links(rel):
     assert not bad, f"{rel}: dangling links {bad}"
 
 
+# the guard's exemptions: the guard's own docstring IS the definition,
+# and the CHANGELOG is a ledger — it legitimately cites the rounds it
+# ships (the same spirit as the untracked QA ledgers)
+_LEDGER_EXEMPT = {"test_doc_links.py", "CHANGELOG.md"}
+
+
 @pytest.mark.parametrize("rel", [
     p.relative_to(ROOT).as_posix() for p in _tracked()
     if p.suffix in (".md", ".py", ".toml")
-    and p.name != "test_doc_links.py"   # the docstring IS the definition
+    and p.name not in _LEDGER_EXEMPT
 ])
 def test_no_residual_round_markers(rel):
     text = (ROOT / rel).read_text(encoding="utf-8", errors="replace")

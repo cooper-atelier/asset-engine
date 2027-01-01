@@ -67,20 +67,39 @@ ae recommend "玫瑰窗 gothic" --json          # or the MCP recommend tool
 ```
 
 The engine recalls (FTS + bigram + priors), fuses with R0 (RRF over its
-tiers + a reuse term gated by the project's history), renders 25
-candidates + `none` (seeded shuffle — position-bias control), reads the
-letters with StartLux-4B when routed, and journals a `recommend` event:
-candidate set, served order, R0's control vector, the rendered bytes.
-Take from the top rows (`ae get` → `ae checkout`) — the checkout
-**resolves** the event batch-aware (everything taken in the window is
-accepted, the rest negatives). `abstain`/`none_probability` = the model
-says nothing fits — verify the query covers the corpus before trusting
-it. Knobs: `--model r0|v0|none|shadow` (force a rung / record both
-vectors), `--exclude orient=square tag:nocturne 水印版` (structured =
-engine-enforced filter; free text = prompt-only — there is no watermark
-tag), `--explore ε` (journal-unseen seats), `--seed` (deterministic
-replay). `ae model` = the ladder's state; `ae doctor` prints the route
-line. The training pool: `ae session export --for-train`.
+tiers + a reuse term gated by the project's history + per-path quotas),
+renders 25 candidates + `none` (seeded shuffle — position-bias control),
+reads the letters with StartLux-4B when routed, and journals a
+`recommend` event: candidate set, served order, R0's control vector,
+the rendered bytes, the readout's identity (`readout_ver`/
+`letter_ids_hash`). Take from the top rows (`ae get` → `ae checkout`) —
+the checkout **resolves** the event batch-aware (everything taken in the
+window is accepted, the rest negatives). COST BUDGET: a routed call is
+~8.6 s one-shot (the model load dominates) — **iterate and probe with
+`--model r0` (~125 ms), spend v0 only at the decision moment** (a slot
+you have actually narrowed down). `abstain_raw`/`none_probability` =
+the model leans none — UNCALIBRATED until the v0.5 curve, a lean, not a
+verdict — verify the query covers the corpus before trusting it
+(`p_max`/`chance_corrected` ride the response and the event). Knobs:
+`--model r0|v0|none|shadow` (force a rung / record both vectors),
+`--exclude orient=square tag:nocturne subject:x 水印版` (`tag:`/`subject:`
+= engine-enforced EXCLUSION — `tag_not`; free text = prompt-only, there
+is no watermark tag), `--any`/`--expand` (the query-shape flags reach
+the recall — a long natural-language query AND-combined returns 0 rows,
+`--any` OR-combines), `--explore ε` (journal-unseen seats), `--seed`
+(deterministic replay), `--query` (the positional's flag form), `--k`
+(cap 25 + none), `--include-superseded` (a purpose naming a version
+WANTS the superseded render), `--interleave` (the promotion-window
+experiment — candidates arrive in team-draft order, the coin off; the
+SKILL-level note: during such a window the served order differs from
+the usual, do not read position as quality). The ε-coin control arm:
+~10% of routed calls (seed recorded) R0 serves and the model
+shadow-scores — `arm` rides the event; interleaving and the coin are
+MUTUALLY EXCLUSIVE phases. `ae model` = the ladder's state; `ae doctor`
+prints the route line + the DUAL coverage probe (recall = the gate,
+slate = the reranker's ceiling) + the journal-hygiene audit. The
+training pool: `ae session export --for-train`. Verification sessions
+(`session open --test`) are excluded from the probe and the export.
 
 **Find files** — browse before you query, media before text:
 
@@ -246,8 +265,14 @@ what did they contain?" without re-reading any conversation.
 
 **It journals itself.** `ae import` / `ae fetch` record a `deposit`
 event per asset (with a tag snapshot), `ae checkout` an `extract`, and
-`ae get`/`preview` a `read` — but only when a session is already
-active. The first deposit/extract opens one implicitly (project = cwd).
+`ae get` a `read` — but only when a session is already active. The
+first deposit/extract opens one implicitly (project = cwd). The
+**browse layer** journals too: `ae sheet` (op=sheet, deduped on
+query+filters) and `ae preview` (op=preview, every look) record what
+you LOOKED at — assets are usually chosen from contact sheets, and
+without this the journal's biggest positive-sample source was invisible
+— and `ae scan` leaves a session-level note (op=scan, never deposit
+events: resolution stays extract-only).
 
 For the narrative, open one explicitly at the start of slot work:
 
@@ -299,9 +324,15 @@ is batch-aware and computed at read time: everything extracted/deposited
 from the candidates before the next recommend or the session close is
 **accepted** (a set — moments average 7.4 acceptances, not one pick);
 the rest are negatives; a next recommend with no extract supersedes; a
-close with none is a miss. Search events ride along too (op='search',
-deduped per session, top-10 ids). The training pool:
-`ae session export --for-train [--out PATH] [--format jsonl|startlux]`.
+close with none is a miss. The event contract is frozen: `scores` and
+`scores_r0` are both in OPTIONS space (`scores_index`), `arm`/`coin`
+record the ε-coin control draw, `p_max`/`n_options`/`chance_corrected`
+the confidence context. Search events ride along too (op='search',
+deduped per session, top-10 ids, user-visible filters only). The
+training pool: `ae session export --for-train [--out PATH]
+[--format jsonl|startlux] [--include-unresolved]` — accepted-only by
+default (a superseded/miss/pending window carries an all-zero target;
+the flag ships them for eval/audit), newest 20 per session.
 
 **Verifying against a production library: use a copy.** Session/
 checkout/fetch probes WRITE (events, extracted files, work parts) — a

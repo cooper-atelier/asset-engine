@@ -127,7 +127,8 @@ def open_session(conn: sqlite3.Connection, project: str | None = None,
                  harness_session_id: str | None = None,
                  purpose: str | None = None,
                  uid: str | None = None,
-                 allow_multiple: bool = False) -> dict:
+                 allow_multiple: bool = False,
+                 test: bool = False) -> dict:
     """A second `open` for a project that already has one open
     is a forgotten close or a retry — both silently steal the next
     events (the write path resolves to the NEWEST open). Guard unless
@@ -144,10 +145,12 @@ def open_session(conn: sqlite3.Connection, project: str | None = None,
                     f"--allow-multiple for parallel agents")
     row_id = conn.execute(
         """INSERT INTO sessions(session_uid, project, harness,
-                                harness_session_id, purpose, status, opened_at)
-           VALUES(?,?,?,?,?,'open',?)""",
+                                harness_session_id, purpose, status,
+                                opened_at, meta)
+           VALUES(?,?,?,?,?,'open',?,?)""",
         (uid or new_uid(), project or os.getcwd(), harness,
-         harness_session_id, purpose, dbmod.now_iso())).lastrowid
+         harness_session_id, purpose, dbmod.now_iso(),
+         json.dumps({"test": True}) if test else None)).lastrowid
     conn.commit()
     return dict(_fetch(conn, row_id))
 
@@ -175,8 +178,22 @@ def note_session(conn: sqlite3.Connection, ref, text: str) -> dict | None:
 
 
 def annotate_session(conn: sqlite3.Connection, ref, purpose: str | None = None,
-                     note: str | None = None) -> dict | None:
+                     note: str | None = None,
+                     test: bool | None = None) -> dict | None:
+    """`test=True` marks a verification session: the coverage
+    probe, the export and the backtest exclude it; `test=False` unmarks."""
     row = resolve_or_open(conn, ref, allow_closed=True)
+    if test is not None:
+        try:
+            meta = json.loads(row["meta"] or "{}")
+        except (ValueError, TypeError):
+            meta = {}
+        if test:
+            meta["test"] = True
+        else:
+            meta.pop("test", None)
+        conn.execute("UPDATE sessions SET meta=? WHERE session_id=?",
+                     (json.dumps(meta) if meta else None, row["session_id"]))
     if purpose is not None:
         conn.execute("UPDATE sessions SET purpose=? WHERE session_id=?",
                      (purpose, row["session_id"]))
@@ -319,6 +336,18 @@ def show(conn: sqlite3.Connection, ref, include_reads: bool = False) -> dict | N
             ORDER BY event_id""", (row["session_id"],))]
     if not include_reads:
         events = [e for e in events if e["kind"] != "read"]
+    # Recommend rows carry their resolution — the decision
+    # moment's readable view (status, accepted ids, negatives count)
+    from . import recommend as rec_mod  # deferred: recommend imports session
+    for e in events:
+        if e["kind"] == "recommend" and isinstance(e.get("detail"), dict):
+            st = rec_mod.resolve_recommend(
+                conn, {"event_id": e["event_id"],
+                       "session_id": row["session_id"],
+                       "detail": e["detail"]})
+            e["resolution"] = {"status": st["status"],
+                               "accepted": st["accepted"],
+                               "negatives": len(st["negatives"])}
     d = dict(row)
     d.update(_counts(conn, row["session_id"]))
     return {"session": d, "events": events}

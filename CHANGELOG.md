@@ -2,6 +2,62 @@
 
 ## Unreleased
 
+- **The round-26 review round** (books synthesis + the R25
+  verification): 10 new findings (2 P1 / 5 P2 / 2 P3) + 8 books
+  tightenings + 8 framework suggestions, applied. **R26-1** the probe's
+  circularity — the main probe is the journal's REAL purposes
+  (`coverage_real`, the gate); synthetic queries ride `--synthetic-file`
+  as a tuning set (`probe.synthetic`, `gate: false`). **R26-2** dual
+  coverage — `coverage_slate` from the frozen `detail.candidates`
+  (the reranker's ceiling) beside `coverage_recall` (the gate).
+  **R26-3** test sessions — `session open/annotate --test`
+  (`sessions.meta.test`); the probe, the export and the backtest
+  exclude them; the prod verification session marked; doctor counts
+  them. **R26-4** `dropped_by_cap {count, event_ids}` + `--cap` (the
+  `-0` slice trap fixed). **R26-5** browse-event hygiene — one
+  `_visible_filters` rule, sheet `out` basename, preview root-relative
+  segment, scan root NAMES. **R26-6** the scan event rides a CHANGE
+  (`missing` is state — only its INCREASE counts). **R26-7**
+  `readout_ver`/`letter_ids_hash`/`model_temp` on every event (A2's
+  prerequisite). **R26-8** coin/interleave mutual exclusion —
+  `--interleave`/`$AE_REC_INTERLEAVE` team-draft, `experiment` field.
+  **R26-9** `abstain_raw` (uncalibrated, not a verdict). **R26-10** the
+  sanitize marker lock. Plus: R0b per-path quotas with first-path-wins
+  attribution + `path_mix` (B-7, Q6 "now"), the superseded hard
+  exclusion + `--include-superseded` (B-6), `journal_moments` — the
+  ONE moment rule (Q3: recommend events first, stated purposes only,
+  inherited creates no moment), `ae journal purge` (retention), doctor
+  `journal_hygiene`, `backtest.json` schema_ver 2 + the benchmark
+  repo's `results/recommend/README.md`, the books B-1…B-8 tightenings,
+  the architecture doc §12. 484 tests (+11 net — the
+  ledger exemption drops one param case).
+
+- **The round-25 review round**: the external re-test of the ladder
+  (8.0/10 — 15 issues + 10 framework suggestions) applied in full. Two
+  P0s: `--exclude tag:X` was an *inclusion* filter (the exclusion
+  entry point demanded the asset HAVE the tag → `tag_not`; production
+  nocturne rows 12→0) and `--k>25` crashed / collided `Z` with none
+  (clamp + assert). The query-shape flags (`--any`/`--expand`) never
+  reached recall (a long CJK task query: 0 rows → 25 with `--any`),
+  and R0 ignored the LIKE tier (the control vector went all-zeros on
+  LIKE-only queries — the tier test keys `why` now). Plus: the ε-coin
+  control arm (seeded, `arm`/`coin` in the event — real-db seed 61
+  flips to R0-serves + shadow scoring); the OPTIONS-space score
+  contract (`scores_index` — scores and scores_r0 were two different
+  index spaces); chance-corrected confidence fields (`p_max`/
+  `n_options`/`chance_corrected`); export hygiene (accepted-only
+  default + `--include-unresolved` + per-session cap + status
+  semantics); the count-cache state fingerprint (a session close was
+  invisible to it — the MCP long-process class); the browse layer
+  (`ae sheet`/`preview`/`scan` journal note events — the coverage
+  probe's root cause becomes observable); `coverage_probe` as a doctor
+  staple + the benchmark repo's `tools/backtest_recommend.py` (probe +
+  paired R0-vs-v0 over the journal's moments: 4.5% coverage, 13/15
+  none-vs-taken); the `_parse_model_answer` recorded-fixture seam (CI
+  maps a recorded StartLux answer with no weights); the cross-project
+  attach warning; `--query` alias + the MCP recommend `filters` object;
+  `_sanitize` on every corpus-derived field entering the render.
+  473 tests (+22).
 - **Eager profile validation**: a broken `--profile`/`AE_PROFILE` now
   fails **every** command with exit 2 (search/facets/sheet never loaded
   the rules lazily and silently ran the built-ins); `doctor` is exempt
@@ -17,6 +73,19 @@
   as `--engine` > `$AE_ENGINE` > `../asset-engine`; their CI slices
   skip without one. 473 → 459 tests (the doc-hygiene gate is
   tracked-file-parameterized; the move removed five tracked files).
+- **The recommendation ladder** (decision 0011): `recommend.py` — the
+  engine-first SLM ladder behind `ae recommend` / MCP tool #19: engine
+  recall → R0 (RRF fusion over the engine's own tiers + shrinkage-gated
+  reuse) → house render (25 candidates + none, seeded shuffle for
+  position-bias control) → letter readout (StartLux-Decision-v1-4B, one
+  forward pass over the option letters; subprocess or `AE_REC_SERVER`)
+  → recommend event when a session is open (stored render, batch-aware
+  resolution — a moment averages 7.4 acceptances — R0 control vector).
+  The coverage probe (real db: 4.5% ≪ 50%) re-scoped the next experiment
+  to recall (the embedder); v0 ships as control arm + data collection.
+  `ae model` (discovery, letter pin, route, counters),
+  `ae session export --for-train` (soft targets over the accepted
+  letters), search events day-0. 447 tests (+22).
 - **The post-body-index review round**: `--any` over bare probe terms
   (a bare MATCH in an OR-branch of a join WHERE crashed it — the shape
   it exists for: long queries carry a term the index lacks; subquery

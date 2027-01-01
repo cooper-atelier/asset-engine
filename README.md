@@ -3,7 +3,7 @@
 [![CI](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License](https://img.shields.io/badge/license-MITNC--1.1-orange)
-![Tests](https://img.shields.io/badge/tests-397-brightgreen)
+![Tests](https://img.shields.io/badge/tests-484-brightgreen)
 ![Deps](https://img.shields.io/badge/deps-Pillow%20%2B%20SQLite-lightgrey)
 
 **A local, headless asset library that AI agents can actually search — and
@@ -144,6 +144,7 @@ ae session close         # or let the next deposit open the next session
 | Taking material out | `checkout <refs> --to DIR --credits CREDITS.md` — copy/hardlink out with the rights trail |
 | Bringing material back | `import` — dedupe, placement, tags/work/rights, dry-run plan, `--keep-tree`, deposit report, `--dropped` list |
 | "What moved, when, why?" | the `session` journal — import/checkout/get record deposit/extract/read events automatically (tag snapshot at event time); `session touched <ref>` reverses, `gaps` queues the ask-user purpose completion |
+| "Which material serves this task?" | `recommend` — the ladder: engine recall → R0 rules → house render (25 + none) → letter readout when a StartLux model is routed; journaled with the candidate set, resolved batch-aware at checkout; `ae session export --for-train` builds the training pool |
 | The corpus lacks the subject | `fetch --query` — Commons search → cache + backoff → import with per-file rights + provenance; zero-row hints name the gap |
 | Which db am I in? | `doctor` — db identity + resolution source, roots, curated coverage, FTS drift, config contents, shim status; every `--json` payload carries `db_path` |
 | The agent needs a contract | 19 MCP tools + one CLI + a bundled skill; CLI↔MCP parity is tested |
@@ -198,16 +199,28 @@ trail, this is the shape.
 
 ## Status
 
-v0.1.0. 461 tests (fixture-corpus golden ranking set, write→read-back
-matrix, format-registry guards, invariant sequences, CLI↔MCP parity,
-format + protocol fuzz). Built and re-reviewed over twenty-plus
-adversarial rounds; the QA ledger is kept outside the public repo, and
-the corpus-driven benchmark — retrieval metrics over public corpora,
-the five-mode CJK latency bench, task metrics, the recorded scores —
-lives in its own repo: [asset-engine-benchmark](https://github.com/cooper-atelier/asset-engine-benchmark).
+v0.1.0 + the recommendation ladder. 484 tests (fixture-corpus golden
+ranking set, write→read-back matrix, format-registry guards, invariant
+sequences, CLI↔MCP parity, format + protocol fuzz, the ladder suite).
+Built and re-reviewed over twenty-plus adversarial rounds; the QA
+ledger is kept outside the public repo, and the corpus-driven benchmark
+— retrieval metrics over public corpora, the five-mode CJK latency
+bench, task metrics, the ladder's journal-native backtest, the recorded
+scores — lives in its own repo:
+[asset-engine-benchmark](https://github.com/cooper-atelier/asset-engine-benchmark).
 Known limits: single-char and `--substring` CJK terms still ride the
 LIKE tier (the body bigram index covers ≥2-char runs), the hero prior
-wants curated signals to shine, no embeddings.
+wants curated signals to shine, no embeddings — and the ladder's
+coverage probe says so too (4.5% of the journal's taken assets sit in
+the top-25 recall: the next experiment is recall, the embedder, not
+the reranker).
+
+Two boundaries worth knowing: the ladder's **model path** (when
+StartLux-Decision-v1-4B is routed) rides **CC BY-NC 4.0 weights** —
+R0 (rules) is the license-clean path, `ae model` shows which is in
+play; and **prompt content is corpus text** — candidate rows carry
+paths/tags/descriptions/bodies into the render, sanitized (control
+chars, state-block lookalikes) but not trusted.
 
 ## Install
 

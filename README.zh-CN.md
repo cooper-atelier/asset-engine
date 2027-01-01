@@ -3,7 +3,7 @@
 [![CI](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License](https://img.shields.io/badge/license-MITNC--1.1-orange)
-![Tests](https://img.shields.io/badge/tests-397-brightgreen)
+![Tests](https://img.shields.io/badge/tests-484-brightgreen)
 ![Deps](https://img.shields.io/badge/deps-Pillow%20%2B%20SQLite-lightgrey)
 
 **一个本地、无头的素材库——AI agent 真的搜得到，也用得安全。**
@@ -55,6 +55,13 @@ $ ae checkout 32 30 31 --to assets/historical --credits CREDITS.md
   `get` 自动记账（事件时刻还带 tag 快照）；`--purpose` 在写入时盖章
   意图；没人记录的时候，`session gaps` 把「问用户补全」排进队列。
   对话留在 harness 保存它的地方，日志只指向它。
+- **它推荐该拿什么。**推荐梯子（decision 0011）：引擎召回 → R0 规则
+  （RRF 融合 + 按项目历史收缩门控的复用项）→  house render（25 候选 +
+  none，种子洗牌控位置偏置）→ 路由到 StartLux-4B 时按字母 logits 读出
+  → 会话开着时记 recommend 事件（存渲染字节、cand_order、R0 对照向量）；
+  checkout 按批解析（一个决策时刻平均 7.4 个接受）。`ae session export
+  --for-train` 出训练池；`ae doctor` 打覆盖率探针（recall-first 门）。
+  ε-coin 控制臂（10%，种子入事件）让 R0 对照可解释。
 - **零基础设施。**一个 Python 包、一个依赖（Pillow）、一个 SQLite
   文件。整个引擎约 11k 行，一个下午能读完。
 
@@ -184,13 +191,21 @@ ae session close         # 或者让下一次入库自己开下一个会话
 
 ## 状态
 
-v0.1.0。461 个测试（fixture 语料黄金排序集、写→读回矩阵、格式注册表
-守卫、不变量序列、CLI↔MCP 平价、格式 + 协议 fuzz）。经二十多轮对抗性
-复审构建并反复打磨；QA 账本留在公开仓库之外，语料驱动的基准测试 ——
-公开语料上的检索指标、五模式 CJK 延迟基准、任务指标、已记录成绩 ——
-住在单独的仓库：[asset-engine-benchmark](https://github.com/cooper-atelier/asset-engine-benchmark)。
+v0.1.0 + 推荐梯子。484 个测试（fixture 语料黄金排序集、写→读回矩阵、
+格式注册表守卫、不变量序列、CLI↔MCP 平价、格式 + 协议 fuzz、梯子套件）。
+经二十多轮对抗性复审构建并反复打磨；QA 账本留在公开仓库之外，语料驱动
+的基准测试 —— 公开语料上的检索指标、五模式 CJK 延迟基准、任务指标、
+梯子的日志原生回测、已记录成绩 —— 住在单独的仓库：
+[asset-engine-benchmark](https://github.com/cooper-atelier/asset-engine-benchmark)。
 已知限制：单字与 `--substring` 的 CJK 词仍走 LIKE 兜底（正文 bigram
-索引覆盖 ≥2 字的连续段）、hero 先验要有策展信号才出彩、没有 embeddings。
+索引覆盖 ≥2 字的连续段）、hero 先验要有策展信号才出彩、没有 embeddings
+——梯子的覆盖率探针也是这么说的（日志里被取资产的 4.5% 落在 top-25
+召回内：下一个实验是召回（embedder），不是重排）。
+
+两条值得知道的边界：梯子的**模型路径**（路由到 StartLux-Decision-v1-4B
+时）踩着 **CC BY-NC 4.0 权重** —— R0（规则）才是 license-clean 路径，
+`ae model` 显示当前是哪条；**prompt 内容来自语料** —— 候选行把路径/tag/
+描述/正文带进渲染，做过清洗（控制字符、状态块仿冒）但不被信任。
 
 ## 安装
 

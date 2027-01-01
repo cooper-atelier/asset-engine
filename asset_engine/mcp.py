@@ -121,9 +121,12 @@ _TOOLS = [
                        "soft targets at export). model: auto (route) | r0 | "
                        "v0 | none | shadow. exclude: orient=square|tag:X|"
                        "license=X|kind=X|media (engine-enforced) or free text "
-                       "(prompt-only). Response: {query, model, reason, rows "
-                       "(rank/letter/asset_id/r0/p/why), none_probability, "
-                       "abstain, tokens, event_id, profile_src, hints, ms}.",
+                       "(prompt-only). include_superseded lifts the lifecycle "
+                       "hard exclusion; interleave runs the team-draft "
+                       "experiment (coin off). Response: {query, model, "
+                       "reason, rows (rank/letter/asset_id/r0/p/why), "
+                       "none_probability, abstain_raw (uncalibrated), "
+                       "path_mix, tokens, event_id, profile_src, hints, ms}.",
         "inputSchema": _schema({
             "query": {"type": "string"},
             "k": {"type": "integer"},
@@ -143,6 +146,17 @@ _TOOLS = [
             "publishable": {"type": "boolean"},
             "expand": {"type": "boolean"},
             "any": {"type": "boolean"},
+            "exact": {"type": "boolean"},
+            "substring": {"type": "boolean"},
+            "include_superseded": {"type": "boolean"},
+            "interleave": {"type": "boolean"},
+            "filters": {"type": "object",
+                        "description": "the rarer recall params the engine "
+                                       "enforces (tag_not, orient, category, "
+                                       "subtype, topic, root, era, medium, "
+                                       "min/max width/height, rating_min, "
+                                       "lifecycle, status, ...)",
+                        "additionalProperties": True},
         }, ["query"]),
     },
     {
@@ -326,6 +340,12 @@ _TOOLS = [
             "allow_multiple": {"type": "boolean",
                                "description": "action=open: permit a second "
                                "open session for the same project"},
+            "test": {"type": "boolean",
+                     "description": "verification session (open/annotate): "
+                     "the coverage probe, the export and the backtest "
+                     "exclude it; annotate test=false unmarks"},
+            "no_test": {"type": "boolean",
+                        "description": "action=annotate: clear the test mark"},
             "all": {"type": "boolean",
                     "description": "action=show: include read events"},
             "since": {"type": "string"},
@@ -342,6 +362,15 @@ _TOOLS = [
                        "description": "action=export: envelope (startlux = "
                                       "the interchange shape, not the "
                                       "training renderer)"},
+            "include_unresolved": {"type": "boolean",
+                                   "description": "action=export: also emit "
+                                                  "miss/superseded/pending "
+                                                  "windows (eval/audit; the "
+                                                  "default exports accepted "
+                                                  "only)"},
+            "session_cap": {"type": "integer",
+                            "description": "action=export: max samples per "
+                                           "session (default 20)"},
         }, ["action"]),
     },
     {
@@ -412,15 +441,21 @@ def _tool_recommend(conn, args):
                                "exclude", "explore", "seed") if k in args}
     if kw.get("exclude") is not None and not isinstance(kw["exclude"], list):
         kw["exclude"] = [kw["exclude"]]
-    filters: dict = {}
+    # The `filters` object (the search tool's pattern) carries the
+    # rarer recall params; the top-level high-frequency ones override
+    filters: dict = dict(args.get("filters") or {})
     for key in ("kind", "tags", "media", "hero", "curated", "license",
-                "publishable", "expand"):
+                "publishable", "expand", "exact", "substring"):
         if args.get(key) not in (None, False, [], {}):
             filters[key] = args[key]
     if args.get("any"):
         filters["any_"] = True
     if filters:
         kw["filters"] = filters
+    if args.get("include_superseded"):
+        kw["include_superseded"] = True
+    if args.get("interleave") is not None:
+        kw["interleave"] = bool(args["interleave"])
     return recommend_mod.recommend(conn, args["query"], **kw)
 
 
@@ -468,7 +503,8 @@ def _tool_session(conn, args):
             conn, project=args.get("project"), harness=args.get("harness"),
             harness_session_id=args.get("harness_session_id"),
             purpose=args.get("purpose"),
-            allow_multiple=bool(args.get("allow_multiple", False)))
+            allow_multiple=bool(args.get("allow_multiple", False)),
+            test=bool(args.get("test", False)))
     if action == "note":
         text = args.get("text")
         if not text:
@@ -487,12 +523,17 @@ def _tool_session(conn, args):
                 raise ValueError("annotate --event needs purpose")
             return session_mod.annotate_event(
                 conn, int(args["event"]), args["purpose"])
-        if args.get("purpose") is None and args.get("note") is None:
-            raise ValueError("annotate needs purpose and/or note")
+        test = (True if args.get("test") is not None
+                and not args.get("no_test")
+                else (False if args.get("no_test") else None))
+        if (args.get("purpose") is None and args.get("note") is None
+                and test is None):
+            raise ValueError("annotate needs purpose, note and/or test")
         if session_mod.resolve(conn, ref) is None and ref is None:
             session_mod.resolve_or_open(conn)  # implicit open
         s = session_mod.annotate_session(
-            conn, ref, purpose=args.get("purpose"), note=args.get("note"))
+            conn, ref, purpose=args.get("purpose"), note=args.get("note"),
+            test=test)
         if s is None:
             raise ValueError(f"no such session: {ref}")
         return s
@@ -529,7 +570,10 @@ def _tool_session(conn, args):
             raise ValueError("action=export needs for_train=true")
         return recommend_mod.export_for_train(
             conn, out_path=args.get("out"), project=args.get("project"),
-            since=args.get("since"), fmt=args.get("format") or "jsonl")
+            since=args.get("since"), fmt=args.get("format") or "jsonl",
+            include_unresolved=bool(args.get("include_unresolved")),
+            session_cap=int(args.get("session_cap")
+                           or recommend_mod.EXPORT_SESSION_CAP))
 
     if action == "gaps":
         return session_mod.gaps(conn, project=args.get("project"),

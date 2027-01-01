@@ -86,18 +86,22 @@ ae works report <id> [--with-assets] [--json]
           # detail (id/role/note/path/license)
 ae collections list|add|remove | collections asset add|rm <coll-id-or-name> <ref> [--json]
 ae session open [--project P] [--harness H] [--harness-session-id ID] [--purpose S]
-          [--allow-multiple] [--json]
+          [--allow-multiple] [--test] [--json]
           # a second open for a project with one open errors naming the uid
-          #; --allow-multiple is the parallel-agent escape
+          #; --allow-multiple is the parallel-agent escape; --test marks a
+          # verification session (the probe/export/backtest exclude it)
 ae session note [<session>] <text> [--json]    # the 在储存之前做了什么 entry;
           # the first token is a session ref only when it resolves
 ae session close [<session>] [--json]
-ae session annotate [<session>] [--purpose S] [--note S] [--event ID] [--json]
+ae session annotate [<session>] [--purpose S] [--note S] [--event ID]
+        [--test] [--no-test] [--json]
           # --event fills an event's purpose_note (the gaps repair path,
-          # 3); a session --purpose also backfills its events
+          # 3); a session --purpose also backfills its events; --test /
+          # --no-test mark or clear the verification flag
 ae session list [--project P] [--since ISO] [--status open|closed] [--json]
 ae session show [<session>] [--all] [--json]   # default: the active session;
-          # read events hide unless --all
+          # read events hide unless --all; recommend events carry their
+          # resolution (status / accepted ids / negatives count)
 ae session assets [<session>] [--json]
 ae session touched <asset-ref> [--json]        # reverse: every journal entry
           # for one asset — which sessions, purposes, directions
@@ -110,6 +114,39 @@ ae session gaps [--project P] [--since ISO] [--json]
           # import/checkout/get journal automatically (deposit/extract/read);
           # an explicit ref is STRICT (a bogus one errors);
           # resolution: explicit ref > AE_SESSION env > newest open
+ae session export --for-train [--out FILE] [--project P] [--since ISO]
+        [--format jsonl|startlux] [--include-unresolved] [--cap N] [--json]
+          # the ladder's training-data builder: the STORED renders, soft
+          # targets over the batch-accepted letters, negatives, the R0
+          # control vector. Accepted-only by default (superseded/miss/
+          # pending windows carry all-zero targets; --include-unresolved
+          # ships them for eval/audit); newest --cap (default 20) per
+          # session, the victims reported as dropped_by_cap; test
+          # sessions excluded
+
+ae journal purge --before ISO [--project P] [--dry-run] [--json]
+          # retention: events created before the stamp die (sessions
+          # stay); --for-train files are the operator's rm
+ae recommend <query> | --query Q [--k N ≤25] [--model auto|r0|v0|none|shadow]
+        [--session UID] [--project P] [--exclude orient=square|tag:X|
+        subject:X|license=X|kind=X|media]… [--explore N] [--seed N]
+        [--kind K] [--tags T]… [--media] [--hero] [--curated] [--license L]
+        [--publishable] [--expand] [--any] [--exact] [--substring]
+        [--include-superseded] [--interleave] [--json]
+          # the ladder: engine recall -> R0 (RRF + gated reuse + per-path
+          # quotas) -> house render (25 candidates + none, seeded shuffle)
+          # -> letter readout when routed -> recommend event when a
+          # session is open. --exclude tag:/subject: is engine-enforced
+          # EXCLUSION (tag_not); free-text exclusions are prompt-only.
+          # --include-superseded lifts the lifecycle exclusion (a purpose
+          # naming a version WANTS the superseded render); --interleave
+          # runs the team-draft experiment (coin off for the call).
+          # The ε-coin control arm (10%, seed recorded) makes R0 serve +
+          # the model shadow-score on some calls — `arm` rides the event.
+          # An implicit attach that crosses projects warns (pass --session
+          # to override)
+ae model [--json]                   # the ladder's state: model dir + source,
+          # letter-id pin, route + reason, the counters behind it
 ae optimize report [--rule NAME]… [--json]
 ae optimize apply <run-id> [--rule NAME]… [--action A]… [--quarantine-dir D] [--yes] [--json]
 ae report duplicates [--limit N|--count-only|--near [--threshold N ≤7] [--all]]
@@ -123,8 +160,9 @@ ae facets [--field category|kind|subtype|topic|project|tag|era|medium|license|
           # --meta-keys: top-level meta keys + counts
 ae sheet <refs…> | <full search filter surface> [--limit N]
          --out FILE [--cols N] [--thumb PX] [--json]
-          # with no refs, every search filter applies
-ae preview <ref> [--open] [--json]
+          # with no refs, every search filter applies; a session journals
+          # the look (op=sheet, deduped on query+filters)
+ae preview <ref> [--open] [--json]  # a session journals every look (op=preview)
 ae checkout <refs…> --to DIR [--credits CREDITS.md] [--work ID] [--role reference]
             [--link copy|hardlink|move] [--purpose S] [--session UID]
             [--allow-closed] [--require-rights] [--json]
@@ -145,7 +183,11 @@ ae doctor [--json]                   # db identity + source, db_candidates
                                      # (each source's path + asset count), roots, counts, curated coverage,
                                      # FTS drift (assets_fts + desc/body bigram indexes), config, shim,
                                      # session stats, vocabulary (0-hit terms + zero-hit topic rules),
-                                     # profile state (path / source / valid, error on a broken file)
+                                     # profile state (path / source / valid, error on a broken file),
+                                     # the ladder's route + counters, the coverage probe (DUAL:
+                                     # coverage_recall — the gate — + coverage_slate, test sessions
+                                     # excluded) and the journal-hygiene audit (abs-path events,
+                                     # no-op scans, test sessions, over-cap sessions, oldest event)
 ae report synonyms [--json]          # the same vocabulary count: dead terms,
                                      # zero-hit topic rules, the active profile
 ae fetch --query T [--source commons] [--limit N] [--width N] [--out DIR]

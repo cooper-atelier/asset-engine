@@ -965,6 +965,7 @@ PARITY_RENAME = {
     "import": {"work": "work_id", "license_": "license"},
     "fetch": {"work": "work_id"},
     "tag": {"from_file": "file"},   # The bulk jsonl path
+    "session": {"cap": "session_cap"},
 }
 
 

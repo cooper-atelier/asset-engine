@@ -369,6 +369,15 @@ def _cmd_scan(conn, args) -> int:
     if summary.get("incomplete_roots"):
         print("scan: missing checks skipped for " + ", ".join(summary["incomplete_roots"]),
               file=sys.stderr)
+    # Review §4.7: a session-level note, never deposit events — resolution
+    # stays extract-only, and "when did this batch of assets arrive" stays
+    # queryable
+    recommend_mod.record_view_event(conn, "scan", {
+        "roots": args.roots or None,
+        "scanned": summary.get("scanned"), "new": summary.get("new"),
+        "updated": summary.get("updated"),
+        "unchanged": summary.get("unchanged"),
+        "missing": summary.get("missing")})
     _out(args, summary,
          _table([summary], ["scanned", "hashed", "new", "updated", "unchanged",
                             "missing", "unreadable", "superseded", "roots"]))
@@ -491,19 +500,22 @@ def _cmd_recommend(conn, args) -> int:
     letter readout (when routed) → recommend event (when a session is
     open). The table prints the served order; letters ride the event's
     cand_order (seeded shuffle — position-bias control)."""
+    query = args.query if args.query is not None else args.query_pos
     filters: dict = {}
     for key in ("kind", "tags", "media", "hero", "curated", "license",
-                "publishable", "expand"):
+                "publishable", "expand", "exact", "substring"):
         v = getattr(args, key, None)
         if v not in (None, False, [], {}):
             filters[key] = v
     if getattr(args, "any", False):
         filters["any_"] = True
     out = recommend_mod.recommend(
-        conn, args.query, k=args.k, model=args.model,
+        conn, query, k=args.k, model=args.model,
         session=args.session, project=args.project,
         exclude=args.exclude, explore=args.explore, seed=args.seed,
-        filters=filters or None)
+        filters=filters or None,
+        include_superseded=args.include_superseded,
+        interleave=True if args.interleave else None)
     if args.json:
         _out(args, out)
         return 0
@@ -511,10 +523,14 @@ def _cmd_recommend(conn, args) -> int:
     print(f"event     {out['event_id'] or '(no session — not journaled)'}"
           f"   seed {out['seed']}   profile {out['profile_src']}"
           f"   ms {out['ms']}"
-          + (f"   tokens {out['tokens']}" if out.get("tokens") else ""))
+          + (f"   tokens {out['tokens']}" if out.get("tokens") else "")
+          + (f"   arm {out['arm']}" if out.get("arm") != "treatment" else ""))
     if out.get("none_probability") is not None:
+        cc = out.get("chance_corrected")
         print(f"none      {out['none_probability']:.3f}"
-              + ("  [abstain]" if out["abstain"] else ""))
+              + ("  [abstain-raw]" if out.get("abstain_raw") else "")
+              + (f"   p_max {out['p_max']:.3f}  cc {cc:.3f}"
+                 if out.get("p_max") is not None and cc is not None else ""))
     rows = []
     for r in out["rows"]:
         rows.append({"#": r["rank"], "letter": r["letter"],
@@ -538,7 +554,8 @@ def _cmd_model(conn, args) -> int:
         return 0
     md = rs.get("model_dir")
     print(f"model     {md or '(none)'}"
-          + ("  [installed]" if rs.get("installed") else "  [not found]"))
+          + ("  [installed]" if rs.get("installed") else "  [not found]")
+          + (f"  ({rs.get('source')})" if rs.get("source") else ""))
     print(f"kernel    {rs.get('kernel') or '(none)'}"
           f"   venv {recommend_mod.venv_python() or '(none)'}"
           f"   server {rs.get('server') or '(none)'}")
@@ -593,9 +610,39 @@ def _cmd_doctor(conn, args) -> int:
           f"   model {rs.get('model_dir') or '(none)'}"
           + ("  [pinned]" if rs.get("letter_ids_pinned") else "")
           + f"   resolved {rc.get('resolved', 0)}/{recommend_mod.TRAIN_MIN}")
+    cov = out.get("coverage") or {}
+    if cov.get("moments"):
+        slate = (f"   slate {cov['coverage_slate_pct']}%"
+                 if cov.get("coverage_slate_pct") is not None else "")
+        test = (f"   test sessions excluded: {cov['excluded_test_sessions']}"
+                if cov.get("excluded_test_sessions") else "")
+        print(f"coverage  {cov['covered']}/{cov['acceptances']} acceptances "
+              f"in the top-{cov['cap']} recall ({cov['coverage_pct']}%)"
+              + slate + test
+              + f" over {cov['moments']} moment(s), {cov['zero_moments']} zero")
+    jh = out.get("journal_hygiene") or {}
+    if jh:
+        print(f"journal   {jh.get('events', 0)} events, oldest "
+              f"{jh.get('oldest') or '-'}   test sessions "
+              f"{jh.get('test_sessions', 0)}   abs-path events "
+              f"{jh.get('abs_path_events', 0)}   no-op scans "
+              f"{jh.get('noop_scans', 0)}   over-cap sessions "
+              f"{jh.get('over_cap_sessions', 0)}")
     for c in out.get("db_candidates") or []:
         print(f"db cand   {c['source']:8} {c['path']}  ({c['assets']} assets)")
     return 0
+
+
+def _cmd_journal(conn, args) -> int:
+    """The journal's maintenance surface — retention (review §4.1)."""
+    act = args.journal_command
+    if act == "purge":
+        r = recommend_mod.purge_journal(conn, before=args.before,
+                                        project=args.project,
+                                        dry_run=args.dry_run)
+        _out(args, r)
+        return 0
+    raise ValueError(f"unknown journal command: {act}")
 
 
 def _cmd_session(conn, args) -> int:
@@ -607,7 +654,8 @@ def _cmd_session(conn, args) -> int:
         s = session_mod.open_session(
             conn, project=args.project, harness=args.harness,
             harness_session_id=args.harness_session_id,
-            purpose=args.purpose, allow_multiple=args.allow_multiple)
+            purpose=args.purpose, allow_multiple=args.allow_multiple,
+            test=getattr(args, "test", False))
         _out(args, s)
         return 0
     if act == "note":
@@ -635,15 +683,18 @@ def _cmd_session(conn, args) -> int:
             s = session_mod.annotate_event(conn, args.event, args.purpose)
             _out(args, s)
             return 0
-        if args.purpose is None and args.note is None:
-            raise ValueError("annotate needs --purpose and/or --note")
+        test = (True if getattr(args, "test", None)
+                else (False if getattr(args, "no_test", None) else None))
+        if args.purpose is None and args.note is None and test is None:
+            raise ValueError("annotate needs --purpose, --note and/or --test")
         if session_mod.resolve(conn, args.session) is None:
             if args.session is None:
                 session_mod.resolve_or_open(conn)  # implicit open
             else:
                 raise ValueError(f"no such session: {args.session}")
         s = session_mod.annotate_session(
-            conn, args.session, purpose=args.purpose, note=args.note)
+            conn, args.session, purpose=args.purpose, note=args.note,
+            test=test)
         _out(args, s)
         return 0
     if act == "list":
@@ -689,6 +740,10 @@ def _cmd_session(conn, args) -> int:
                     bits.append(e["asset"])
                 if e.get("tags"):
                     bits.append(f"tags: {', '.join(e['tags'][:6])}")
+                if e.get("resolution"):
+                    r = e["resolution"]
+                    acc = ",".join(str(a) for a in r["accepted"][:6]) or "—"
+                    bits.append(f"res {r['status']} [{acc}]")
                 if e.get("purpose_note"):
                     bits.append(f"— {e['purpose_note']}")
                 print("  " + "  ".join(bits))
@@ -727,13 +782,17 @@ def _cmd_session(conn, args) -> int:
                 "[--out PATH] [--format jsonl|startlux]")
         data = recommend_mod.export_for_train(
             conn, out_path=args.out, project=args.project,
-            since=args.since, fmt=args.format)
+            since=args.since, fmt=args.format,
+            include_unresolved=bool(args.include_unresolved),
+            session_cap=args.cap)
         if args.json:
             _out(args, data)
             return 0
         print(f"exported {data['events']} recommend event(s): "
               f"{data['accepted']} accepted / {data['miss']} miss / "
               f"{data['superseded']} superseded"
+              + (f"   ({data['skipped_unresolved']} unresolved skipped)"
+                 if data.get("skipped_unresolved") else "")
               + (f"   -> {data['out']}" if data.get("out")
                  else "  (stdout)"))
         return 0
@@ -1461,6 +1520,18 @@ def _cmd_sheet(conn, args) -> int:
         raise ValueError("nothing to sheet (refs unresolved or no rows)")
     result = sheet_mod.make_sheet(items, args.out, cols=args.cols, thumb=args.thumb)
     result["errors"] = errors
+    # The browse layer (review §4.1): what the agent LOOKED at, not only
+    # what it took — the coverage probe's root cause was that assets were
+    # chosen from contact sheets and the journal could not see browsing
+    kw = _search_kwargs(args) if not refs else {}
+    recommend_mod.record_view_event(conn, "sheet", {
+        "query": kw.get("query"),
+        "filters": {k: v for k, v in kw.items()
+                    if v not in (None, False, [], {}, 0)},
+        "refs": refs or None,
+        "cells": result.get("cells"),
+        "placeholders": result.get("placeholder_cells"),
+        "out": result.get("out")})
     _out(args, result)
     return 0
 
@@ -1489,6 +1560,11 @@ def _cmd_preview(conn, args) -> int:
             subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as e:
             info["open_error"] = str(e)
+    # The browse layer (review §4.1): a preview is a look — every one
+    # records (no dedupe; a repeated preview of one asset is signal)
+    recommend_mod.record_view_event(conn, "preview", {
+        "ref": args.ref, "asset_id": bundle["asset_id"],
+        "path": info["path"], "opened": bool(args.open_)})
     _out(args, info)
     return 0
 
@@ -1600,6 +1676,8 @@ def _dispatch(conn, args) -> int:
             conn, root=args.root, out=args.out, dry_run=args.dry_run)
         _out(args, result)
         return 0
+    if cmd == "journal":
+        return _cmd_journal(conn, args)
     if cmd == "doctor":
         return _cmd_doctor(conn, args)
     if cmd == "fetch":
@@ -2228,6 +2306,9 @@ With no refs, the FULL search filter surface applies —
     so.add_argument("--allow-multiple", action="store_true",
                     help="permit a second open session for the same "
                          "project (parallel agents)")
+    so.add_argument("--test", action="store_true",
+                    help="verification session: the coverage probe, "
+                         "the export and the backtest exclude it")
     so.add_argument("--json", action="store_true")
     sn = ssub.add_parser("note", parents=[common],
                          help="note on the active (or given) session")
@@ -2247,6 +2328,10 @@ With no refs, the FULL search filter surface applies —
     sa.add_argument("--note")
     sa.add_argument("--event", type=int,
                     help="event id (from `session gaps`) — needs --purpose")
+    sa.add_argument("--test", action="store_true",
+                    help="mark the session as verification")
+    sa.add_argument("--no-test", action="store_true",
+                    help="clear the test mark")
     sa.add_argument("--json", action="store_true")
     sl = ssub.add_parser("list", parents=[common])
     sl.add_argument("--project")
@@ -2293,14 +2378,26 @@ With no refs, the FULL search filter surface applies —
     se.add_argument("--since")
     se.add_argument("--format", choices=("jsonl", "startlux"),
                     default="jsonl")
+    se.add_argument("--include-unresolved", action="store_true",
+                    help="also export miss/superseded/pending windows "
+                         "(eval/audit; the default exports accepted only)")
+    se.add_argument("--cap", type=int, default=recommend_mod.EXPORT_SESSION_CAP,
+                    help=f"samples kept per session (default "
+                         f"{recommend_mod.EXPORT_SESSION_CAP}; the victims "
+                         "ride the report as dropped_by_cap)")
     se.add_argument("--json", action="store_true")
 
     rec = sub.add_parser("recommend", parents=[common],
                          help="the recommendation ladder: engine recall -> "
                               "R0 -> house render -> letter readout; "
                               "journaled as a recommend event")
-    rec.add_argument("query")
-    rec.add_argument("--k", type=int, default=recommend_mod.MAX_CANDIDATES)
+    rec.add_argument("query_pos", nargs="?", metavar="QUERY",
+                     help="the task description (or --query)")
+    rec.add_argument("--query",
+                     help="the task description (flag form of the positional)")
+    rec.add_argument("--k", type=int, default=recommend_mod.MAX_CANDIDATES,
+                     help=f"candidates to rank (cap {recommend_mod.MAX_CANDIDATES}"
+                          " + none)")
     rec.add_argument("--model", default="auto",
                      help="auto|r0|v0|v1[:tag]|none|shadow")
     rec.add_argument("--session",
@@ -2323,7 +2420,30 @@ With no refs, the FULL search filter surface applies —
     rec.add_argument("--publishable", action="store_true")
     rec.add_argument("--expand", action="store_true")
     rec.add_argument("--any", action="store_true")
+    rec.add_argument("--exact", action="store_true")
+    rec.add_argument("--substring", action="store_true")
+    rec.add_argument("--include-superseded", action="store_true",
+                     help="lift the lifecycle hard exclusion (a purpose "
+                          "naming a version WANTS the superseded render)")
+    rec.add_argument("--interleave", action="store_true",
+                     help="team-draft interleave R0 and the model (the "
+                          "promotion-window experiment; turns the "
+                          "ε-coin off for the call)")
     rec.add_argument("--json", action="store_true")
+
+    jp = sub.add_parser("journal", parents=[common],
+                        help="journal maintenance (retention)")
+    jsub = jp.add_subparsers(dest="journal_command", required=True)
+    jpu = jsub.add_parser("purge", parents=[common],
+                          help="delete events older than --before (sessions "
+                               "stay; --for-train files are the operator's)")
+    jpu.add_argument("--before", required=True,
+                     help="ISO date — events created before it die "
+                          "(string comparison on the ISO stamp)")
+    jpu.add_argument("--project")
+    jpu.add_argument("--dry-run", action="store_true",
+                     help="report the count without deleting")
+    jpu.add_argument("--json", action="store_true")
 
     mo = sub.add_parser("model", parents=[common],
                         help="the recommendation ladder's model state: "
