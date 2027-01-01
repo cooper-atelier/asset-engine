@@ -59,10 +59,14 @@ CONTROL_EPS = 0.1              # ε-coin: share of routed calls R0 controls
 COVERAGE_MOMENTS = 12          # journal moments the doctor probe replays
 COVERAGE_CAP = 25              # candidate cap of the probe's replay
 EXPORT_SESSION_CAP = 20        # training samples kept per session (hygiene)
-QUOTA = {"fts": 8, "like": 8, "profile": 6, "reuse": 2}
+QUOTA = {"fts": 8, "like": 8, "vec": MAX_CANDIDATES, "profile": 6,
+         "reuse": 2}
                                # R0b per-path quotas (books 03/§3 R0b) — one
                                # recall path cannot crowd the union; first-
-                               # path-wins attribution (review B-7)
+                               # path-wins attribution (review B-7). The vec
+                               # tier's quota IS its cap: vec_k seats the
+                               # tier at search time (<= MAX_CANDIDATES), so
+                               # R0b never re-sinks a semantic member
 INTERLEAVE_ENV = "AE_REC_INTERLEAVE"
 RRF_K = 60                     # reciprocal-rank fusion constant
 W_AFF = 0.5                    # tag/profile affinity weight in R0
@@ -496,8 +500,12 @@ def tier_membership(rows: list[dict], query: str | None, profile: dict,
     """FIRST-PATH-WINS attribution (review B-7): a row can sit in several
     tiers (one row is both an FTS hit and a tag-affinity hit), but the
     per-path quota must attribute each row exactly once. Priority
-    fts > like > profile > reuse — the same predicates r0_scores uses, so
-    attribution and scoring never disagree."""
+    fts > vec > like > profile > reuse — the same predicates r0_scores
+    uses, so attribution and scoring never disagree. The vec tier sits
+    above like because a union member CAN carry `like` in why (it also
+    matches lexically) — but the recall path that seated it is the vec
+    tier, and the dedup guarantees a vec member is never also an FTS
+    page row (score_parts never rides a vec row)."""
     tiers = _tier_ranks(rows)
     q_terms = {t.lower() for t in (query or "").split()}
     prof_tags = {t for t, _ in (profile.get("tags") or [])}
@@ -507,6 +515,9 @@ def tier_membership(rows: list[dict], query: str | None, profile: dict,
         aid = r["asset_id"]
         if aid in tiers["fts"]:
             out[aid] = "fts"
+            continue
+        if r.get("vec_cos") is not None:
+            out[aid] = "vec"
             continue
         if aid in tiers["like"]:
             out[aid] = "like"
@@ -1228,6 +1239,9 @@ _SEARCH_FILTER_NAMES = {
     # (--expand --any) was unreachable through the ladder
     "expand", "any_", "exact", "substring", "diverse_stem",
     "min_bytes", "max_bytes", "has_dims",
+    # The vec tier (v2 recall) — the filters dict carries it so the
+    # recommend EVENT records which calls used vector recall
+    "vec_k", "vec_model",
 }
 
 

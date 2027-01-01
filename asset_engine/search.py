@@ -429,6 +429,18 @@ def search_response(conn: sqlite3.Connection, *,
             "a query term was truncated to 256 chars (SQLite's LIKE "
             "matcher rejects longer patterns) — results cover the "
             "prefix only")
+    # The vec tier says what it did — the empty-table and the failed
+    # embed both degrade silently to the lexical page otherwise, and
+    # the agent reads that as "the corpus lacks the subject"
+    vec_st = (stats or {}).get("vec") or {}
+    if vec_st.get("error"):
+        hints.append(
+            f"vec tier degraded ({vec_st['error']}"
+            + (f", model {vec_st['model']}" if vec_st.get("model") else "")
+            + ") — lexical results only; ae vec build populates the "
+              "asset_vecs table" if "no vectors" in vec_st["error"]
+            else f"vec tier degraded ({vec_st['error']}) — lexical "
+                 "results only")
     budget = filters.get("max_ms") or 1000.0
     if stats and stats.get("ms", 0) > budget:
         if stats.get("like_scan"):
@@ -1531,6 +1543,46 @@ def _rank_score(conn: sqlite3.Connection, terms: list[str],
     return sql, []
 
 
+def _hydrate_ids(conn: sqlite3.Connection, ids: list[int],
+                 hero_preset: bool = False):
+    """Row fields + tags for a set of ids — the main hydration and the
+    vec tier's post-fold join share one query pair. Rights + meta ride
+    the row: `--publishable` used to drop 63.5% of a real corpus with
+    no rights row while the row itself showed no license (null = no
+    rights row, not "checked")."""
+    if not ids:
+        return {}, defaultdict(list)
+    qmarks = ",".join("?" * len(ids))
+    hero_col = (f", ({_hero_curated_sql()}) AS hero_curated"
+                if hero_preset else "")
+    asset_rows = {
+        r["asset_id"]: dict(r)
+        for r in conn.execute(
+            f"""SELECT a.asset_id, a.sha256, a.bytes, a.ext, a.category, a.kind, a.subtype,
+                       a.topic, a.project, a.status, a.lifecycle, a.rating,
+                       a.width, a.height, a.duration_ms,
+                       (SELECT r.license FROM rights r WHERE r.asset_id=a.asset_id) AS license,
+                       (SELECT r.publishable FROM rights r WHERE r.asset_id=a.asset_id) AS publishable,
+                       (SELECT r.attribution_required FROM rights r WHERE r.asset_id=a.asset_id) AS attribution_required,
+                       json_extract(a.meta, '$.era') AS era,
+                       json_extract(a.meta, '$.medium') AS medium,
+                       ({_CURATED_COND}) AS curated{hero_col},
+                       COALESCE((SELECT l.path FROM locations l WHERE l.asset_id=a.asset_id AND l.is_primary=1 LIMIT 1),
+                                (SELECT l.path FROM locations l WHERE l.asset_id=a.asset_id ORDER BY l.location_id LIMIT 1), '') AS path
+                  FROM assets a WHERE a.asset_id IN ({qmarks})""",
+            ids,
+        )
+    }
+    tags_by: dict[int, list] = defaultdict(list)
+    for r in conn.execute(
+        f"""SELECT at.asset_id, t.name FROM asset_tags at JOIN tags t ON t.tag_id=at.tag_id
+             WHERE at.asset_id IN ({qmarks}) ORDER BY t.namespace, t.name""",
+        ids,
+    ):
+        tags_by[r["asset_id"]].append(r["name"])
+    return asset_rows, tags_by
+
+
 def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] | None = None,
            tag_ns: str | None = None, tag_not: list[str] | None = None,
            category: str | None = None, kind=None,
@@ -1550,9 +1602,11 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
            orient: str | None = None,
            era: str | None = None, medium: str | None = None,
            limit: int = 20, offset: int = 0,
-          any_: bool = False,
+           any_: bool = False,
           max_ms: float | None = None,
-          stats: dict | None = None) -> list[dict]:
+          stats: dict | None = None,
+          vec_k: int = 0,
+          vec_model: str | None = None) -> list[dict]:
     t0 = time.monotonic()
     _validate_filters(conn, root=root, category=category, kind=kind, subtype=subtype,
                       topic=topic, project=project, status=status, lifecycle=lifecycle,
@@ -1858,37 +1912,7 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
 
     out: list[dict] = []
     if ids:
-        qmarks = ",".join("?" * len(ids))
-        # Rights + meta ride the row — `--publishable` used to
-        # drop 63.5% of a real corpus with no rights row while the row
-        # itself showed no license (null = no rights row, not "checked")
-        hero_col = (f", ({_hero_curated_sql()}) AS hero_curated"
-                    if hero_preset else "")
-        asset_rows = {
-            r["asset_id"]: dict(r)
-            for r in conn.execute(
-                f"""SELECT a.asset_id, a.sha256, a.bytes, a.ext, a.category, a.kind, a.subtype,
-                           a.topic, a.project, a.status, a.lifecycle, a.rating,
-                           a.width, a.height, a.duration_ms,
-                           (SELECT r.license FROM rights r WHERE r.asset_id=a.asset_id) AS license,
-                           (SELECT r.publishable FROM rights r WHERE r.asset_id=a.asset_id) AS publishable,
-                           (SELECT r.attribution_required FROM rights r WHERE r.asset_id=a.asset_id) AS attribution_required,
-                           json_extract(a.meta, '$.era') AS era,
-                           json_extract(a.meta, '$.medium') AS medium,
-                           ({_CURATED_COND}) AS curated{hero_col},
-                           COALESCE((SELECT l.path FROM locations l WHERE l.asset_id=a.asset_id AND l.is_primary=1 LIMIT 1),
-                                    (SELECT l.path FROM locations l WHERE l.asset_id=a.asset_id ORDER BY l.location_id LIMIT 1), '') AS path
-                      FROM assets a WHERE a.asset_id IN ({qmarks})""",
-                ids,
-            )
-        }
-        tags_by: dict[int, list] = defaultdict(list)
-        for r in conn.execute(
-            f"""SELECT at.asset_id, t.name FROM asset_tags at JOIN tags t ON t.tag_id=at.tag_id
-                 WHERE at.asset_id IN ({qmarks}) ORDER BY t.namespace, t.name""",
-            ids,
-        ):
-            tags_by[r["asset_id"]].append(r["name"])
+        asset_rows, tags_by = _hydrate_ids(conn, ids, hero_preset)
         for p in page:
             row = dict(asset_rows.get(p["asset_id"], {"asset_id": p["asset_id"]}))
             row["tags"] = tags_by.get(p["asset_id"], [])
@@ -1919,9 +1943,42 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
         # [offset, offset+limit) so paginated pages stay stable
         out = _fold_diverse(conn, out, diverse_threshold,
                             stem=diverse_stem)[offset:offset + limit]
+    # The vec tier (v2 recall — design §3 v2) joins the FINAL window:
+    # the fold's over-fetch window would slice a union's tail members
+    # away, so the quota applies to the returned rows — k seats,
+    # deduped against the window, filter-applied; a full window gives
+    # up its weakest tail to the semantic members. The vec rows join
+    # post-fold (unfolded) and skip the snippet pass. Degrades to the
+    # lexical window on a missing embedder or an empty table;
+    # stats["vec"] records which.
+    if vec_k and vec_k > 0 and query:
+        from . import vec as vec_mod
+        added = vec_mod.recall_rows(
+            conn, {r["asset_id"] for r in out}, query, vec_k, vec_model,
+            conds, params, stats)
+        if added:
+            k_used = len(added)
+            vrows, vtags = _hydrate_ids(conn, [i for i, _ in added],
+                                        hero_preset)
+            vlist: list[dict] = []
+            for aid, cos in added:
+                row = dict(vrows.get(aid, {"asset_id": aid}))
+                row["tags"] = vtags.get(aid, [])
+                row["name"] = os.path.basename(row.get("path") or "")
+                row["score"] = None
+                row["vec_cos"] = cos
+                row["snippet"] = ""
+                vlist.append(row)
+            out = out[:max(0, limit - k_used)] + vlist
     if out and all_terms:
         _attach_why(conn, out, all_terms, bodies,
                     {t: expand_terms(conn, t) for t in all_terms} if expand else None)
+    # The vec tier says so — AFTER _attach_why (it assigns `why` per
+    # row, so the mark appended during hydration would be overwritten)
+    for row in out:
+        if (row.get("vec_cos") is not None
+                and "vec" not in (row.get("why") or [])):
+            row.setdefault("why", []).append("vec")
     # The demoted rows say so — a row whose only match for some
     # term came through the prefix wildcard (not the whole word) is
     # marked why:substring (the score already carries the 0.5 factor)

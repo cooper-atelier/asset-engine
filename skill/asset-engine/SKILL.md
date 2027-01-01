@@ -129,7 +129,11 @@ training pool: `ae session export --for-train`. Verification sessions
    ≠ Francisco); `--diverse` folds near-dups out of the page;
    `--subject X` filters the subject namespace; `--min-width`/
    `--max-height`/`--orient`/`--license CC0,PD` are the style-pass
-   filters.
+   filters. `--vec K` is the v2 recall tier — up to K bge-m3 cosine-top
+   members join the window (deduped, filter-applied; `ae vec build`
+   populates the table, `ae vec info` shows coverage) — the lever for
+   when you suspect the corpus semantically HAS the material and the
+   lexical indexes miss it.
 3. Look at them: `ae sheet --query … --category photos --out /tmp/sheet.jpg
    --cols 6` — contact sheet with `#asset_id + license` per cell; ids go
    straight back into `get`/`checkout`. `ae search --query … --sheet

@@ -9,6 +9,7 @@ onto core functions. Unknown method -> ``-32601``; bad JSON line ->
 from __future__ import annotations
 
 import json
+import os
 import sys
 from typing import IO
 
@@ -105,6 +106,12 @@ _TOOLS = [
                                "enum": ["portrait", "landscape", "square"]},
                     "era": {"type": "string"},
                     "medium": {"type": "string"},
+                    "vec_k": {"type": "integer",
+                              "description": "vector-recall quota (the v2 "
+                              "tier): up to this many cosine-top members "
+                              "join the page (0 = lexical only; needs "
+                              "`ae vec build`). The CLI dest is --vec"},
+                    "vec_model": {"type": "string"},
                 },
             },
         }),
@@ -150,6 +157,11 @@ _TOOLS = [
             "substring": {"type": "boolean"},
             "include_superseded": {"type": "boolean"},
             "interleave": {"type": "boolean"},
+            "vec": {"type": "integer",
+                    "description": "vector-recall quota: up to this many "
+                                   "cosine-top members join the slate "
+                                   "(0 = lexical only; needs `ae vec build`)"},
+            "vec_model": {"type": "string"},
             "filters": {"type": "object",
                         "description": "the rarer recall params the engine "
                                        "enforces (tag_not, orient, category, "
@@ -392,6 +404,16 @@ _TOOLS = [
             "all": {"type": "boolean"},
         }, ["ref"]),
     },
+    {
+        "name": "vec",
+        "description": "The embedding-recall tier (v2): action=info reports the asset_vecs table (models, coverage, the active model, the embedder in play); action=search runs a PURE vector search (embed the query, brute-force cosine, no FTS). Building is a batch operation — `ae vec build` on the CLI (the table is empty until then and the search tier reports 'no vectors').",
+        "inputSchema": _schema({
+            "action": {"type": "string", "enum": ["info", "search"]},
+            "query": {"type": "string"},
+            "k": {"type": "integer"},
+            "model": {"type": "string"},
+        }, ["action"]),
+    },
 ]
 
 TOOL_FUNCS = {}
@@ -450,6 +472,12 @@ def _tool_recommend(conn, args):
             filters[key] = args[key]
     if args.get("any"):
         filters["any_"] = True
+    # The vec tier: the CLI dest is `vec`, the search param vec_k —
+    # the filters dict carries it so the recommend EVENT records it
+    if args.get("vec"):
+        filters["vec_k"] = args["vec"]
+    if args.get("vec_model"):
+        filters["vec_model"] = args["vec_model"]
     if filters:
         kw["filters"] = filters
     if args.get("include_superseded"):
@@ -463,6 +491,35 @@ def _tool_doctor(conn, args):
     return service.doctor_payload(conn)
 
 
+def _tool_vec(conn, args):
+    from . import db as dbmod
+    from . import vec as vec_mod
+    action = args.get("action") or "info"
+    if action == "info":
+        return vec_mod.vec_info(conn)
+    if action != "search":
+        raise ValueError(f"unknown vec action: {action!r} (info|search)")
+    query = args.get("query")
+    if not query:
+        raise ValueError("action=search requires query")
+    model = args.get("model") or vec_mod.active_model(conn)
+    if not model:
+        return {"model": None, "query": query, "rows": [],
+                "note": "no vectors built — ae vec build"}
+    qv = vec_mod.embed_query(query)
+    if qv is None:
+        return {"model": model, "query": query, "rows": [],
+                "note": "embedder unavailable (AE_VEC_PY / the model path)"}
+    k = int(args.get("k") or 10)
+    rows = []
+    for aid, cos in vec_mod.cosine_top(conn, qv, k, model):
+        path = dbmod.primary_path(conn, aid)
+        rows.append({"asset_id": aid, "cos": cos, "path": path,
+                     "name": os.path.basename(path or ""),
+                     "tags": [t["name"] for t in dbmod.tags_of(conn, aid)]})
+    return {"model": model, "query": query, "k": k, "rows": rows}
+
+
 # The `filters` object's valid keys — the rarer half of the search
 # surface (the top level keeps the high-frequency one)
 _SEARCH_FILTER_KEYS = (
@@ -471,6 +528,9 @@ _SEARCH_FILTER_KEYS = (
     "max_bytes", "has_dims", "substring", "diverse", "diverse_threshold",
     "diverse_stem", "subject", "min_width", "max_width", "min_height",
     "max_height", "orient", "era", "medium",
+    # The vec tier (v2 recall) — the CLI dest is `vec` (PARITY_RENAME
+    # maps it); the search param is vec_k
+    "vec_k", "vec_model",
 )
 
 
@@ -815,6 +875,7 @@ TOOL_FUNCS = {
     "doctor": _tool_doctor,
     "fetch": _tool_fetch,
     "session": _tool_session,
+    "vec": _tool_vec,
 }
 
 

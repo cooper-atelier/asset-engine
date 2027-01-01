@@ -3,8 +3,8 @@
 [![CI](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License](https://img.shields.io/badge/license-MITNC--1.1-orange)
-![Tests](https://img.shields.io/badge/tests-484-brightgreen)
-![Deps](https://img.shields.io/badge/deps-Pillow%20%2B%20SQLite-lightgrey)
+![Tests](https://img.shields.io/badge/tests-515-brightgreen)
+![Deps](https://img.shields.io/badge/deps-Pillow%20%2B%20numpy%20%2B%20SQLite-lightgrey)
 
 **A local, headless asset library that AI agents can actually search — and
 use safely.**
@@ -15,7 +15,8 @@ mirrors collapse into one asset), the engine extracts what it can
 provenance and lifecycle next to the asset, and exposes one CLI plus an
 MCP server so an agent can find, preview, check out and deposit material
 with a credits trail. No Docker, no database server, no model weights —
-Python 3.12 + SQLite + Pillow.
+Python 3.12 + SQLite + Pillow + numpy (the optional vector tier's
+embedder lives in its own venv).
 
 License: [MITNC-1.1](LICENSE) — MIT plus a No Capture clause, so an
 extraction API can't be used to train a capture system over your corpus
@@ -47,10 +48,11 @@ $ ae checkout 32 30 31 --to assets/historical --credits CREDITS.md
   in 0.2–0.4 s), and a natural-language question hits the docs holding
   its content words. `--expand` cross-language bridging, `--media`/
   `--hero` presets that stop book figures and render caches from burying
-  real material — and a hint after every search that tells the agent
-  *why* the results look the way they do (media buried, subject missing
-  from the corpus, stale index, a coverage gap to bridge, or a slow
-  LIKE fallback the query went through).
+  real material — a bge-m3 vector tier (`--vec K`) joins cosine-top
+  members the lexical indexes miss — and a hint after every search that
+  tells the agent *why* the results look the way they do (media buried,
+  subject missing from the corpus, stale index, a coverage gap to
+  bridge, or a slow LIKE fallback the query went through).
 - **Agents can use things safely.** Rights and provenance live next to
   every asset; `optimize` stages keep/demote decisions as *proposals* an
   agent applies; quarantine moves files, never deletes; `checkout` copies
@@ -64,9 +66,9 @@ $ ae checkout 32 30 31 --to assets/historical --credits CREDITS.md
   `session gaps` queues the ask-user completion when nobody recorded
   it. The conversation stays where the harness keeps it, and the
   journal points at it.
-- **Zero infrastructure.** One Python package, one dependency (Pillow),
-  one SQLite file. The whole engine is ~11k lines you can read in an
-  afternoon.
+- **Zero infrastructure.** One Python package, two dependencies (Pillow,
+  numpy), one SQLite file. The whole engine is ~14k lines (25 modules)
+  you can read in an afternoon.
 
 ## Quickstart (60 seconds)
 
@@ -93,9 +95,9 @@ vocabulary with 0 hits in YOUR db. The no-Python surfaces also include
 
 ## Agent integration
 
-**MCP** (19 tools: scan / search / recommend / similar / get / tag / rate /
+**MCP** (20 tools: scan / search / recommend / similar / get / tag / rate /
 relate / annotate / works / import / optimize_report / optimize_apply /
-stats / export_sidecars / db / doctor / fetch / session):
+stats / export_sidecars / db / doctor / fetch / session / vec):
 
 ```json
 {
@@ -144,10 +146,10 @@ ae session close         # or let the next deposit open the next session
 | Taking material out | `checkout <refs> --to DIR --credits CREDITS.md` — copy/hardlink out with the rights trail |
 | Bringing material back | `import` — dedupe, placement, tags/work/rights, dry-run plan, `--keep-tree`, deposit report, `--dropped` list |
 | "What moved, when, why?" | the `session` journal — import/checkout/get record deposit/extract/read events automatically (tag snapshot at event time); `session touched <ref>` reverses, `gaps` queues the ask-user purpose completion |
-| "Which material serves this task?" | `recommend` — the ladder: engine recall → R0 rules → house render (25 + none) → letter readout when a StartLux model is routed; journaled with the candidate set, resolved batch-aware at checkout; `ae session export --for-train` builds the training pool |
+| "Which material serves this task?" | `recommend` — the ladder: engine recall (optionally `--vec K`, the bge-m3 quota union) → R0 rules → house render (25 + none) → letter readout when a StartLux model is routed; journaled with the candidate set, resolved batch-aware at checkout; `ae session export --for-train` builds the training pool |
 | The corpus lacks the subject | `fetch --query` — Commons search → cache + backoff → import with per-file rights + provenance; zero-row hints name the gap |
 | Which db am I in? | `doctor` — db identity + resolution source, roots, curated coverage, FTS drift, config contents, shim status; every `--json` payload carries `db_path` |
-| The agent needs a contract | 19 MCP tools + one CLI + a bundled skill; CLI↔MCP parity is tested |
+| The agent needs a contract | 20 MCP tools + one CLI + a bundled skill; CLI↔MCP parity is tested |
 | Formats keep growing | One format registry drives every ext-set; `formats.d/` drop-ins add formats without touching the core |
 | Descriptions written elsewhere | `export-okf` / `adopt-okf` — a description-layer mirror (one `.md` per asset + navigation index); the DB stays truth |
 
@@ -199,9 +201,10 @@ trail, this is the shape.
 
 ## Status
 
-v0.1.0 + the recommendation ladder. 484 tests (fixture-corpus golden
-ranking set, write→read-back matrix, format-registry guards, invariant
-sequences, CLI↔MCP parity, format + protocol fuzz, the ladder suite).
+v0.1.0 + the recommendation ladder + the v2 recall infrastructure. 515
+tests (fixture-corpus golden ranking set, write→read-back matrix,
+format-registry guards, invariant sequences, CLI↔MCP parity, format +
+protocol fuzz, the ladder suite, the vector-recall suite).
 Built and re-reviewed over twenty-plus adversarial rounds; the QA
 ledger is kept outside the public repo, and the corpus-driven benchmark
 — retrieval metrics over public corpora, the five-mode CJK latency
@@ -220,25 +223,28 @@ letter out of a routed StartLux-Decision model, every call journaled with
 the frozen candidate set. The session journal already records what moved
 and why (searches, sheets, recommendations, checkouts, deposits, stated
 purposes), and `ae session export --for-train` builds the training pool.
+The **v2 recall infrastructure** ships beside it: `asset_vecs` (schema
+v6), bge-m3 1024-dim embeddings (`ae vec build`, incremental), a
+`--vec K` quota union on search/sheet/recommend, and the MCP `vec` tool.
+
+The coverage probe — the gate that decides when v1's LoRA earns its
+data — reads **5.4%** of the journal's taken assets in the top-25 recall
+of their own stated purposes; the vec tier lifts it to **17.2%** (k=10)
+and **22.6%** (k=25). The ≥50% gate still binds, so recall remains the
+live experiment (the k-dial, description backfill, synonyms): a reranker
+cannot fix recall, and the embedder is what feeds it.
 
 What is *not* built yet, on purpose:
 
 - **v1 — journal LoRA.** No training data exists until the journal accrues
-  ~200 resolved moments (currently 3 sessions; the observed rate is ~2.5
-  moments/day, so ~8–10 weeks). The gate is the coverage probe below, not
-  the clock.
-- **v2 — embedding recall.** No `asset_vecs` table, no embedder, no kNN —
-  design only. The coverage probe reads **4.5%** of the journal's taken
-  assets sit in the top-25 recall of their own stated purposes, which is
-  the honest verdict on today's retrieval: lexical + bigram + tag
-  affinity. A reranker cannot fix that, so **recall is the next
-  experiment** — embedder choice is a controlled A/B inside the v0
-  window, with v0 as the control arm.
-- **Semantic retrieval.** Today the only "semantic" component is the SLM's
-  preference readout — it reranks lexical candidates by letter, it does
-  not generate them. Real semantic analysis arrives with v2's embedder;
-  what exists in the engine today is bm25, CJK bigram indexes, LIKE,
-  dHash near-dupes, and the journal's tag/profile affinity.
+  ~200 resolved moments (currently 3 recommend sessions; the observed
+  rate is ~2.5 moments/day, so ~8–10 weeks). The gate is the coverage
+  probe, not the clock.
+- **Semantic generation.** bge-m3 now generates candidates (cosine over
+  the whole library, `ae vec search` is the pure form); the SLM's
+  preference readout still only reranks them. The lexical side carries
+  bm25, CJK bigram indexes, LIKE, dHash near-dupes, and the journal's
+  tag/profile affinity.
 
 Two boundaries worth knowing: the ladder's **model path** (when
 StartLux-Decision-v1-4B is routed) rides **CC BY-NC 4.0 weights** —

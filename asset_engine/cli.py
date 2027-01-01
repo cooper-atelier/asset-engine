@@ -450,6 +450,8 @@ def _search_kwargs(args) -> dict:
         orient=getattr(args, "orient", None),
         era=getattr(args, "era", None),
         medium=getattr(args, "medium", None),
+        vec_k=getattr(args, "vec", 0),
+        vec_model=getattr(args, "vec_model", None),
     )
 
 
@@ -495,6 +497,70 @@ def _cmd_search(conn, args) -> int:
     return 0
 
 
+def _cmd_vec(conn, args) -> int:
+    """The embedding-recall tier's maintenance surface: build (the
+    batch embed), info (the table), search (pure vector search — the
+    diagnostic shape: no FTS in the loop)."""
+    from . import vec as vec_mod
+    act = args.vec_command
+    if act == "build":
+        def progress(b, t):
+            if not args.json:
+                print(f"\r  {b}/{t}", end="", flush=True)
+        out = vec_mod.build(conn, model=args.model, limit=args.limit,
+                            rebuild=args.rebuild, prune=args.prune,
+                            batch=args.batch, max_len=args.max_len,
+                            text_chars=args.text_chars, timeout=args.timeout,
+                            progress=progress)
+        if not args.json:
+            print()
+        if args.json:
+            _out(args, out)
+            return 0
+        print(f"vec build  {out['model']}  dim {out['dim']}  "
+              f"built {out['built']}  (already {out['already']}, "
+              f"pruned {out['pruned']})  {out['ms'] / 1000:.1f}s  "
+              f"loads {out['loads']}")
+        return 0
+    if act == "info":
+        out = vec_mod.vec_info(conn)
+        if args.json:
+            _out(args, out)
+            return 0
+        if not out["models"]:
+            print("vec  (empty — ae vec build populates the recall tier)")
+            return 0
+        print(f"vec  active {out['active']}  ({out['embedded']}/"
+              f"{out['assets']} assets, {out['coverage_pct']}%)  "
+              f"embedder {out.get('dir') or '?'}")
+        for m in out["models"]:
+            mark = "*" if m["model"] == out["active"] else " "
+            print(f" {mark} {m['model']:<16} {m['assets']:>7} assets  "
+                  f"{m['dim']}d  {m['mb']} MB  latest {m['latest']}")
+        return 0
+    # search
+    model = args.model or vec_mod.active_model(conn)
+    if not model:
+        print("no vectors built — ae vec build")
+        return 0
+    qv = vec_mod.embed_query(args.query)
+    if qv is None:
+        print(f"embedder unavailable (model {model}) — AE_VEC_PY / "
+              f"AE_VEC_MODEL_PATH / the StartLux venv")
+        return 1
+    rows = vec_mod.cosine_top(conn, qv, args.k, model)
+    if args.json:
+        _out(args, {"model": model, "query": args.query, "k": args.k,
+                    "rows": [{"asset_id": i, "cos": c} for i, c in rows]})
+        return 0
+    print(f"model {model}  query {args.query!r}  k {args.k}")
+    from . import db as dbmod
+    for i, c in rows:
+        path = dbmod.primary_path(conn, i)
+        print(f"  {c:.4f}  {i:>6}  {path}")
+    return 0
+
+
 def _cmd_recommend(conn, args) -> int:
     """The ladder's call surface: engine recall → R0 → house render →
     letter readout (when routed) → recommend event (when a session is
@@ -509,6 +575,12 @@ def _cmd_recommend(conn, args) -> int:
             filters[key] = v
     if getattr(args, "any", False):
         filters["any_"] = True
+    # The vec tier rides the filters dict — the recommend EVENT records
+    # which calls used vector recall (the training provenance)
+    if getattr(args, "vec", 0):
+        filters["vec_k"] = args.vec
+    if getattr(args, "vec_model", None):
+        filters["vec_model"] = args.vec_model
     out = recommend_mod.recommend(
         conn, query, k=args.k, model=args.model,
         session=args.session, project=args.project,
@@ -620,6 +692,18 @@ def _cmd_doctor(conn, args) -> int:
               f"in the top-{cov['cap']} recall ({cov['coverage_pct']}%)"
               + slate + test
               + f" over {cov['moments']} moment(s), {cov['zero_moments']} zero")
+    vec = out.get("vec") or {}
+    if vec.get("error"):
+        print(f"vec       (error: {vec['error']})")
+    elif vec.get("models"):
+        m = next((x for x in vec["models"] if x["model"] == vec.get("active")),
+                 vec["models"][0])
+        print(f"vec       {vec['embedded']}/{vec['assets']} embedded "
+              f"({m['model']}, {m['dim']}d, {m['mb']} MB, "
+              f"source {vec.get('dir') or '?'})"
+              + (f"   {len(vec['models'])} models" if len(vec["models"]) > 1 else ""))
+    elif vec:
+        print("vec       (empty — ae vec build populates the recall tier)")
     jh = out.get("journal_hygiene") or {}
     if jh:
         print(f"journal   {jh.get('events', 0)} events, oldest "
@@ -1655,6 +1739,8 @@ def _dispatch(conn, args) -> int:
         return _cmd_search(conn, args)
     if cmd == "recommend":
         return _cmd_recommend(conn, args)
+    if cmd == "vec":
+        return _cmd_vec(conn, args)
     if cmd == "model":
         return _cmd_model(conn, args)
     if cmd == "get":
@@ -1814,6 +1900,16 @@ def _add_search_filters(p) -> None:
                          "stem prefix — opt-in because a real corpus "
                          "cannot tell same-work crops from a chapter's "
                          "figure series without user intent")
+    gv = p.add_argument_group("vector recall")
+    gv.add_argument("--vec", type=int, default=0, metavar="K",
+                    help="vector-recall quota (the v2 tier): embed the "
+                         "query, join up to K cosine-top members to the "
+                         "page (FTS members keep their order; vec seats "
+                         "come off the tail when the page is full). "
+                         "0 = lexical only; needs `ae vec build`")
+    gv.add_argument("--vec-model",
+                    help="asset_vecs model label (default: the most "
+                         "recently built one)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2387,6 +2483,35 @@ With no refs, the FULL search filter surface applies —
                          "ride the report as dropped_by_cap)")
     se.add_argument("--json", action="store_true")
 
+    vc = sub.add_parser("vec", parents=[common],
+                        help="embedding recall (v2): build | info | search")
+    vsub = vc.add_subparsers(dest="vec_command", required=True)
+    vb = vsub.add_parser("build", parents=[common],
+                         help="embed every asset the model lacks (incremental)")
+    vb.add_argument("--model", help="model label (default bge-m3; "
+                                    "AE_VEC_MODEL overrides)")
+    vb.add_argument("--limit", type=int,
+                    help="embed at most this many (smoke/test)")
+    vb.add_argument("--batch", type=int, default=64)
+    vb.add_argument("--max-len", type=int, default=512)
+    vb.add_argument("--text-chars", type=int, default=400,
+                    help="max chars of body/desc per asset text")
+    vb.add_argument("--timeout", type=float, default=3600.0)
+    vb.add_argument("--rebuild", action="store_true",
+                    help="replace the model's rows instead of filling gaps")
+    vb.add_argument("--prune", action="store_true",
+                    help="drop vectors whose asset is gone first")
+    vb.add_argument("--json", action="store_true")
+    vi = vsub.add_parser("info", parents=[common],
+                         help="the asset_vecs table")
+    vi.add_argument("--json", action="store_true")
+    vs = vsub.add_parser("search", parents=[common],
+                         help="pure vector search (no FTS — the diagnostic)")
+    vs.add_argument("--query", required=True)
+    vs.add_argument("-k", type=int, default=10)
+    vs.add_argument("--model")
+    vs.add_argument("--json", action="store_true")
+
     rec = sub.add_parser("recommend", parents=[common],
                          help="the recommendation ladder: engine recall -> "
                               "R0 -> house render -> letter readout; "
@@ -2422,6 +2547,10 @@ With no refs, the FULL search filter surface applies —
     rec.add_argument("--any", action="store_true")
     rec.add_argument("--exact", action="store_true")
     rec.add_argument("--substring", action="store_true")
+    rec.add_argument("--vec", type=int, default=0, metavar="K",
+                     help="vector-recall quota for the recall tier "
+                          "(needs `ae vec build`; rides the event's filters)")
+    rec.add_argument("--vec-model")
     rec.add_argument("--include-superseded", action="store_true",
                      help="lift the lifecycle hard exclusion (a purpose "
                           "naming a version WANTS the superseded render)")

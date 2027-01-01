@@ -572,15 +572,15 @@ same flags (`dropped` as an array argument).
 ## MCP server
 
 Newline-delimited JSON-RPC 2.0 over stdio, protocolVersion `2024-11-05`.
-19 tools: `scan`, `search` (same `{rows, hints, media_hits, hero_hits,
+20 tools: `scan`, `search` (same `{rows, hints, media_hits, hero_hits,
 db_path, assets, ms}` shape as the CLI; 14 top-level params — query/
 kind/tags/media/hero/curated/license/publishable/expand/exact/any/
 limit/offset/max_ms — plus a `filters` object carrying the rarer
 surface (category/tag_ns/tag_not/exclude_kind/subtype/topic/project/
 root/status/lifecycle/rating_min/min_bytes/max_bytes/has_dims/
 substring/diverse/diverse_threshold/diverse_stem/subject/
-min_width/max_width/min_height/max_height/orient/era/medium; unknown
-filter keys error). Payloads come from
+min_width/max_width/min_height/max_height/orient/era/medium/
+vec_k/vec_model; unknown filter keys error). Payloads come from
 `service.py` — the server imports no cli private), `recommend` (the
 recommendation ladder: engine recall → R0 rules (per-path quotas,
 first-path-wins attribution) → house render (25+none, seeded shuffle) →
@@ -588,8 +588,9 @@ letter readout when routed → recommend event when a session is open;
 `model`: auto|r0|v0|none|shadow; `exclude`: structured predicates
 engine-enforced, free text prompt-only; `include_superseded` lifts the
 lifecycle exclusion; `interleave` runs the team-draft experiment (coin
-off); response carries `abstain_raw` (uncalibrated) + `path_mix`; same
-shape as `ae recommend --json`), `get`, `tag` (add/remove + alias_/parent_
+off); `vec`/`vec_model` the vector-recall quota (the v2 tier); response
+carries `abstain_raw` (uncalibrated) + `path_mix`; same shape as
+`ae recommend --json`), `get`, `tag` (add/remove + alias_/parent_
 actions + `bulk`
 (file: a jsonl of {ref|refs, tags, ns?} lines)), `rate`,
 `relate`, `annotate` (meta | text_file), `works` (list/show/add/
@@ -603,7 +604,9 @@ seed's 8 buckets, same pairs as full mode filtered to the seed),
 the journal: open(+allow_multiple+test)/note/close/annotate(+event+
 test/no_test) write; list/show(+all)/assets/touched/find/gaps/export
 (+cap) read; strict refs; a mid-session relate stamps
-`relations.source='session'`).
+`relations.source='session'`), `vec` (the v2 embedding-recall tier:
+info — models/coverage/active + the embedder in play; search — pure
+vector search, no FTS; building is CLI-only, `ae vec build`).
 `tools/call` → `{content:[{type:"text", text:<json>}]}`; tool errors →
 `isError:true`; **unknown argument keys → `isError`**; unknown method →
 `-32601`; bad JSON line → `-32700`. CLI-only commands (no tool): root/init/

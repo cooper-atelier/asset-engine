@@ -3,8 +3,8 @@
 [![CI](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License](https://img.shields.io/badge/license-MITNC--1.1-orange)
-![Tests](https://img.shields.io/badge/tests-484-brightgreen)
-![Deps](https://img.shields.io/badge/deps-Pillow%20%2B%20SQLite-lightgrey)
+![Tests](https://img.shields.io/badge/tests-515-brightgreen)
+![Deps](https://img.shields.io/badge/deps-Pillow%20%2B%20numpy%20%2B%20SQLite-lightgrey)
 
 **一个本地、无头的素材库——AI agent 真的搜得到，也用得安全。**
 
@@ -12,7 +12,8 @@
 资产），引擎提取它能提取的（尺寸、时长、文本、近重复哈希），把版权、
 来源和生命周期存在资产旁边，并提供一个 CLI 加一个 MCP server，让 agent
 能查找、预览、取出、存回素材，全程带着署名痕迹。没有 Docker、没有数据库
-服务、没有模型权重——Python 3.12 + SQLite + Pillow。
+服务、没有模型权重——Python 3.12 + SQLite + Pillow + numpy（可选的向量层，
+embedder 住在自己的 venv 里）。
 
 许可证：[MITNC-1.1](LICENSE)——MIT 加一条 No Capture 条款，提取 API
 就不能被拿来对你的语料训练一套捕获系统（[详情](#许可证)）。
@@ -42,7 +43,8 @@ $ ae checkout 32 30 31 --to assets/historical --credits CREDITS.md
   语料规模级扫描（1.45 亿字符的库答 数学/几何/玫瑰窗 只要
   0.2–0.4 秒），自然语言提问也能命中装着它内容词的那几篇文档。
   `--expand` 跨语言桥接、`--media`/`--hero` 预设挡住书内插图和
-  渲染缓存淹没真素材——外加每次搜索后的一条 hint，告诉 agent
+  渲染缓存淹没真素材——bge-m3 向量层（`--vec K`）把词法索引漏掉的
+  cosine 近邻接进来——外加每次搜索后的一条 hint，告诉 agent
   结果*为什么*长这样（媒体被埋、语料缺这个题材、索引过期、有个
   待补的覆盖缺口，或者这次查询走了贵的 LIKE 兜底）。
 - **Agent 用得安全。**版权与来源就存在每个资产旁边；`optimize` 把
@@ -55,15 +57,16 @@ $ ae checkout 32 30 31 --to assets/historical --credits CREDITS.md
   `get` 自动记账（事件时刻还带 tag 快照）；`--purpose` 在写入时盖章
   意图；没人记录的时候，`session gaps` 把「问用户补全」排进队列。
   对话留在 harness 保存它的地方，日志只指向它。
-- **它推荐该拿什么。**推荐梯子（decision 0011）：引擎召回 → R0 规则
-  （RRF 融合 + 按项目历史收缩门控的复用项）→  house render（25 候选 +
-  none，种子洗牌控位置偏置）→ 路由到 StartLux-4B 时按字母 logits 读出
-  → 会话开着时记 recommend 事件（存渲染字节、cand_order、R0 对照向量）；
-  checkout 按批解析（一个决策时刻平均 7.4 个接受）。`ae session export
-  --for-train` 出训练池；`ae doctor` 打覆盖率探针（recall-first 门）。
-  ε-coin 控制臂（10%，种子入事件）让 R0 对照可解释。
-- **零基础设施。**一个 Python 包、一个依赖（Pillow）、一个 SQLite
-  文件。整个引擎约 11k 行，一个下午能读完。
+- **它推荐该拿什么。**推荐梯子（decision 0011/0012）：引擎召回（可选
+  `--vec K`，bge-m3 配额并集）→ R0 规则（RRF 融合 + 按项目历史收缩
+  门控的复用项）→  house render（25 候选 + none，种子洗牌控位置
+  偏置）→ 路由到 StartLux-4B 时按字母 logits 读出 → 会话开着时记
+  recommend 事件（存渲染字节、cand_order、R0 对照向量）；checkout 按批
+  解析（一个决策时刻平均 7.4 个接受）。`ae session export --for-train`
+  出训练池；`ae doctor` 打覆盖率探针（recall-first 门）。ε-coin 控制臂
+  （10%，种子入事件）让 R0 对照可解释。
+- **零基础设施。**一个 Python 包、两个依赖（Pillow、numpy）、一个
+  SQLite 文件。整个引擎约 14k 行（25 个模块），一个下午能读完。
 
 ## 快速上手（60 秒）
 
@@ -88,9 +91,9 @@ uv run ae checkout <ids…> --to assets/picked --credits CREDITS.md
 
 ## Agent 接入
 
-**MCP**（18 个工具：scan / search / similar / get / tag / rate / relate /
-annotate / works / import / optimize_report / optimize_apply / stats /
-export_sidecars / db / doctor / fetch / session）：
+**MCP**（20 个工具：scan / search / recommend / similar / get / tag / rate /
+relate / annotate / works / import / optimize_report / optimize_apply /
+stats / export_sidecars / db / doctor / fetch / session / vec）：
 
 ```json
 {
@@ -191,8 +194,9 @@ ae session close         # 或者让下一次入库自己开下一个会话
 
 ## 状态
 
-v0.1.0 + 推荐梯子。484 个测试（fixture 语料黄金排序集、写→读回矩阵、
-格式注册表守卫、不变量序列、CLI↔MCP 平价、格式 + 协议 fuzz、梯子套件）。
+v0.1.0 + 推荐梯子 + v2 embedding 召回基建。515 个测试（fixture 语料
+黄金排序集、写→读回矩阵、格式注册表守卫、不变量序列、CLI↔MCP 平价、
+格式 + 协议 fuzz、梯子套件、向量召回套件）。
 经二十多轮对抗性复审构建并反复打磨；QA 账本留在公开仓库之外，语料驱动
 的基准测试 —— 公开语料上的检索指标、五模式 CJK 延迟基准、任务指标、
 梯子的日志原生回测、已记录成绩 —— 住在单独的仓库：
@@ -206,22 +210,25 @@ v0.1.0 + 推荐梯子。484 个测试（fixture 语料黄金排序集、写→�
 是对照臂）→ 25+none 的自家渲染 → 路由到的 StartLux-Decision 模型吐出
 一个字母，每次调用连同冻结的候选集一起写入日志。会话日志已经在记录
 什么动过、为什么（搜索、联系表、推荐、checkout、deposit、说出来的
-目的），`ae session export --for-train` 负责拼训练池。
+目的），`ae session export --for-train` 负责拼训练池。**v2 的召回基建**
+随它一起交付：`asset_vecs`（schema v6）、bge-m3 1024 维向量（`ae vec
+build`，增量）、search/sheet/recommend 上的 `--vec K` 配额并集，以及
+MCP 的 `vec` 工具。
+
+覆盖率探针 —— 决定 v1 的 LoRA 何时配得上它的数据的闸门 —— 读数是
+**5.4%**：日志里被取资产落在它们自己陈述的目的的 top-25 召回内的
+比例；vec 层把它抬到 **17.2%**（k=10）和 **22.6%**（k=25）。≥50% 的
+闸门仍然卡着，所以召回仍是活的实验（k 旋钮、描述回填、同义词）：
+重排修不好召回，喂它的就是 embedder。
 
 刻意还没建的：
 
 - **v1 —— journal LoRA。** 日志攒够约 200 个已解决的 moment 之前没有
-  训练数据（目前 3 个会话；观测速率约 2.5 moment/天，即约 8–10 周）。
-  闸门是下面的覆盖率探针，不是日历。
-- **v2 —— embedding 召回。** 没有 `asset_vecs` 表、没有 embedder、没有
-  kNN —— 只有设计。覆盖率探针的读数是 **4.5%**：日志里被取资产的 4.5%
-  落在它们自己陈述的目的的 top-25 召回内，这是对今天检索的诚实判决：
-  词法 + bigram + tag 亲和。重排修不好召回，所以**下一个实验是召回**
-  —— embedder 选型是 v0 窗口内的受控 A/B，v0 是对照臂。
-- **语义检索。** 今天唯一的"语义"组件是 SLM 的偏好读出 —— 它用字母
-  给词法候选重排，不生成候选。真正的语义分析随 v2 的 embedder 到来；
-  引擎今天有的是 bm25、CJK bigram 索引、LIKE、dHash 近重、以及日志的
-  tag/profile 亲和。
+  训练数据（目前 3 个推荐会话；观测速率约 2.5 moment/天，即约 8–10
+  周）。闸门是覆盖率探针，不是日历。
+- **语义生成。** bge-m3 现在会生成候选了（全库 cosine，`ae vec search`
+  是纯形态）；SLM 的偏好读出仍然只负责重排。词法侧承载 bm25、CJK
+  bigram 索引、LIKE、dHash 近重，以及日志的 tag/profile 亲和。
 
 两条值得知道的边界：梯子的**模型路径**（路由到 StartLux-Decision-v1-4B
 时）踩着 **CC BY-NC 4.0 权重** —— R0（规则）才是 license-clean 路径，

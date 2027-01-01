@@ -27,10 +27,13 @@ ae search [--query T] [--tag T]… [--tag-ns NS] [--tag-not T]… [--category C]
           [--publishable] [--curated] [--exclude-kind K] [--media] [--hero]
           [--substring] [--expand] [--exact] [--diverse]
           [--diverse-threshold N] [--diverse-stem] [--subject T]…
-          [--any] [--max-ms N]
+          [--any] [--max-ms N] [--vec K] [--vec-model M]
           [--min-width N] [--max-width N] [--min-height N] [--max-height N]
           [--orient portrait|landscape|square] [--era E] [--medium M]
           [--sheet FILE] [--cols N] [--thumb PX] [--limit N] [--offset N] [--json]
+          # --vec K: the v2 recall tier — up to K cosine-top members join
+          # the returned window (deduped, filter-applied; a full window
+          # gives up its weakest tail); needs `ae vec build`
           # --media: photo/plate/image/vector/animation/video/font/music with the
           # x2 prior on CURATED hero rows — and curated heroes
           # rank ABOVE uncurated ones; --hero: photo/plate/vector
@@ -132,6 +135,7 @@ ae recommend <query> | --query Q [--k N ≤25] [--model auto|r0|v0|none|shadow]
         subject:X|license=X|kind=X|media]… [--explore N] [--seed N]
         [--kind K] [--tags T]… [--media] [--hero] [--curated] [--license L]
         [--publishable] [--expand] [--any] [--exact] [--substring]
+        [--vec K] [--vec-model M]
         [--include-superseded] [--interleave] [--json]
           # the ladder: engine recall -> R0 (RRF + gated reuse + per-path
           # quotas) -> house render (25 candidates + none, seeded shuffle)
@@ -173,6 +177,15 @@ ae checkout <refs…> --to DIR [--credits CREDITS.md] [--work ID] [--role refere
 ae export-okf [--root R] [--only-tagged] [--out DIR] [--json]
 ae adopt-okf BUNDLE [--overwrite] [--json]
 ae similar <ref> [--threshold N] [--limit N] [--all] [--json]
+ae vec build [--model NAME] [--limit N] [--batch N] [--max-len N]
+         [--text-chars N] [--rebuild] [--prune] [--timeout N] [--json]
+          # the v2 embedder: embed every asset the model lacks
+          # (incremental — a rescan adds assets, the next build fills
+          # them); commits per batch, an interrupted build resumes
+ae vec info [--json]                 # the asset_vecs table: models,
+          # coverage, the active model, the embedder in play
+ae vec search --query Q [-k N] [--model M] [--json]
+          # PURE vector search (no FTS — the diagnostic shape)
 ae export-sidecars [--root R] [--out DIR] [--dry-run] [--only-tagged] [--skip-kinds a,b] [--json]
 ae import-sidecars [--root R] [--out DIR] [--dry-run] [--json]
 ae db info | db reindex-fts [--json] | db check-fts [--json]
@@ -186,8 +199,9 @@ ae doctor [--json]                   # db identity + source, db_candidates
                                      # profile state (path / source / valid, error on a broken file),
                                      # the ladder's route + counters, the coverage probe (DUAL:
                                      # coverage_recall — the gate — + coverage_slate, test sessions
-                                     # excluded) and the journal-hygiene audit (abs-path events,
+                                     # excluded), the journal-hygiene audit (abs-path events,
                                      # no-op scans, test sessions, over-cap sessions, oldest event)
+                                     # and the vec tier (embedded/total, model, dim, MB)
 ae report synonyms [--json]          # the same vocabulary count: dead terms,
                                      # zero-hit topic rules, the active profile
 ae fetch --query T [--source commons] [--limit N] [--width N] [--out DIR]

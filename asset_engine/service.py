@@ -192,7 +192,21 @@ def doctor_payload(conn: sqlite3.Connection) -> dict:
         # has no moments yet, ~seconds when it does
         "coverage": rec_mod_coverage(conn),
         "journal_hygiene": journal_hygiene(conn),
+        # The vec tier's table state (v2 recall) — empty until
+        # `ae vec build`, never a traceback
+        "vec": vec_state(conn),
     }
+
+
+def vec_state(conn: sqlite3.Connection) -> dict:
+    """The vec tier behind a try/except — the same posture as the
+    coverage probe: doctor reports the embedding table (models,
+    coverage, the embedder in play) or the error, never tracebacks."""
+    from . import vec as vec_mod
+    try:
+        return vec_mod.vec_info(conn)
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"}
 
 
 def journal_hygiene(conn: sqlite3.Connection) -> dict:

@@ -19,7 +19,7 @@ import sqlite3
 
 from .model import SOURCE_RANK, norm_tag, split_tag, tag_display
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _FTS_DDL = """
 CREATE VIRTUAL TABLE assets_fts USING fts5(
@@ -165,7 +165,19 @@ CREATE TABLE optimize_proposals (
 CREATE INDEX idx_proposals_state ON optimize_proposals(state, rule);
 """
 
-MIGRATIONS: list[tuple[int, str]] = [(1, _DDL_V1)]
+_VECS_DDL = """
+CREATE TABLE IF NOT EXISTS asset_vecs (
+  asset_id INTEGER NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE,
+  model    TEXT NOT NULL,
+  dim      INTEGER NOT NULL,
+  vec      BLOB NOT NULL,
+  built_at TEXT NOT NULL,
+  PRIMARY KEY (asset_id, model)
+);
+CREATE INDEX IF NOT EXISTS idx_asset_vecs_model ON asset_vecs(model);
+"""
+
+MIGRATIONS: list[tuple[int, str]] = [(1, _DDL_V1), (6, _VECS_DDL)]
 
 
 def _migrate_v2(conn: sqlite3.Connection) -> None:
@@ -318,8 +330,13 @@ def migrate(conn: sqlite3.Connection) -> int:
     for ver, sql in MIGRATIONS:
         if ver > current:
             conn.executescript(sql)
+            # Upsert — the v1 entry never re-ran on an existing db, but
+            # a later MIGRATIONS entry does (the v5 db takes the v6 DDL
+            # and the row already says '5')
             conn.execute(
-                "INSERT INTO schema_meta(key, value) VALUES('DB_VERSION', ?)", (str(ver),)
+                "INSERT INTO schema_meta(key, value) VALUES('DB_VERSION', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(ver),)
             )
     if current < 2:
         _migrate_v2(conn)
@@ -449,7 +466,8 @@ def gc_assets(conn: sqlite3.Connection, days: int = 30, dry_run: bool = False) -
     if ids:
         q = ",".join("?" * len(ids))
         for t in ("locations", "asset_tags", "work_parts", "rights", "provenance",
-                  "texts", "collection_assets", "optimize_proposals", "scan_state"):
+                  "texts", "collection_assets", "optimize_proposals", "scan_state",
+                  "asset_vecs"):
             rows_will_delete[t] = conn.execute(
                 f"SELECT COUNT(*) FROM {t} WHERE asset_id IN ({q})", ids
             ).fetchone()[0]
@@ -467,6 +485,7 @@ def gc_assets(conn: sqlite3.Connection, days: int = 30, dry_run: bool = False) -
     if not dry_run and ids:
         q = ",".join("?" * len(ids))
         conn.execute(f"DELETE FROM scan_state WHERE asset_id IN ({q})", ids)
+        conn.execute(f"DELETE FROM asset_vecs WHERE asset_id IN ({q})", ids)
         conn.execute(f"DELETE FROM assets_fts WHERE rowid IN ({q})", ids)
         conn.execute(f"DELETE FROM assets_desc_fts WHERE rowid IN ({q})", ids)
         conn.execute(f"DELETE FROM assets_body_fts WHERE rowid IN ({q})", ids)

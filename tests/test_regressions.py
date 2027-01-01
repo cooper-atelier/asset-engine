@@ -948,6 +948,9 @@ PARITY_MAP = {
                 ["session", "annotate"], ["session", "list"], ["session", "show"],
                 ["session", "assets"], ["session", "touched"], ["session", "find"],
                 ["session", "gaps"], ["session", "export"]],
+    # `ae vec build` is CLI-only (a batch operation — minutes on the real
+    # library); the tool exposes info + search
+    "vec": [["vec", "search"], ["vec", "info"]],
 }
 # dests intentionally CLI-only (schema has no counterpart; reason inline)
 PARITY_EXC = {
@@ -966,6 +969,9 @@ PARITY_RENAME = {
     "fetch": {"work": "work_id"},
     "tag": {"from_file": "file"},   # The bulk jsonl path
     "session": {"cap": "session_cap"},
+    # The CLI dest is --vec; the search param (and the filters key)
+    # is vec_k — the recommend tool keeps `vec` top-level
+    "search": {"vec": "vec_k"},
 }
 
 

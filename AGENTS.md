@@ -156,6 +156,7 @@ moves; `note='quarantined'`; never deletes). Relation vocabulary lives in
 | `fetch.py` | `ae fetch` — the optional external adapter: Commons `generator=search`+imageinfo → thumb at a standard width (1280/960/500/330) → sha256-URL cache + real UA + 429/5xx backoff (stdlib urllib only) → import with per-file rights (extmetadata or forced) + provenance. Not a crawler; `search_fn`/`fetch_fn` injectable for tests |
 | `optimize.py` | report/apply + quarantine |
 | `sidecars.py` | `.ae/` export + `import_sidecars` read-back |
+| `vec.py` | the v2 embedding recall: `asset_vecs` side table (v6, fp16 per model), the embedder subprocess protocol (StartLux venv, JSONL lines — `AE_VEC_WORKER` is the test seam), incremental build, brute-force cosine (cached fp32 matrix), and `recall_rows` — the membership half of the quota union search() applies post-fold (k seats, dedup, filter-applied; the fold's over-fetch window would slice a union's tail away) |
 | `sheet.py` | `ae sheet` — Pillow contact sheets; placeholder cells for non-raster sources; third label line (dims + why + `+N also` for folded rows) for search rows; `search --sheet` reuses `items_from_rows`/`make_sheet` |
 | `okf.py` | `ae export-okf`/`adopt-okf` — OKF description-layer mirror (frontmatter hand-parsed incl. `|`/`>` block scalars; recursive adopt; `--overwrite` + `skipped_nonempty`; `meta.okf={"sha","desc_written"}`; DB stays truth) |
 | `recommend.py` | the ladder (decision 0011): `recommend()` one call surface (recall → R0 RRF + gated reuse + **per-path quotas** (first-path-wins attribution, `path_mix`) → house render 25+none, seeded shuffle → route → letter readout) · `route()` deterministic (the counters fold into one memoized pass; ε-coin control arm `CONTROL_EPS`; **interleaving mutually exclusive** with it — `--interleave`/`$AE_REC_INTERLEAVE`) · `journal_moments` (**the ONE moment rule** — recommend events first (`rec-<eid>`, slate = stored candidates), else stated purposes, inherited purposes create no moment, test sessions excluded — shared by the probe, the export and the benchmark backtest) · `coverage_probe` (the read-only DUAL gate: `coverage_recall` + `coverage_slate`) · `record_recommend`/`resolve_recommend` (batch-aware; the event carries `readout_ver`/`letter_ids_hash`/`model_temp`/`path_mix`/`experiment`) · `export_for_train` (accepted-only default, per-session cap with `dropped_by_cap` reported) · `record_search_event`/`record_view_event` (the journal hooks — one filter-hygiene rule, scan rides a CHANGE, the missing INCREASE vs the last scan note) · `purge_journal` (retention) · `_parse_model_answer` (the recorded-fixture seam) · the StartLux scorer (subprocess / `AE_REC_SERVER`) |
@@ -211,7 +212,7 @@ suite) and nothing else benchmark-shaped.
 
 ## MCP server (`ae mcp`)
 
-Newline-delimited JSON-RPC 2.0 over stdio, no SDK; 19 tools. The search
+Newline-delimited JSON-RPC 2.0 over stdio, no SDK; 20 tools. The search
 schema keeps 14 top-level params and moves the rarer filter surface into
 a `filters` object (unknown filter keys error); payloads come from
 `service.py` — the server imports no cli private. Wire semantics

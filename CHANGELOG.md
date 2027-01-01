@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- **The v2 embedder** (decision 0012): bge-m3 1024-dim embedding recall.
+  Schema v6 `asset_vecs` (fp16 per model, PK (asset_id, model) — two
+  embedders coexist for the A/B); `vec.py` — the embedder subprocess in
+  the StartLux venv (JSONL lines, `AE_VEC_WORKER` the test seam), the
+  incremental build (commits per batch, resumes), brute-force cosine over
+  a cached fp32 matrix (no ANN at 38k), and `recall_rows` — the
+  membership half of the quota union: k seats, deduped, filter-applied,
+  joined POST-FOLD (the diverse fold's 3× over-fetch window sliced a
+  union's tail members away — found on the real-DB smoke, 0 vec members
+  surviving). Surfaces: `ae vec build|info|search`, `--vec K
+  [--vec-model M]` on search/sheet/recommend (the recommend event's
+  filters record which calls used vector recall — the training
+  provenance), MCP tool #20 `vec` (info/search; build is CLI-only) +
+  `filters.vec_k` on search + top-level `vec` on recommend. `path_mix`
+  gains a `vec` tier (attribution above `like`); `QUOTA["vec"] =
+  MAX_CANDIDATES` (vec_k IS the cap; R0b never re-sinks a semantic
+  member). Degradation: empty table / dead embedder → the lexical window
+  + `stats["vec"]` + a hint. numpy joins the deps. **Measurements (real
+  DB, 38,423 vectors, 78.7 MB, 28–35 min build):** coverage 5.4% →
+  17.2% (vec10) → 22.6% (vec25), zero-moments 10→7 — the ≥50% v1 gate
+  still binds, so recall stays the live experiment; `vec search 玫瑰窗
+  哥特教堂` tops with the actual rose-window photo (cos 0.70); recommend
+  path_mix fts 8 / vec 10, the vec members surviving R0 into the slate.
+  31 tests (`test_vec.py`).
 - **The round-26 review round** (books synthesis + the R25
   verification): 10 new findings (2 P1 / 5 P2 / 2 P3) + 8 books
   tightenings + 8 framework suggestions, applied. **R26-1** the probe's

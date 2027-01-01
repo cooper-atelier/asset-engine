@@ -871,7 +871,7 @@ def test_apply_quota_sinks_full_tiers():
     r0 = [10 - i for i in range(10)] + [0.5, 0.4]
     order = sorted(range(len(rows)), key=lambda i: (-r0[i], i))
     new_order, mix = rec.apply_quota(order, r0, rows, member)
-    assert mix == {"fts": 8, "like": 2, "profile": 0, "reuse": 0}
+    assert mix == {"fts": 8, "like": 2, "vec": 0, "profile": 0, "reuse": 0}
     assert new_order[:8] == [0, 1, 2, 3, 4, 5, 6, 7]
     assert new_order[8:10] == [10, 11]     # the like rows overtake
     assert new_order[10:] == [8, 9]        # the sunk fts tail
