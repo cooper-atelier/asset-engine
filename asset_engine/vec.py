@@ -22,7 +22,7 @@ Resolution (the scorer's env > repo > default shape):
            ``~/Documents/LLMs/bge-m3-embedder``
 - model    ``AE_VEC_MODEL_PATH`` > ``<dir>/model`` > the HF id
            ``BAAI/bge-m3`` (transformers resolves the cache)
-- python   ``AE_VEC_PY`` > the StartLux venv (it carries torch and
+- python   ``AE_VEC_PY`` > the model venv (it carries torch and
            transformers; the engine venv carries neither)
 - worker   ``AE_VEC_WORKER`` (a script path — the test seam) >
            ``<dir>/embed.py`` > the inline source below
@@ -37,8 +37,9 @@ from __future__ import annotations
 import base64
 import json
 import os
-import select
+import queue
 import subprocess
+import threading
 import time
 
 DEFAULT_MODEL_LABEL = "bge-m3"
@@ -196,10 +197,24 @@ class _Worker:
         assert proc.stdin is not None and proc.stdout is not None
         proc.stdin.write(json.dumps(req, ensure_ascii=False) + "\n")
         proc.stdin.flush()
-        r, _, _ = select.select([proc.stdout], [], [], timeout)
-        if not r:
+        # The response line, read under a timeout — select.select is
+        # sockets-only on Windows (WinError 10038 on a pipe handle,
+        # the first CI run's Windows failure), so the read rides a
+        # daemon thread + queue. A timed-out read leaks its thread
+        # until the kill below closes the pipe — by design.
+        q: queue.Queue = queue.Queue(maxsize=1)
+
+        def _read() -> None:
+            try:
+                q.put(proc.stdout.readline())
+            except (OSError, ValueError):
+                q.put("")
+
+        threading.Thread(target=_read, daemon=True).start()
+        try:
+            line = q.get(timeout=timeout)
+        except queue.Empty:
             raise TimeoutError(f"embedder: no answer in {timeout}s")
-        line = proc.stdout.readline()
         if not line:
             raise EOFError("embedder died")
         out = json.loads(line)
@@ -231,7 +246,7 @@ def embed_texts(texts: list[tuple[int, str]], *, batch: int = DEFAULT_BATCH,
     is the slow part; the replay is the cheap half)."""
     argv = argv or worker_argv()
     if argv is None:
-        raise ValueError("no embedder (AE_VEC_PY / the StartLux venv "
+        raise ValueError("no embedder (AE_VEC_PY / the model venv "
                          "and a model path are both required)")
     w = _get_worker(argv)
     out: list[tuple[int, bytes]] = []
@@ -375,7 +390,7 @@ def build(conn, *, model: str | None = None, limit: int | None = None,
     label = model_label(model)
     argv = worker_argv()
     if argv is None:
-        raise ValueError("no embedder (AE_VEC_PY / the StartLux venv "
+        raise ValueError("no embedder (AE_VEC_PY / the model venv "
                          "and a model path are both required)")
     if rebuild:
         conn.execute("DELETE FROM asset_vecs WHERE model=?", (label,))

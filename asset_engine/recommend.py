@@ -4,16 +4,17 @@ Decision 0011 (the design doc lives local under docs/design/ — the
 shipped tree carries no docs/): one pluggable
 function ``score(state, candidates) -> ranked + confidence`` behind
 ``ae recommend`` / MCP ``recommend``. Four rungs, one contract: R0 (rules,
-always available, the control arm), v0 (zero-shot StartLux-4B letter readout),
+always available, the control arm), v0 (zero-shot letter readout from the
+routed SLM),
 v1 (journal-LoRA), v2 (embedding recall). A rung differs only in who fills
 ``scores``; the engine owns recall, render, the event, and the router.
 
-No module-scope MLX import — the model path is a subprocess in the StartLux
+No module-scope MLX import — the model path is a subprocess in the model
 venv (or ``AE_REC_SERVER`` HTTP), so CI (ubuntu+windows, no macOS) stays
 green with the no-model R0 tests.
 
 Contract highlights (the review-round fixes):
-- 25 candidates + ``none`` = 26 options (the StartLux kernel hard-caps a
+- 25 candidates + ``none`` = 26 options (the decision kernel hard-caps a
   choice at 26; ``load_items`` silently skips >26-option rows);
 - the served bytes are stored in the event (``render`` = the kernel row) —
   export never re-renders (tags/desc/rights mutate);
@@ -96,7 +97,7 @@ INSTRUCTIONS = (
 
 def model_dir() -> str | None:
     """AE_MODEL_DIR > models/asset-rec under the repo > the on-disk
-    StartLux-Decision-v1-4B. None when nothing is installed."""
+    decision model. None when nothing is installed."""
     env = os.environ.get("AE_MODEL_DIR")
     if env:
         return env if os.path.isdir(env) else None
@@ -925,8 +926,8 @@ print(json.dumps({"answers": answers, "usage": usage}, ensure_ascii=False))
 
 def model_score(row: dict, timeout: int = 300) -> dict | None:
     """One forward pass over the option letters. AE_REC_SERVER (the
-    persistent StartLux server) when set, else a one-shot subprocess in the
-    StartLux venv. Returns {pick, confidence, probabilities, ms} or None
+    persistent model server) when set, else a one-shot subprocess in the
+    model venv. Returns {pick, confidence, probabilities, ms} or None
     when no model path exists."""
     t0 = time.monotonic()
     url = server_url()
@@ -975,7 +976,7 @@ def model_score(row: dict, timeout: int = 300) -> dict | None:
 def _parse_model_answer(out: dict) -> dict | None:
     """Everything model_score does AFTER the transport: answer extraction,
     probability mapping, token accounting. Split out so CI can feed a
-    recorded StartLux answers/usage JSON through the mapping with no
+    recorded answers/usage JSON through the mapping with no
     macOS and no weights (review §4.10)."""
     ans = (out.get("answers") or {}).get("pick") or {}
     probs = ans.get("probabilities") or {}

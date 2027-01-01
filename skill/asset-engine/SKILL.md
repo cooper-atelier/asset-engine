@@ -69,7 +69,7 @@ ae recommend "玫瑰窗 gothic" --json          # or the MCP recommend tool
 The engine recalls (FTS + bigram + priors), fuses with R0 (RRF over its
 tiers + a reuse term gated by the project's history + per-path quotas),
 renders 25 candidates + `none` (seeded shuffle — position-bias control),
-reads the letters with StartLux-4B when routed, and journals a
+reads the letters with the routed SLM when active, and journals a
 `recommend` event: candidate set, served order, R0's control vector,
 the rendered bytes, the readout's identity (`readout_ver`/
 `letter_ids_hash`). Take from the top rows (`ae get` → `ae checkout`) —

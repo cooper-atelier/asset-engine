@@ -5,7 +5,7 @@
 - **The v2 embedder** (decision 0012): bge-m3 1024-dim embedding recall.
   Schema v6 `asset_vecs` (fp16 per model, PK (asset_id, model) — two
   embedders coexist for the A/B); `vec.py` — the embedder subprocess in
-  the StartLux venv (JSONL lines, `AE_VEC_WORKER` the test seam), the
+  the model venv (JSONL lines, `AE_VEC_WORKER` the test seam), the
   incremental build (commits per batch, resumes), brute-force cosine over
   a cached fp32 matrix (no ANN at 38k), and `recall_rows` — the
   membership half of the quota union: k seats, deduped, filter-applied,
@@ -19,8 +19,11 @@
   gains a `vec` tier (attribution above `like`); `QUOTA["vec"] =
   MAX_CANDIDATES` (vec_k IS the cap; R0b never re-sinks a semantic
   member). Degradation: empty table / dead embedder → the lexical window
-  + `stats["vec"]` + a hint. numpy joins the deps. **Measurements (real
-  DB, 38,423 vectors, 78.7 MB, 28–35 min build):** coverage 5.4% →
+  + `stats["vec"]` + a hint. numpy joins the deps. The worker's response
+  read rides a daemon thread + queue — `select.select` is sockets-only on
+  Windows (WinError 10038 on a pipe handle, the first CI run's Windows
+  failure). **Measurements (real DB, 38,423 vectors, 78.7 MB, 28–35 min
+  build):** coverage 5.4% →
   17.2% (vec10) → 22.6% (vec25), zero-moments 10→7 — the ≥50% v1 gate
   still binds, so recall stays the live experiment; `vec search 玫瑰窗
   哥特教堂` tops with the actual rose-window photo (cos 0.70); recommend
@@ -78,7 +81,7 @@
   staple + the benchmark repo's `tools/backtest_recommend.py` (probe +
   paired R0-vs-v0 over the journal's moments: 4.5% coverage, 13/15
   none-vs-taken); the `_parse_model_answer` recorded-fixture seam (CI
-  maps a recorded StartLux answer with no weights); the cross-project
+  maps a recorded answer with no weights); the cross-project
   attach warning; `--query` alias + the MCP recommend `filters` object;
   `_sanitize` on every corpus-derived field entering the render.
   473 tests (+22).
@@ -101,8 +104,8 @@
   engine-first SLM ladder behind `ae recommend` / MCP tool #19: engine
   recall → R0 (RRF fusion over the engine's own tiers + shrinkage-gated
   reuse) → house render (25 candidates + none, seeded shuffle for
-  position-bias control) → letter readout (StartLux-Decision-v1-4B, one
-  forward pass over the option letters; subprocess or `AE_REC_SERVER`)
+  position-bias control) → letter readout (one forward pass over the
+  option letters; subprocess or `AE_REC_SERVER`)
   → recommend event when a session is open (stored render, batch-aware
   resolution — a moment averages 7.4 acceptances — R0 control vector).
   The coverage probe (real db: 4.5% ≪ 50%) re-scoped the next experiment

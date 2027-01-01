@@ -546,7 +546,7 @@ def _cmd_vec(conn, args) -> int:
     qv = vec_mod.embed_query(args.query)
     if qv is None:
         print(f"embedder unavailable (model {model}) — AE_VEC_PY / "
-              f"AE_VEC_MODEL_PATH / the StartLux venv")
+              f"AE_VEC_MODEL_PATH / the model venv")
         return 1
     rows = vec_mod.cosine_top(conn, qv, args.k, model)
     if args.json:

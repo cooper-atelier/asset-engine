@@ -3,7 +3,7 @@
 [![CI](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License](https://img.shields.io/badge/license-MITNC--1.1-orange)
-![Tests](https://img.shields.io/badge/tests-515-brightgreen)
+![Tests](https://img.shields.io/badge/tests-519-brightgreen)
 ![Deps](https://img.shields.io/badge/deps-Pillow%20%2B%20numpy%20%2B%20SQLite-lightgrey)
 
 **一个本地、无头的素材库——AI agent 真的搜得到，也用得安全。**
@@ -60,7 +60,7 @@ $ ae checkout 32 30 31 --to assets/historical --credits CREDITS.md
 - **它推荐该拿什么。**推荐梯子（decision 0011/0012）：引擎召回（可选
   `--vec K`，bge-m3 配额并集）→ R0 规则（RRF 融合 + 按项目历史收缩
   门控的复用项）→  house render（25 候选 + none，种子洗牌控位置
-  偏置）→ 路由到 StartLux-4B 时按字母 logits 读出 → 会话开着时记
+  偏置）→ 路由到的本地 SLM 按字母 logits 读出 → 会话开着时记
   recommend 事件（存渲染字节、cand_order、R0 对照向量）；checkout 按批
   解析（一个决策时刻平均 7.4 个接受）。`ae session export --for-train`
   出训练池；`ae doctor` 打覆盖率探针（recall-first 门）。ε-coin 控制臂
@@ -194,7 +194,7 @@ ae session close         # 或者让下一次入库自己开下一个会话
 
 ## 状态
 
-v0.1.0 + 推荐梯子 + v2 embedding 召回基建。515 个测试（fixture 语料
+v0.1.0 + 推荐梯子 + v2 embedding 召回基建。519 个测试（fixture 语料
 黄金排序集、写→读回矩阵、格式注册表守卫、不变量序列、CLI↔MCP 平价、
 格式 + 协议 fuzz、梯子套件、向量召回套件）。
 经二十多轮对抗性复审构建并反复打磨；QA 账本留在公开仓库之外，语料驱动
@@ -207,8 +207,8 @@ v0.1.0 + 推荐梯子 + v2 embedding 召回基建。515 个测试（fixture 语�
 ### 梯子走到哪了（2027-01）
 
 梯子目前停在 **v0** —— 第一级带模型的台阶：引擎召回 → R0 规则（永远
-是对照臂）→ 25+none 的自家渲染 → 路由到的 StartLux-Decision 模型吐出
-一个字母，每次调用连同冻结的候选集一起写入日志。会话日志已经在记录
+是对照臂）→ 25+none 的自家渲染 → 路由到的本地 SLM（带字母读出的决策
+模型）吐出一个字母，每次调用连同冻结的候选集一起写入日志。会话日志已经在记录
 什么动过、为什么（搜索、联系表、推荐、checkout、deposit、说出来的
 目的），`ae session export --for-train` 负责拼训练池。**v2 的召回基建**
 随它一起交付：`asset_vecs`（schema v6）、bge-m3 1024 维向量（`ae vec
@@ -230,8 +230,8 @@ MCP 的 `vec` 工具。
   是纯形态）；SLM 的偏好读出仍然只负责重排。词法侧承载 bm25、CJK
   bigram 索引、LIKE、dHash 近重，以及日志的 tag/profile 亲和。
 
-两条值得知道的边界：梯子的**模型路径**（路由到 StartLux-Decision-v1-4B
-时）踩着 **CC BY-NC 4.0 权重** —— R0（规则）才是 license-clean 路径，
+两条值得知道的边界：梯子的**模型路径**（路由到的 SLM 上场时）踩着
+**CC BY-NC 4.0 权重** —— R0（规则）才是 license-clean 路径，
 `ae model` 显示当前是哪条；**prompt 内容来自语料** —— 候选行把路径/tag/
 描述/正文带进渲染，做过清洗（控制字符、状态块仿冒）但不被信任。
 

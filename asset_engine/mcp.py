@@ -122,7 +122,7 @@ _TOOLS = [
                        "(RRF fusion over the engine's tiers + shrinkage-gated "
                        "reuse) -> house render (25 candidates + none, seeded "
                        "shuffle for position-bias control) -> letter readout "
-                       "when routed (StartLux-4B, one forward pass over the "
+                       "when routed (one forward pass over the "
                        "option letters) -> recommend event when a session is "
                        "open (stored render, cand_order, R0 control vector, "
                        "soft targets at export). model: auto (route) | r0 | "

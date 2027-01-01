@@ -3,7 +3,7 @@
 [![CI](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/cooper-atelier/asset-engine/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License](https://img.shields.io/badge/license-MITNC--1.1-orange)
-![Tests](https://img.shields.io/badge/tests-515-brightgreen)
+![Tests](https://img.shields.io/badge/tests-519-brightgreen)
 ![Deps](https://img.shields.io/badge/deps-Pillow%20%2B%20numpy%20%2B%20SQLite-lightgrey)
 
 **A local, headless asset library that AI agents can actually search — and
@@ -73,7 +73,7 @@ $ ae checkout 32 30 31 --to assets/historical --credits CREDITS.md
 ## Quickstart (60 seconds)
 
 ```sh
-uv sync                                     # Python 3.12+, Pillow, pytest
+uv sync                                     # Python 3.12+, Pillow, numpy, pytest
 uv run ae init --db data/assets.db
 uv run ae root add corpus /path/to/your/asset-dir    # any directory
 uv run ae scan --all                        # resumable; minutes at 60k files
@@ -146,7 +146,7 @@ ae session close         # or let the next deposit open the next session
 | Taking material out | `checkout <refs> --to DIR --credits CREDITS.md` — copy/hardlink out with the rights trail |
 | Bringing material back | `import` — dedupe, placement, tags/work/rights, dry-run plan, `--keep-tree`, deposit report, `--dropped` list |
 | "What moved, when, why?" | the `session` journal — import/checkout/get record deposit/extract/read events automatically (tag snapshot at event time); `session touched <ref>` reverses, `gaps` queues the ask-user purpose completion |
-| "Which material serves this task?" | `recommend` — the ladder: engine recall (optionally `--vec K`, the bge-m3 quota union) → R0 rules → house render (25 + none) → letter readout when a StartLux model is routed; journaled with the candidate set, resolved batch-aware at checkout; `ae session export --for-train` builds the training pool |
+| "Which material serves this task?" | `recommend` — the ladder: engine recall (optionally `--vec K`, the bge-m3 quota union) → R0 rules → house render (25 + none) → letter readout when the routed SLM is in play; journaled with the candidate set, resolved batch-aware at checkout; `ae session export --for-train` builds the training pool |
 | The corpus lacks the subject | `fetch --query` — Commons search → cache + backoff → import with per-file rights + provenance; zero-row hints name the gap |
 | Which db am I in? | `doctor` — db identity + resolution source, roots, curated coverage, FTS drift, config contents, shim status; every `--json` payload carries `db_path` |
 | The agent needs a contract | 20 MCP tools + one CLI + a bundled skill; CLI↔MCP parity is tested |
@@ -201,7 +201,7 @@ trail, this is the shape.
 
 ## Status
 
-v0.1.0 + the recommendation ladder + the v2 recall infrastructure. 515
+v0.1.0 + the recommendation ladder + the v2 recall infrastructure. 519
 tests (fixture-corpus golden ranking set, write→read-back matrix,
 format-registry guards, invariant sequences, CLI↔MCP parity, format +
 protocol fuzz, the ladder suite, the vector-recall suite).
@@ -219,8 +219,8 @@ prior wants curated signals to shine.
 
 The ladder ships at **v0** — the first rung with a model: engine recall
 → R0 rules (always the control arm) → a 25+none house render → a single
-letter out of a routed StartLux-Decision model, every call journaled with
-the frozen candidate set. The session journal already records what moved
+letter out of the routed local SLM (a decision model with a letter
+readout), every call journaled with the frozen candidate set. The session journal already records what moved
 and why (searches, sheets, recommendations, checkouts, deposits, stated
 purposes), and `ae session export --for-train` builds the training pool.
 The **v2 recall infrastructure** ships beside it: `asset_vecs` (schema
@@ -246,10 +246,9 @@ What is *not* built yet, on purpose:
   bm25, CJK bigram indexes, LIKE, dHash near-dupes, and the journal's
   tag/profile affinity.
 
-Two boundaries worth knowing: the ladder's **model path** (when
-StartLux-Decision-v1-4B is routed) rides **CC BY-NC 4.0 weights** —
-R0 (rules) is the license-clean path, `ae model` shows which is in
-play; and **prompt content is corpus text** — candidate rows carry
+Two boundaries worth knowing: the ladder's **model path** (when the
+routed SLM is in play) rides **CC BY-NC 4.0 weights** — R0 (rules) is
+the license-clean path, `ae model` shows which is in play; and **prompt content is corpus text** — candidate rows carry
 paths/tags/descriptions/bodies into the render, sanitized (control
 chars, state-block lookalikes) but not trusted.
 

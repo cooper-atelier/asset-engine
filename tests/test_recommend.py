@@ -4,7 +4,7 @@ The contract under test: recall → R0 (RRF fusion + gated reuse) → house
 render (25+none, seeded shuffle) → event (stored render, cand_order, R0
 control vector) → batch-aware resolution → export. Plus the router, the
 exclude grammar, the search-event hook, the MCP/CLI surfaces, and the
-model path (scorer monkeypatched — the StartLux subprocess is the
+model path (scorer monkeypatched — the scorer subprocess is the
 measurements gate's job, not a unit test's).
 """
 
