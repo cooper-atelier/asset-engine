@@ -1,6 +1,6 @@
 [project]
 name = "asset-engine"
-version = "0.1.0"
+version = "0.2.0"
 description = "A local, headless asset library that AI agents can actually search — and use safely"
 readme = "README.md"
 license = "LicenseRef-MITNC-1.1"
