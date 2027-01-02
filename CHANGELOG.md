@@ -23,7 +23,16 @@
   engine's criterion scrubs machine paths (**RENDER_VER 2** — 68/200
   sim events carried `/Users/...` inside a description, and the render
   is training input). The calibration statistic is batched @ full
-  slate (7.46 vs real 7.4). 530 tests.
+  slate (7.46 vs real 7.4). **The curve landed** (n=20/50/100/200 on
+  the 3k sim's frozen holdout — 403 moments, paired bootstrap vs R0):
+  NDCG@5 0.389 → 0.388 → 0.393 → **0.407** (R0 0.417); the paired CI
+  closes monotonically, [−0.051, −0.006] → **[−0.032, +0.012]** —
+  n=200 is the first point whose CI contains zero. ECE is learned by
+  n=20 (0.031 → 0.005, 6×) and flat after; the abstain gate rises with
+  n (skip-AUC 0.476 → 0.567, none-AUC peaks 0.659). Vs the zero-shot
+  readout: a clear win on every metric; vs the R0 control: converging
+  but not crossed at n=200 — the crossover sits just past the curve's
+  resolution (SNR 0.2, 403 moments). 530 tests.
 - **The sim→LoRA round** (v1's execution, review §3; decision 0013): the
   P0 contract + the data generator + the pipeline. **P0** — the synthetic-session
   contract: `session open/annotate --synthetic` (`sessions.meta.
