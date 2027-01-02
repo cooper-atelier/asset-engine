@@ -2,6 +2,79 @@
 
 ## Unreleased
 
+- **The sim→LoRA round** (v1's execution, review §3; decision 0013): the
+  P0 contract + the data generator + the pipeline. **P0** — the synthetic-session
+  contract: `session open/annotate --synthetic` (`sessions.meta.
+  synthetic`), the moment rule / probe / export excluding simulated
+  sessions (never the gate, the dev/holdout split, or the promotion
+  count), doctor counting both marks; `journal_moments`/`export_for_train`
+  gain `include_synthetic` (the SIM's own read of its own journal — the
+  real gate always excludes), and the startlux export envelope carries
+  the target under BOTH `targets` (the trainer's key) and `target`
+  (the audit copy). **P1** — the simulator (benchmark
+  `tools/simulate_users.py`): N virtual users with task-side purposes
+  (never asset-derived), the engine's real recall + R0 render, a utility
+  model with R0-BLIND components (desc bge-m3 cosine + per-(user, asset)
+  latent), batch acceptance (NegBin 7.4/24) + position bonus + none/skip;
+  ground truth rides a manifest, the journal rides the sim db.
+  Calibration against the real stats: batch mean 7.2 (real 7.4), none
+  11.5%, max 20. **P2** — `run_v1.py` (export → temporal split → the
+  kernel's own trainer — the bench copy with the MPS device line, the
+  same-kernel render + letter-softmax CE the server serves with — →
+  merged dir); `eval_recovery.py` (recovery top-1/NDCG@5/pairwise vs
+  the known utility ranking, calibration ECE/Brier vs the soft target,
+  none-ROC); `learning_curve.py` (the n-sweep with moment-bootstrap
+  CIs). The R0 control arm on the sim: top-1 7.5% / NDCG@5 0.30 /
+  pairwise 52.6% — the headroom the adapter must beat. **The first trained
+  adapter (n=100, 2 epochs, dev_loss 4.61 → 3.23) clears the stop
+  condition**: on the honest holdout slice (moments ≥ 100, never trained on)
+  it beats R0/v0 on NDCG@5 — 0.312 vs 0.271/0.274 — with 4× better
+  calibration (ECE 0.007 vs 0.027) and +0.18 none-AUC (0.694 vs 0.515);
+  top-1/pairwise inside R0's noise band. **The transfer test**: the adapter
+  backtested `--paired` on the real 14 moments — 1W/1L/0T, report-only (13/14
+  moments offer no taken asset in the top-25 — the coverage problem showing
+  through; the reading is "no catastrophic sim→real regression"). The engine
+  suite grows the synthetic-contract test with the export side; 529 total.
+- **The round-27 review round** (v0.2.0 critical review): 7 findings
+  (2 P1 / 3 P2 / 1 P3) + the sim→LoRA feasibility plan. **R27-1** the
+  vec index became reproducible — `vec_text` embeds the ROOT-RELATIVE
+  path (portable; the absolute prefix was one machine's), schema **v7**
+  stamps every row with `text_ver`/`embedder_rev`/`max_len`, and a build
+  finding a different generation under one label REFUSES without
+  `--rebuild` (doctor + `vec info` report staleness and the embedded-text
+  composition — "semantics or filenames" answerable). **R27-2** query
+  encoding symmetry — queries carry the bge-m3 retrieval instruction
+  (`AE_VEC_QUERY_PREFIX` opts in; docs embed bare — and the A/B on the
+  journal's 14 real purposes measured BARE queries at ~1.5x the
+  instructed recall on catalog-style docs, 16.4% vs 10.9% at k=10: the
+  instruction is tuned for passage retrieval, so the default is empty),
+  `vec info` reports the text composition. **R27-3** `--vec` respects `--limit` (SEATS the
+  returned window — `--vec 25 --limit 5` returns 5, not 25) and joins the
+  FIRST page only (offset pages repeated members). **R27-4** `stats`
+  rides the response on both surfaces (`vec`: model/k/added/embed_ms/ms/
+  media_added; `ms` now covers the embedder load — the one-shot wall
+  clock agrees). **R27-5** prompt identity — recommend events + the
+  `--for-train` manifest carry `kernel_ver` (sha256 over the kernel
+  package) and `prompt_template_hash` (the render version + sha of the
+  canonical prompt, compiled from jevfmt's SOURCE), the shared
+  train/serve prerequisite for v1 and the simulator. **R27-6** coverage
+  convention — the probe's numbers are the TEST-EXCLUDED moments, moment
+  count noted; `coverage_slate: null` now says WHY (0/N moments have a
+  frozen candidate list); the backtest probe carries `gate: true`.
+  **R27-7** the page's vec members count toward the media/hero hints;
+  worker stderr rides a drain ring ("embedder died" carries the
+  diagnosis); weights are LOCAL-ONLY (no HF-id fallback, worker
+  hub-offline — a missing install is a clear error, not a 2.3 GB
+  download). **P0 of the sim→LoRA plan** (the review's §3.6): the
+  synthetic-session contract — `session open/annotate --synthetic`
+  (`sessions.meta.synthetic`), the moment rule / probe / export
+  excluding simulated sessions (never the gate, the dev/holdout split,
+  or the promotion count), doctor counting both marks. Coverage after
+  the reproducible rebuild (14 moments,
+  test-excluded, bare queries): **5.4% → 16.4% (vec10) → 21.8%
+  (vec25)** — the root-relative text itself lifted coverage ~2 points
+  over the absolute-path index. 10 new tests (`test_vec.py` + the
+  kernel-identity + synthetic-contract tests); 529 total.
 - **The v2 embedder** (decision 0012): bge-m3 1024-dim embedding recall.
   Schema v6 `asset_vecs` (fp16 per model, PK (asset_id, model) — two
   embedders coexist for the A/B); `vec.py` — the embedder subprocess in

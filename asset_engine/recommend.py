@@ -744,6 +744,71 @@ def model_temp() -> float | None:
     return t if isinstance(t, (int, float)) else None
 
 
+def kernel_ver() -> str | None:
+    """The render kernel's identity: sha256 over the kernel package's
+    .py files. The event stores the structured row + its hash — the
+    PROMPT itself is rendered inside the kernel — so a kernel upgrade
+    that changes the template is visible at the event level instead of
+    silently diverging training prompts from served ones."""
+    kd = kernel_dir()
+    if not kd:
+        return None
+    pkg = os.path.join(kd, "startlux_decision")
+    if not os.path.isdir(pkg):
+        return None
+    h = hashlib.sha256()
+    for fn in sorted(os.listdir(pkg)):
+        if fn.endswith(".py"):
+            try:
+                with open(os.path.join(pkg, fn), "rb") as f:
+                    h.update(fn.encode())
+                    h.update(f.read())
+            except OSError:
+                continue
+    return h.hexdigest()[:16]
+
+
+# The canonical input prompt_template_hash renders once — template
+# identity in bytes, independent of any one moment's row
+_CANON_STATE = "asset-engine template probe"
+_CANON_SPEC = {"type": "choice", "instructions": "Pick one.",
+               "criteria": {"0": "alpha", "1": "beta"}}
+_PT_CACHE: dict = {}
+
+
+def prompt_template_hash() -> str | None:
+    """sha of the CANONICAL prompt the kernel renders. The kernel
+    renders prompts internally (jevfmt) and the event stores the row,
+    so this hash — <render version>:<sha of the canonical messages> —
+    is what ties the training prompt to the served one; letter-token
+    training is prompt-format sensitive, and the export manifest
+    carries it. jevfmt is dependency-free, so it imports
+    straight from the kernel tree. None when no kernel dir."""
+    kd = kernel_dir()
+    if kd in _PT_CACHE:
+        return _PT_CACHE[kd]
+    out = None
+    if kd:
+        try:
+            import importlib.util
+            path = os.path.join(kd, "startlux_decision", "jevfmt.py")
+            spec = importlib.util.spec_from_file_location("_ae_jevfmt",
+                                                          path)
+            mod = importlib.util.module_from_spec(spec)
+            # compile the SOURCE, not the possibly-stale __pycache__
+            # — the hash claims the template's bytes
+            with open(path, encoding="utf-8") as f:
+                exec(compile(f.read(), path, "exec"), mod.__dict__)
+            rec = mod.from_systemone(_CANON_STATE, _CANON_SPEC)
+            msgs, _order = mod.messages(rec)
+            out = (f"{mod.VERSION}:"
+                   f"{mod.short_hash(json.dumps(msgs, ensure_ascii=False))}")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            out = None
+    _PT_CACHE[kd] = out
+    return out
+
+
 # ------------------------------------------------------------------ excludes
 
 def parse_excludes(exclude: list[str] | str | None) -> tuple[dict, list[str]]:
@@ -829,6 +894,8 @@ def record_recommend(conn, sess, row: dict, cand_ids: list[int],
         "render_ver": RENDER_VER, "profile_ver": PROFILE_VER,
         "readout_ver": READOUT_VER,
         "letter_ids_hash": letter_ids_hash(), "model_temp": model_temp(),
+        "kernel_ver": kernel_ver(),
+        "prompt_template_hash": prompt_template_hash(),
         "path_mix": path_mix or {},
         "experiment": {"coin": CONTROL_EPS if coin_live else 0.0,
                        "interleave": bool(interleave)},
@@ -1440,7 +1507,8 @@ def _root_name_for(conn, path: str | None) -> str | None:
 
 
 def journal_moments(conn, project: str | None = None,
-                    limit: int | None = None) -> dict:
+                    limit: int | None = None,
+                    include_synthetic: bool = False) -> dict:
     """The moment enumeration — ONE rule for the probe, the export and the
     benchmark repo (review Q3): a session with recommend events yields one
     moment PER recommend event (key = the event_id; the accepted set is
@@ -1459,6 +1527,7 @@ def journal_moments(conn, project: str | None = None,
     sess_sql += " ORDER BY session_id"
     moments: list[dict] = []
     excluded_test = 0
+    excluded_synthetic = 0
     by_sess: dict[int, list] = {}
     for e in _recommend_events(conn):
         by_sess.setdefault(e["session_id"], []).append(e)
@@ -1470,6 +1539,14 @@ def journal_moments(conn, project: str | None = None,
             pass
         if meta.get("test"):
             excluded_test += 1
+            continue
+        if meta.get("synthetic") and not include_synthetic:
+            # the simulator's virtual user never enters the gate, the
+            # dev/holdout split, or the promotion count — the sim lives
+            # in its own db; this is the belt when one leaks. The flag
+            # is the SIM's own backtest reading its own journal — the
+            # real gate always excludes
+            excluded_synthetic += 1
             continue
         recs = by_sess.get(s["session_id"]) or []
         if recs:
@@ -1513,7 +1590,8 @@ def journal_moments(conn, project: str | None = None,
                 "taken": groups[purpose], "slate": None})
     if limit and len(moments) > limit:
         moments = moments[-limit:]
-    return {"moments": moments, "excluded_test": excluded_test}
+    return {"moments": moments, "excluded_test": excluded_test,
+            "excluded_synthetic": excluded_synthetic}
 
 
 def coverage_probe(conn, project: str | None = None,
@@ -1568,6 +1646,7 @@ def coverage_probe(conn, project: str | None = None,
                                  if m["slate"] is not None),
             "zero_moments": zero, "flags": flags, "cap": cap,
             "excluded_test_sessions": jm["excluded_test"],
+            "excluded_synthetic_sessions": jm["excluded_synthetic"],
             "per_moment": per_moment}
 
 
@@ -1576,7 +1655,8 @@ def coverage_probe(conn, project: str | None = None,
 def export_for_train(conn, out_path: str | None = None,
                      project: str | None = None, since: str | None = None,
                      fmt: str = "jsonl", include_unresolved: bool = False,
-                     session_cap: int = EXPORT_SESSION_CAP) -> dict:
+                     session_cap: int = EXPORT_SESSION_CAP,
+                     include_synthetic: bool = False) -> dict:
     """§1.6 — the training-data builder. Per recommend event: the STORED
     render (never re-rendered), the soft target distribution over accepted
     letters, negatives, and the control-arm R0 vector. Hygiene:
@@ -1588,12 +1668,23 @@ def export_for_train(conn, out_path: str | None = None,
     (temporal holdout); this emits the pool."""
     scans = resolution_scan(conn, project=project)
     by_eid = {x["event_id"]: x for x in _recommend_events(conn)}
-    # Test sessions are verification scaffolding, not training data
+    # Test sessions are verification scaffolding, not training data;
+    # synthetic sessions are the simulator's virtual user — neither
+    # enters the pool, the gate, or the dev/holdout split
     test_sess = set()
+    n_synth_excluded = 0
     for r in conn.execute("SELECT session_id, meta FROM sessions"):
         try:
-            if (json.loads(r["meta"] or "{}") or {}).get("test"):
+            meta = json.loads(r["meta"] or "{}") or {}
+            if meta.get("test"):
                 test_sess.add(r["session_id"])
+            elif meta.get("synthetic"):
+                # the sim's OWN db exports its own virtual users — the
+                # flag is the training-data side of journal_moments'
+                # include_synthetic; the REAL library never passes it
+                n_synth_excluded += 1
+                if not include_synthetic:
+                    test_sess.add(r["session_id"])
         except (ValueError, TypeError):
             pass
     # the per-session cap keeps the most RECENT samples (scans are
@@ -1644,6 +1735,8 @@ def export_for_train(conn, out_path: str | None = None,
             "render_ver": d.get("render_ver"), "render_hash":
             d.get("render_hash"),
             "readout_ver": d.get("readout_ver"),
+            "kernel_ver": d.get("kernel_ver"),
+            "prompt_template_hash": d.get("prompt_template_hash"),
             "experiment": d.get("experiment"),
             "state": (d.get("render") or {}).get("state"),
             "instructions": (d.get("render") or {}).get("instructions"),
@@ -1668,9 +1761,13 @@ def export_for_train(conn, out_path: str | None = None,
                        "criteria": {o["id"]: o["criterion"]
                                     for o in rec["options"] or []}}},
                    "target": rec["target"],
+                   # the trainer's key (finetune_lora reads "targets");
+                   # the singular stays as the audit copy
+                   "targets": {"pick": rec["target"]},
                    "meta": {k: rec[k] for k in
                            ("event_id", "session_id", "query", "model",
                             "render_ver", "render_hash", "readout_ver",
+                            "kernel_ver", "prompt_template_hash",
                             "experiment", "status",
                             "cand_order", "candidates", "scores_r0",
                             "scores_index", "arm", "excluded",
@@ -1686,6 +1783,8 @@ def export_for_train(conn, out_path: str | None = None,
             "dropped_by_cap": {"count": len(dropped_by_cap),
                                "event_ids": dropped_by_cap},
             "test_sessions_excluded": len(test_sess),
+            "synthetic_sessions_excluded": (
+                0 if include_synthetic else n_synth_excluded),
             "out": out_path, "format": fmt,
             "scores_index": "options",
             "status_semantics": {

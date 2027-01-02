@@ -13,8 +13,23 @@ The embedder is a SUBPROCESS in its own venv (the scorer pattern — no
 module-scope torch import, CI stays ubuntu+windows without weights):
 one JSON line in, one out per batch.
 
-  in : {"texts": [[id, text], ...], "batch": 64, "max_len": 512}
+  in : {"texts": [[id, text], ...], "batch": 64, "max_len": 512,
+        "prefix": <query instruction, embed side only>}
   out: {"vecs": [[id, b64_fp16], ...], "ms": ...}
+
+The query side CAN carry the bge-m3 retrieval instruction (the
+official asymmetric encoding — doc side bare, query side instructed);
+the default is EMPTY because the A/B on the journal's 14 real purposes
+showed bare queries recall ~1.5x better on catalog-style docs (the
+instruction is tuned for passage retrieval, and these docs are short
+path+tags+desc lines) — ``AE_VEC_QUERY_PREFIX`` opts the instruction
+in. The doc text is ROOT-RELATIVE
+(path under the root, root name prefixed) so the index is portable
+across machines. Every row carries ``text_ver`` / ``embedder_rev`` /
+``max_len``: a changed formula or weights under the same model label
+is detected (``vec info`` / doctor ask for ``--rebuild``) instead of
+silently mixing two vector generations. The weights dir must be local
+— no HF-id fallback, and the worker runs with the hub offline.
 
 Resolution (the scorer's env > repo > default shape):
 
@@ -51,6 +66,21 @@ DEFAULT_BATCH = 64
 DEFAULT_MAX_LEN = 512
 DEFAULT_QUERY_MAX_LEN = 256
 DEFAULT_TEXT_CHARS = 400
+# The embedded path is capped — a long tree must not squeeze the
+# description out of the window
+PATH_MAX_CHARS = 160
+# The text formula's version. "1" (implicit, pre-v7 rows) embedded the
+# ABSOLUTE path; "2" embeds the root-relative path. Bump on any change
+# to the vec_text composition.
+TEXT_VER = "2"
+# The bge-m3 retrieval instruction, opt-in via AE_VEC_QUERY_PREFIX:
+# the official asymmetric usage (doc side bare, query side instructed),
+# but the A/B on the journal's 14 real purposes measured bare queries
+# at ~1.5x the recall of the instructed ones on catalog-style docs
+# (16.4% vs 10.9% at k=10) — the instruction is tuned for passage
+# retrieval, and these docs are short path+tags+desc lines
+DEFAULT_QUERY_PREFIX = ""
+_OFFICIAL_QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章："
 
 _EMBED_WORKER = r"""
 import base64, json, sys, time
@@ -88,7 +118,8 @@ for line in sys.stdin:
     req = json.loads(line)
     t0 = time.monotonic()
     pairs = req["texts"]
-    vecs = _embed([t for _, t in pairs], req.get("batch", 64),
+    prefix = req.get("prefix") or ""
+    vecs = _embed([prefix + t for _, t in pairs], req.get("batch", 64),
                   req.get("max_len", 512))
     print(json.dumps({"vecs": [[i, base64.b64encode(v.tobytes()).decode()]
                                for (i, _), v in zip(pairs, vecs)],
@@ -126,8 +157,11 @@ def embed_source() -> str | None:
 
 
 def model_path() -> str | None:
-    """The weights the worker loads: AE_VEC_MODEL_PATH > <dir>/model
-    > the HF id (transformers resolves the cache itself)."""
+    """The weights the worker loads: AE_VEC_MODEL_PATH > <dir>/model.
+    LOCAL ONLY — no HF-id fallback: the library's privacy boundary is
+    "the embedder never reaches the network", and an HF id would make
+    a missing install silently download 2.3 GB (the worker additionally
+    runs with the hub offline, so a stray id fails loudly instead)."""
     env = os.environ.get("AE_VEC_MODEL_PATH")
     if env:
         return env
@@ -136,7 +170,14 @@ def model_path() -> str | None:
         local = os.path.join(d, "model")
         if os.path.isdir(local):
             return local
-    return "BAAI/bge-m3"
+    return None
+
+
+def query_prefix() -> str:
+    """The retrieval instruction prepended to QUERIES (doc side bare —
+    the model's asymmetric encoding). Empty string disables."""
+    p = os.environ.get("AE_VEC_QUERY_PREFIX")
+    return DEFAULT_QUERY_PREFIX if p is None else p
 
 
 def embed_python() -> str | None:
@@ -156,7 +197,9 @@ def model_label(explicit: str | None = None) -> str:
 def worker_argv(py: str | None = None) -> list[str] | None:
     """[python, script|-c source, model_path] for the worker. The
     AE_VEC_WORKER env (a script path) is the test seam; then an
-    embed.py in the embedder dir; then the inline source."""
+    embed.py in the embedder dir; then the inline source. A missing
+    python or model path means no embedder — the error says what to
+    install (the HF-id fallback is gone on purpose)."""
     py = py or embed_python()
     mp = model_path()
     if not py or not mp:
@@ -177,20 +220,46 @@ def worker_argv(py: str | None = None) -> list[str] | None:
 class _Worker:
     """A lazily started embedder subprocess. One model load serves
     every request of the process (the probe's 15 replays pay it once);
-    a dead pipe kills and the next request respawns."""
+    a dead pipe kills and the next request respawns. Stderr rides a
+    drain thread into a small ring — "embedder died" without the last
+    lines is a diagnosis, not a message."""
+
+    _ERR_LINES = 30
 
     def __init__(self, argv: list[str]):
         self._argv = argv
         self._proc: subprocess.Popen | None = None
         self.loads = 0
+        self._err: list[str] = []
+        self._err_done = threading.Event()
+
+    def err_tail(self) -> str:
+        return "\n".join(self._err[-self._ERR_LINES:])
 
     def _ensure(self) -> subprocess.Popen:
         if self._proc is None or self._proc.poll() is not None:
+            self._err = []
+            self._err_done = threading.Event()
             self._proc = subprocess.Popen(
                 self._argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, text=True, bufsize=1)
+                stderr=subprocess.PIPE, text=True, bufsize=1,
+                env={**os.environ,
+                     "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
             self.loads += 1
+            threading.Thread(target=self._drain_err,
+                             args=(self._proc,), daemon=True).start()
         return self._proc
+
+    def _drain_err(self, proc: subprocess.Popen) -> None:
+        try:
+            for line in proc.stderr:
+                self._err.append(line.rstrip("\n"))
+                if len(self._err) > self._ERR_LINES * 2:
+                    del self._err[:self._ERR_LINES]
+        except (OSError, ValueError):
+            pass
+        finally:
+            self._err_done.set()
 
     def request(self, req: dict, timeout: float) -> list[tuple[int, bytes]]:
         proc = self._ensure()
@@ -216,7 +285,12 @@ class _Worker:
         except queue.Empty:
             raise TimeoutError(f"embedder: no answer in {timeout}s")
         if not line:
-            raise EOFError("embedder died")
+            # the drain thread may still be filling the ring — the
+            # diagnosis is the point, so wait for it briefly
+            self._err_done.wait(0.5)
+            tail = self.err_tail()
+            raise EOFError("embedder died" +
+                           (f": {tail[-400:]}" if tail else ""))
         out = json.loads(line)
         return [(int(i), base64.b64decode(b)) for i, b in out["vecs"]]
 
@@ -240,10 +314,12 @@ def _get_worker(argv: list[str], fresh: bool = False) -> _Worker:
 
 def embed_texts(texts: list[tuple[int, str]], *, batch: int = DEFAULT_BATCH,
                 max_len: int = DEFAULT_MAX_LEN, timeout: float = 600.0,
-                argv: list[str] | None = None) -> list[tuple[int, bytes]]:
+                argv: list[str] | None = None,
+                prefix: str | None = None) -> list[tuple[int, bytes]]:
     """Embed (id, text) pairs through the worker, batched. A dead pipe
     or a timeout respawns once and replays the batch (the model load
-    is the slow part; the replay is the cheap half)."""
+    is the slow part; the replay is the cheap half). `prefix` is the
+    retrieval instruction — queries carry it, the doc side does not."""
     argv = argv or worker_argv()
     if argv is None:
         raise ValueError("no embedder (AE_VEC_PY / the model venv "
@@ -253,6 +329,8 @@ def embed_texts(texts: list[tuple[int, str]], *, batch: int = DEFAULT_BATCH,
     for i in range(0, len(texts), batch):
         chunk = texts[i:i + batch]
         req = {"texts": chunk, "batch": batch, "max_len": max_len}
+        if prefix:
+            req["prefix"] = prefix
         for attempt in (0, 1):
             try:
                 out.extend(w.request(req, timeout if attempt == 0
@@ -266,17 +344,28 @@ def embed_texts(texts: list[tuple[int, str]], *, batch: int = DEFAULT_BATCH,
     return out
 
 
-def embed_query(text: str, *, max_len: int = DEFAULT_QUERY_MAX_LEN,
+def query_max_len() -> int:
+    env = os.environ.get("AE_VEC_QUERY_MAX_LEN")
+    try:
+        return int(env) if env else DEFAULT_QUERY_MAX_LEN
+    except ValueError:
+        return DEFAULT_QUERY_MAX_LEN
+
+
+def embed_query(text: str, *, max_len: int | None = None,
                 timeout: float = 180.0) -> bytes | None:
     """One query vector, or None when no embedder answers (the vec
     tier degrades to the lexical one — a missing embedder is a
-    coverage story, not a crash)."""
+    coverage story, not a crash). The retrieval instruction rides
+    with it — the doc side embeds bare, the asymmetry is the model's."""
     argv = worker_argv()
     if argv is None or not text or not text.strip():
         return None
     try:
-        (vid, raw), = embed_texts([(0, text)], batch=1, max_len=max_len,
-                                  timeout=timeout, argv=argv)
+        (vid, raw), = embed_texts([(0, text)], batch=1,
+                                  max_len=max_len or query_max_len(),
+                                  timeout=timeout, argv=argv,
+                                  prefix=query_prefix())
     except (TimeoutError, EOFError, OSError, ValueError):
         return None
     return raw
@@ -284,16 +373,66 @@ def embed_query(text: str, *, max_len: int = DEFAULT_QUERY_MAX_LEN,
 
 # ------------------------------------------------------------------ embed text
 
+def _rel_path(conn, asset_id: int) -> str:
+    """``root_name/<path under the root>`` — the PORTABLE form of the
+    primary path. The stored path is absolute (a machine prefix that
+    means nothing to another machine and squeezes the token window);
+    the root name carries the identity the prefix used to."""
+    r = conn.execute(
+        """SELECT l.path, ro.name AS root, ro.path AS root_path
+             FROM locations l LEFT JOIN roots ro ON ro.root_id=l.root_id
+            WHERE l.asset_id=? AND l.is_primary=1""", (asset_id,)).fetchone()
+    if not r or not r["path"]:
+        return ""
+    path, rp = r["path"], r["root_path"] or ""
+    if rp and path.startswith(rp):
+        path = path[len(rp):].lstrip("/")
+    root = r["root"] or ""
+    path = f"{root}/{path}" if root else path
+    return path[:PATH_MAX_CHARS]
+
+
+def embedder_rev() -> str | None:
+    """Identity hash of the weights directory's CONFIG files (config,
+    tokenizer, module list) — a formula change or a weights swap under
+    the same model label must be VISIBLE in the table, or two vector
+    generations coexist under one label and cosines drift silently.
+    None when no local dir (nothing to hash)."""
+    import hashlib
+    d = model_path()
+    if not d or not os.path.isdir(d):
+        return None
+    names = ("config.json", "tokenizer_config.json", "tokenizer.json",
+             "special_tokens_map.json", "sentencepiece.bpe.model",
+             "modules.json", "sentence_bert_config.json",
+             "config_sentence_transformers.json")
+    h = hashlib.sha256()
+    hit = False
+    for fn in sorted(names):
+        p = os.path.join(d, fn)
+        if os.path.isfile(p):
+            try:
+                with open(p, "rb") as f:
+                    h.update(fn.encode())
+                    h.update(f.read())
+                hit = True
+            except OSError:
+                continue
+    return h.hexdigest()[:16] if hit else None
+
+
 def vec_text(conn, asset_id: int, *, max_chars: int = DEFAULT_TEXT_CHARS,
              tags: list[str] | None = None) -> str:
     """What an asset is, in the order the embedder should weight it:
     the root-relative path (the corpus is organised by book/topic —
     the directory names carry the semantics), the tags, then the
-    description (body first; manifest/OKF text behind it)."""
+    description (body first; manifest/OKF text behind it). The path is
+    the root-relative form, so the embedded text — and the index built
+    from it — is portable across machines."""
     from . import db as dbmod
     from . import search as search_mod
     parts: list[str] = []
-    path = dbmod.primary_path(conn, asset_id) or ""
+    path = _rel_path(conn, asset_id)
     if path:
         parts.append(path)
     if tags is None:
@@ -338,28 +477,97 @@ def active_model(conn) -> str | None:
     return r["model"] if r else None
 
 
+def _stale_count(conn, label: str, rev: str | None, max_len: int) -> int:
+    """Rows of `label` built with a different formula generation —
+    text_ver / embedder_rev / max_len all disagreeing with the current
+    build parameters. NULL means pre-v7: formula unknown, i.e. stale
+    (the review's silent-mixing case). The rev axis is skipped when no
+    local weights dir exists to hash."""
+    conds = ["(text_ver IS NULL OR text_ver != ?)"]
+    params: list = [TEXT_VER]
+    if rev is not None:
+        conds.append("(embedder_rev IS NULL OR embedder_rev != ?)")
+        params.append(rev)
+    conds.append("(max_len IS NULL OR max_len != ?)")
+    params.append(int(max_len))
+    return conn.execute(
+        f"SELECT COUNT(*) FROM asset_vecs WHERE model=? "
+        f"AND ({' OR '.join(conds)})", [label] + params).fetchone()[0]
+
+
+def text_composition(conn, sample: int = 2000) -> dict:
+    """What the vec tier actually embeds — median character counts of
+    the path / tags / description parts over a sample, plus the share
+    of assets with a description. "Is this layer encoding semantics or
+    filenames?" should be answerable without opening a file."""
+    from . import search as search_mod
+    import statistics
+    n = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+    step = max(1, n // max(1, sample))
+    ids = [r[0] for r in conn.execute(
+        """SELECT asset_id FROM assets
+            WHERE asset_id % ? = 0 ORDER BY asset_id""", (step,))]
+    paths, tags_n, descs = [], [], []
+    with_desc = 0
+    for aid in ids:
+        p = _rel_path(conn, aid)
+        paths.append(len(p))
+        tags_n.append(len(", ".join(
+            r["name"] for r in conn.execute(
+                """SELECT t.name FROM asset_tags at JOIN tags t
+                    ON t.tag_id=at.tag_id WHERE at.asset_id=?""", (aid,)))))
+        row = conn.execute("SELECT body FROM texts WHERE asset_id=?",
+                           (aid,)).fetchone()
+        d = (row["body"] if row and row["body"]
+             else search_mod._desc_text(conn, aid)) or ""
+        descs.append(len(" ".join(d.split())))
+        if d:
+            with_desc += 1
+    med = lambda xs: int(statistics.median(xs)) if xs else 0
+    return {"sample": len(ids), "path_chars_med": med(paths),
+            "tags_chars_med": med(tags_n), "desc_chars_med": med(descs),
+            "with_desc_pct": (round(100.0 * with_desc / len(ids), 1)
+                              if ids else None)}
+
+
 def vec_info(conn) -> dict:
+    rev = embedder_rev()
     models = []
     for r in conn.execute(
             """SELECT model, COUNT(*) AS n, MIN(dim) AS dim_min,
                       MAX(dim) AS dim_max, SUM(LENGTH(vec)) AS bytes,
-                      MAX(built_at) AS latest
+                      MAX(built_at) AS latest,
+                      MIN(text_ver) AS tv_min, MAX(text_ver) AS tv_max,
+                      MIN(embedder_rev) AS rv_min, MAX(embedder_rev) AS rv_max,
+                      MIN(max_len) AS ml_min, MAX(max_len) AS ml_max
                  FROM asset_vecs GROUP BY model ORDER BY latest DESC"""):
         models.append({"model": r["model"], "assets": r["n"],
                        "dim": (r["dim_min"] if r["dim_min"] == r["dim_max"]
                                else f"{r['dim_min']}-{r['dim_max']}"),
                        "mb": round((r["bytes"] or 0) / 1e6, 1),
-                       "latest": r["latest"]})
+                       "latest": r["latest"],
+                       "text_ver": (r["tv_min"] if r["tv_min"] == r["tv_max"]
+                                    else f"{r['tv_min']}/{r['tv_max']}"),
+                       "embedder_rev": (r["rv_min"] if r["rv_min"] == r["rv_max"]
+                                        else f"{r['rv_min']}/{r['rv_max']}"),
+                       "max_len": (r["ml_min"] if r["ml_min"] == r["ml_max"]
+                                   else f"{r['ml_min']}/{r['ml_max']}"),
+                       "stale": _stale_count(
+                           conn, r["model"], rev, DEFAULT_MAX_LEN)})
     total = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
     active = active_model(conn)
     embedded = next((m["assets"] for m in models
                      if m["model"] == active), 0)
-    return {"models": models, "assets": total, "active": active,
-            "embedded": embedded,
-            "coverage_pct": (round(100.0 * embedded / total, 1)
-                             if total else None),
-            "dir": embed_source(), "model_path": model_path(),
-            "python": embed_python()}
+    out = {"models": models, "assets": total, "active": active,
+           "embedded": embedded,
+           "coverage_pct": (round(100.0 * embedded / total, 1)
+                            if total else None),
+           "dir": embed_source(), "model_path": model_path(),
+           "python": embed_python(), "text_ver": TEXT_VER,
+           "embedder_rev": rev}
+    if total:
+        out["composition"] = text_composition(conn)
+    return out
 
 
 def prune_orphans(conn) -> int:
@@ -384,7 +592,10 @@ def build(conn, *, model: str | None = None, limit: int | None = None,
     construction (a rescan adds assets; the next build fills them).
     `rebuild` replaces the model's rows; `prune` drops orphans first.
     Commits per batch, so an interrupted build resumes where it
-    stopped."""
+    stopped. Every row is stamped with text_ver / embedder_rev /
+    max_len; a build that finds rows of the same label stamped with a
+    DIFFERENT generation refuses (without --rebuild) instead of mixing
+    them silently."""
     from . import db as dbmod
     t0 = time.monotonic()
     label = model_label(model)
@@ -392,6 +603,13 @@ def build(conn, *, model: str | None = None, limit: int | None = None,
     if argv is None:
         raise ValueError("no embedder (AE_VEC_PY / the model venv "
                          "and a model path are both required)")
+    rev = embedder_rev()
+    stale = _stale_count(conn, label, rev, max_len)
+    if stale and not rebuild:
+        raise ValueError(
+            f"{stale} rows of '{label}' carry a different generation "
+            f"(text_ver {TEXT_VER}, embedder_rev {rev or '?'}, "
+            f"max_len {max_len}) — rerun with --rebuild")
     if rebuild:
         conn.execute("DELETE FROM asset_vecs WHERE model=?", (label,))
         conn.commit()
@@ -435,12 +653,17 @@ def build(conn, *, model: str | None = None, limit: int | None = None,
             elif d != dim:
                 raise ValueError(f"mixed dims in build: {d} vs {dim}")
             conn.execute(
-                """INSERT INTO asset_vecs(asset_id, model, dim, vec, built_at)
-                   VALUES(?,?,?,?,?)
+                """INSERT INTO asset_vecs(asset_id, model, dim, vec,
+                                          built_at, text_ver, embedder_rev,
+                                          max_len)
+                   VALUES(?,?,?,?,?,?,?,?)
                    ON CONFLICT(asset_id, model) DO UPDATE
                    SET vec=excluded.vec, dim=excluded.dim,
-                       built_at=excluded.built_at""",
-                (vid, label, d, raw, now))
+                       built_at=excluded.built_at,
+                       text_ver=excluded.text_ver,
+                       embedder_rev=excluded.embedder_rev,
+                       max_len=excluded.max_len""",
+                (vid, label, d, raw, now, TEXT_VER, rev, max_len))
         conn.commit()
         built += len(chunk)
         if progress:
@@ -448,7 +671,8 @@ def build(conn, *, model: str | None = None, limit: int | None = None,
     return {"model": label, "dim": dim, "built": built, "already": done,
             "pruned": pruned, "total": built + done,
             "ms": round((time.monotonic() - t0) * 1000, 1),
-            "batch": batch, "max_len": max_len, "loads": w.loads}
+            "batch": batch, "max_len": max_len, "loads": w.loads,
+            "text_ver": TEXT_VER, "embedder_rev": rev}
 
 
 # ------------------------------------------------------------------ cosine

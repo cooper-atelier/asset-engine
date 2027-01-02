@@ -64,6 +64,10 @@ def search_payload(conn: sqlite3.Connection, **filters) -> dict:
     resp["db_path"] = conn.execute("PRAGMA database_list").fetchone()[2]
     resp["assets"] = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
     resp["ms"] = stats.get("ms")
+    # The out-param becomes part of the response — the vec tier's
+    # cost (embed_ms/added/error) and the slow-query guard's numbers
+    # were visible only through hints; agents read JSON
+    resp["stats"] = stats
     w = identity_warnings()
     if w:
         resp["hints"][1:1] = w
@@ -233,6 +237,9 @@ def journal_hygiene(conn: sqlite3.Connection) -> dict:
                  AND COALESCE(json_extract(detail,'$.missing'),0)=0"""),
         "test_sessions": one(
             """SELECT COUNT(*) FROM sessions WHERE meta LIKE '%"test": true%'"""),
+        "synthetic_sessions": one(
+            """SELECT COUNT(*) FROM sessions
+                 WHERE meta LIKE '%"synthetic": true%'"""),
         "over_cap_sessions": one(
             f"""SELECT COUNT(*) FROM (SELECT session_id FROM asset_events
                     WHERE kind='recommend' GROUP BY session_id

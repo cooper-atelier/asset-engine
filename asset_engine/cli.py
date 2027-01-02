@@ -532,11 +532,25 @@ def _cmd_vec(conn, args) -> int:
             return 0
         print(f"vec  active {out['active']}  ({out['embedded']}/"
               f"{out['assets']} assets, {out['coverage_pct']}%)  "
-              f"embedder {out.get('dir') or '?'}")
+              f"embedder {out.get('dir') or '?'}  "
+              f"text_ver {out.get('text_ver') or '?'}"
+              + (f"  rev {out['embedder_rev']}" if out.get("embedder_rev") else ""))
         for m in out["models"]:
             mark = "*" if m["model"] == out["active"] else " "
             print(f" {mark} {m['model']:<16} {m['assets']:>7} assets  "
-                  f"{m['dim']}d  {m['mb']} MB  latest {m['latest']}")
+                  f"{m['dim']}d  {m['mb']} MB  "
+                  f"text_ver {m.get('text_ver') or '?'}  "
+                  f"rev {m.get('embedder_rev') or '?'}  "
+                  f"len {m.get('max_len') or '?'}  latest {m['latest']}"
+                  + (f"  STALE {m['stale']} — rebuild with --rebuild"
+                     if m.get("stale") else ""))
+        comp = out.get("composition") or {}
+        if comp:
+            print(f"      embedded text (median over {comp['sample']} "
+                  f"assets): path {comp['path_chars_med']} chars, "
+                  f"tags {comp['tags_chars_med']}, desc "
+                  f"{comp['desc_chars_med']} "
+                  f"({comp['with_desc_pct']}% have one)")
         return 0
     # search
     model = args.model or vec_mod.active_model(conn)
@@ -698,9 +712,12 @@ def _cmd_doctor(conn, args) -> int:
     elif vec.get("models"):
         m = next((x for x in vec["models"] if x["model"] == vec.get("active")),
                  vec["models"][0])
+        stale = (f"   STALE {m['stale']} rows — ae vec build --rebuild"
+                 if m.get("stale") else "")
         print(f"vec       {vec['embedded']}/{vec['assets']} embedded "
               f"({m['model']}, {m['dim']}d, {m['mb']} MB, "
-              f"source {vec.get('dir') or '?'})"
+              f"text_ver {m.get('text_ver') or '?'}, "
+              f"source {vec.get('dir') or '?'})" + stale
               + (f"   {len(vec['models'])} models" if len(vec["models"]) > 1 else ""))
     elif vec:
         print("vec       (empty — ae vec build populates the recall tier)")
@@ -708,7 +725,8 @@ def _cmd_doctor(conn, args) -> int:
     if jh:
         print(f"journal   {jh.get('events', 0)} events, oldest "
               f"{jh.get('oldest') or '-'}   test sessions "
-              f"{jh.get('test_sessions', 0)}   abs-path events "
+              f"{jh.get('test_sessions', 0)}   synthetic "
+              f"{jh.get('synthetic_sessions', 0)}   abs-path events "
               f"{jh.get('abs_path_events', 0)}   no-op scans "
               f"{jh.get('noop_scans', 0)}   over-cap sessions "
               f"{jh.get('over_cap_sessions', 0)}")
@@ -739,7 +757,8 @@ def _cmd_session(conn, args) -> int:
             conn, project=args.project, harness=args.harness,
             harness_session_id=args.harness_session_id,
             purpose=args.purpose, allow_multiple=args.allow_multiple,
-            test=getattr(args, "test", False))
+            test=getattr(args, "test", False),
+            synthetic=getattr(args, "synthetic", False))
         _out(args, s)
         return 0
     if act == "note":
@@ -769,8 +788,14 @@ def _cmd_session(conn, args) -> int:
             return 0
         test = (True if getattr(args, "test", None)
                 else (False if getattr(args, "no_test", None) else None))
-        if args.purpose is None and args.note is None and test is None:
-            raise ValueError("annotate needs --purpose, --note and/or --test")
+        synthetic = (True if getattr(args, "synthetic", None)
+                     else (False
+                           if getattr(args, "no_synthetic", None)
+                           else None))
+        if (args.purpose is None and args.note is None and test is None
+                and synthetic is None):
+            raise ValueError("annotate needs --purpose, --note, --test "
+                             "and/or --synthetic")
         if session_mod.resolve(conn, args.session) is None:
             if args.session is None:
                 session_mod.resolve_or_open(conn)  # implicit open
@@ -778,7 +803,7 @@ def _cmd_session(conn, args) -> int:
                 raise ValueError(f"no such session: {args.session}")
         s = session_mod.annotate_session(
             conn, args.session, purpose=args.purpose, note=args.note,
-            test=test)
+            test=test, synthetic=synthetic)
         _out(args, s)
         return 0
     if act == "list":
@@ -868,7 +893,8 @@ def _cmd_session(conn, args) -> int:
             conn, out_path=args.out, project=args.project,
             since=args.since, fmt=args.format,
             include_unresolved=bool(args.include_unresolved),
-            session_cap=args.cap)
+            session_cap=args.cap,
+            include_synthetic=bool(args.include_synthetic))
         if args.json:
             _out(args, data)
             return 0
@@ -2405,6 +2431,10 @@ With no refs, the FULL search filter surface applies —
     so.add_argument("--test", action="store_true",
                     help="verification session: the coverage probe, "
                          "the export and the backtest exclude it")
+    so.add_argument("--synthetic", action="store_true",
+                    help="simulated session (the virtual user): same "
+                         "exclusions — never the gate, the dev/holdout "
+                         "split, or the promotion count")
     so.add_argument("--json", action="store_true")
     sn = ssub.add_parser("note", parents=[common],
                          help="note on the active (or given) session")
@@ -2428,6 +2458,10 @@ With no refs, the FULL search filter surface applies —
                     help="mark the session as verification")
     sa.add_argument("--no-test", action="store_true",
                     help="clear the test mark")
+    sa.add_argument("--synthetic", action="store_true",
+                    help="mark the session as simulated (virtual user)")
+    sa.add_argument("--no-synthetic", action="store_true",
+                    help="clear the synthetic mark")
     sa.add_argument("--json", action="store_true")
     sl = ssub.add_parser("list", parents=[common])
     sl.add_argument("--project")
@@ -2477,6 +2511,10 @@ With no refs, the FULL search filter surface applies —
     se.add_argument("--include-unresolved", action="store_true",
                     help="also export miss/superseded/pending windows "
                          "(eval/audit; the default exports accepted only)")
+    se.add_argument("--include-synthetic", action="store_true",
+                    help="the SIM's own export: include the synthetic "
+                    "(virtual-user) sessions — the real library never "
+                    "passes this")
     se.add_argument("--cap", type=int, default=recommend_mod.EXPORT_SESSION_CAP,
                     help=f"samples kept per session (default "
                          f"{recommend_mod.EXPORT_SESSION_CAP}; the victims "

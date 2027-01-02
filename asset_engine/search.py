@@ -410,6 +410,14 @@ def search_response(conn: sqlite3.Connection, *,
     pgate = _preset_gate(filters)
     mh = media_hits(conn, **filters) if (gate or (preset and pgate)) else None
     hh = hero_hits(conn, **filters) if (preset and pgate) else None
+    # The page's vec members count toward the media/hero hints —
+    # otherwise the hint says "0 media hits" under a page that visibly
+    # shows vector-recalled photos (the counts disagreed with the page)
+    vst = (stats or {}).get("vec") or {}
+    if mh is not None and vst.get("media_added"):
+        mh += vst["media_added"]
+    if hh is not None and vst.get("hero_added"):
+        hh += vst["hero_added"]
     hints: list[str] = []
     # The identity line goes first — "the environment is the
     # first filter" (a manual init once persisted a /tmp db and every
@@ -1945,19 +1953,20 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
                             stem=diverse_stem)[offset:offset + limit]
     # The vec tier (v2 recall — design §3 v2) joins the FINAL window:
     # the fold's over-fetch window would slice a union's tail members
-    # away, so the quota applies to the returned rows — k seats,
-    # deduped against the window, filter-applied; a full window gives
-    # up its weakest tail to the semantic members. The vec rows join
-    # post-fold (unfolded) and skip the snippet pass. Degrades to the
-    # lexical window on a missing embedder or an empty table;
-    # stats["vec"] records which.
-    if vec_k and vec_k > 0 and query:
+    # away, so the quota applies to the returned rows — SEATS, not an
+    # append (a full page gives up its weakest tail, total stays
+    # <= limit), deduped against the window, filter-applied. FIRST
+    # PAGE ONLY: an offset page would re-derive the same cosine top-k
+    # and repeat members across pages (and every page would truncate
+    # the lexical tail). The vec rows join post-fold (unfolded) and
+    # skip the snippet pass. Degrades to the lexical window on a
+    # missing embedder or an empty table; stats["vec"] records which.
+    if vec_k and vec_k > 0 and query and offset == 0:
         from . import vec as vec_mod
         added = vec_mod.recall_rows(
             conn, {r["asset_id"] for r in out}, query, vec_k, vec_model,
             conds, params, stats)
         if added:
-            k_used = len(added)
             vrows, vtags = _hydrate_ids(conn, [i for i, _ in added],
                                         hero_preset)
             vlist: list[dict] = []
@@ -1969,7 +1978,39 @@ def search(conn: sqlite3.Connection, query: str | None = None, tags: list[str] |
                 row["vec_cos"] = cos
                 row["snippet"] = ""
                 vlist.append(row)
-            out = out[:max(0, limit - k_used)] + vlist
+            vacancies = max(0, limit - len(out))
+            if vacancies:
+                # room on the page — the vec members fill it, no
+                # displacement
+                vlist = vlist[:vacancies]
+                out = out + vlist
+            elif vlist:
+                # a full window gives up its weakest tail to the
+                # semantic members (total stays <= limit)
+                tail = min(len(vlist), limit)
+                vlist = vlist[:tail]
+                out = out[:len(out) - tail] + vlist
+            else:
+                vlist = []
+            # The hint counts see the page's vec members (the full-set
+            # media/hero counts are lexical; the joined members are
+            # page additions, so they ride stats for search_response)
+            if vlist and stats is not None:
+                st = stats.setdefault("vec", {})
+                qm = ",".join("?" * len(vlist))
+                rows_k = conn.execute(
+                    f"SELECT asset_id, kind FROM assets "
+                    f"WHERE asset_id IN ({qm})",
+                    [r["asset_id"] for r in vlist]).fetchall()
+                st["media_added"] = sum(
+                    1 for _, k in rows_k if k in MEDIA_KINDS)
+                st["hero_added"] = sum(
+                    1 for _, k in rows_k if k in HERO_KINDS)
+        # ms covers the whole search — including the embedder's load,
+        # which the lexical measurement above missed (the one-shot's
+        # wall clock is the honest number; ms now matches it)
+        if stats is not None:
+            stats["ms"] = round((time.monotonic() - t0) * 1000, 1)
     if out and all_terms:
         _attach_why(conn, out, all_terms, bodies,
                     {t: expand_terms(conn, t) for t in all_terms} if expand else None)

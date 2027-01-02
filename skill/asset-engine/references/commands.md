@@ -89,18 +89,22 @@ ae works report <id> [--with-assets] [--json]
           # detail (id/role/note/path/license)
 ae collections list|add|remove | collections asset add|rm <coll-id-or-name> <ref> [--json]
 ae session open [--project P] [--harness H] [--harness-session-id ID] [--purpose S]
-          [--allow-multiple] [--test] [--json]
+          [--allow-multiple] [--test] [--synthetic] [--json]
           # a second open for a project with one open errors naming the uid
           #; --allow-multiple is the parallel-agent escape; --test marks a
-          # verification session (the probe/export/backtest exclude it)
+          # verification session (the probe/export/backtest exclude it);
+          # --synthetic marks a SIMULATED one (the virtual user — same
+          # exclusions: never the gate, the dev/holdout split, or the
+          # promotion count)
 ae session note [<session>] <text> [--json]    # the 在储存之前做了什么 entry;
           # the first token is a session ref only when it resolves
 ae session close [<session>] [--json]
 ae session annotate [<session>] [--purpose S] [--note S] [--event ID]
-        [--test] [--no-test] [--json]
+        [--test] [--no-test] [--synthetic] [--no-synthetic] [--json]
           # --event fills an event's purpose_note (the gaps repair path,
           # 3); a session --purpose also backfills its events; --test /
-          # --no-test mark or clear the verification flag
+          # --no-test mark or clear the verification flag; --synthetic /
+          # --no-synthetic the simulated mark
 ae session list [--project P] [--since ISO] [--status open|closed] [--json]
 ae session show [<session>] [--all] [--json]   # default: the active session;
           # read events hide unless --all; recommend events carry their
@@ -118,14 +122,19 @@ ae session gaps [--project P] [--since ISO] [--json]
           # an explicit ref is STRICT (a bogus one errors);
           # resolution: explicit ref > AE_SESSION env > newest open
 ae session export --for-train [--out FILE] [--project P] [--since ISO]
-        [--format jsonl|startlux] [--include-unresolved] [--cap N] [--json]
+        [--format jsonl|startlux] [--include-unresolved]
+        [--include-synthetic] [--cap N] [--json]
           # the ladder's training-data builder: the STORED renders, soft
           # targets over the batch-accepted letters, negatives, the R0
           # control vector. Accepted-only by default (superseded/miss/
           # pending windows carry all-zero targets; --include-unresolved
           # ships them for eval/audit); newest --cap (default 20) per
           # session, the victims reported as dropped_by_cap; test
-          # sessions excluded
+          # sessions excluded. --include-synthetic is the SIM's own
+          # export (its virtual users are its training data) — the real
+          # library never passes it. The startlux envelope carries the
+          # target under both `targets` (the trainer's key) and `target`
+          # (the audit copy), plus kernel_ver/prompt_template_hash
 
 ae journal purge --before ISO [--project P] [--dry-run] [--json]
           # retention: events created before the stamp die (sessions
@@ -181,9 +190,16 @@ ae vec build [--model NAME] [--limit N] [--batch N] [--max-len N]
          [--text-chars N] [--rebuild] [--prune] [--timeout N] [--json]
           # the v2 embedder: embed every asset the model lacks
           # (incremental — a rescan adds assets, the next build fills
-          # them); commits per batch, an interrupted build resumes
+          # them); commits per batch, an interrupted build resumes.
+          # Rows carry text_ver/embedder_rev/max_len; a build finding
+          # rows of a DIFFERENT generation under the same label
+          # refuses without --rebuild. Weights are local-only (no
+          # HF-id fallback; the worker runs hub-offline)
 ae vec info [--json]                 # the asset_vecs table: models,
-          # coverage, the active model, the embedder in play
+          # coverage, the active model, the embedder in play,
+          # text_ver/embedder_rev/stale per model, and the embedded-
+          # text composition (median path/tags/desc sizes + the share
+          # of assets with a description)
 ae vec search --query Q [-k N] [--model M] [--json]
           # PURE vector search (no FTS — the diagnostic shape)
 ae export-sidecars [--root R] [--out DIR] [--dry-run] [--only-tagged] [--skip-kinds a,b] [--json]

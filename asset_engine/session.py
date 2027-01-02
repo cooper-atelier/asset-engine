@@ -128,7 +128,8 @@ def open_session(conn: sqlite3.Connection, project: str | None = None,
                  purpose: str | None = None,
                  uid: str | None = None,
                  allow_multiple: bool = False,
-                 test: bool = False) -> dict:
+                 test: bool = False,
+                 synthetic: bool = False) -> dict:
     """A second `open` for a project that already has one open
     is a forgotten close or a retry — both silently steal the next
     events (the write path resolves to the NEWEST open). Guard unless
@@ -143,6 +144,11 @@ def open_session(conn: sqlite3.Connection, project: str | None = None,
                     f"a session is already open for this project: "
                     f"{r['session_uid']} — close it, or pass "
                     f"--allow-multiple for parallel agents")
+    meta: dict = {}
+    if test:
+        meta["test"] = True
+    if synthetic:
+        meta["synthetic"] = True
     row_id = conn.execute(
         """INSERT INTO sessions(session_uid, project, harness,
                                 harness_session_id, purpose, status,
@@ -150,7 +156,7 @@ def open_session(conn: sqlite3.Connection, project: str | None = None,
            VALUES(?,?,?,?,?,'open',?,?)""",
         (uid or new_uid(), project or os.getcwd(), harness,
          harness_session_id, purpose, dbmod.now_iso(),
-         json.dumps({"test": True}) if test else None)).lastrowid
+         json.dumps(meta) if meta else None)).lastrowid
     conn.commit()
     return dict(_fetch(conn, row_id))
 
@@ -179,19 +185,26 @@ def note_session(conn: sqlite3.Connection, ref, text: str) -> dict | None:
 
 def annotate_session(conn: sqlite3.Connection, ref, purpose: str | None = None,
                      note: str | None = None,
-                     test: bool | None = None) -> dict | None:
+                     test: bool | None = None,
+                     synthetic: bool | None = None) -> dict | None:
     """`test=True` marks a verification session: the coverage
-    probe, the export and the backtest exclude it; `test=False` unmarks."""
+    probe, the export and the backtest exclude it; `test=False` unmarks.
+    `synthetic` marks a SIMULATED session (the v1 training plan's
+    virtual user): same exclusion set — it never enters the gate, the
+    dev/holdout split, or the promotion count (the sim lives in its own
+    db; the mark is the belt-and-braces when one leaks)."""
     row = resolve_or_open(conn, ref, allow_closed=True)
-    if test is not None:
+    if test is not None or synthetic is not None:
         try:
             meta = json.loads(row["meta"] or "{}")
         except (ValueError, TypeError):
             meta = {}
-        if test:
-            meta["test"] = True
-        else:
-            meta.pop("test", None)
+        for key, val in (("test", test), ("synthetic", synthetic)):
+            if val is not None:
+                if val:
+                    meta[key] = True
+                else:
+                    meta.pop(key, None)
         conn.execute("UPDATE sessions SET meta=? WHERE session_id=?",
                      (json.dumps(meta) if meta else None, row["session_id"]))
     if purpose is not None:

@@ -169,9 +169,17 @@ Path lookups order by `is_primary DESC` — the primary location always wins.
   `synonyms.json`).
 - Response shape (CLI `--json` **and** MCP `search`):
   `{"rows": [...], "hints": [...], "media_hits": N|null,
-  "hero_hits": N|null}` — both counts are full-set (a media/hero preset
-  computes them even at zero rows; `hero_hits` needs the preset and
-  counts only CURATED hero rows), else `null`. Hints cover every zero-media shape: zero rows
+  "hero_hits": N|null, "stats": {...}}` — both counts are full-set (a
+  media/hero preset computes them even at zero rows; `hero_hits` needs
+  the preset and counts only CURATED hero rows), else `null`; vec
+  members that JOIN the page count toward both hints. `stats` is the
+  search out-param, made visible: `ms` (the WHOLE search — including
+  the embedder's load, which the one-shot wall clock agrees with),
+  the slow-query guard (`like_scan`/`body_chars`/`term_truncated`),
+  and `vec` (`model`/`k`/`added`/`embed_ms`/`ms`/`media_added` or the
+  `error` that degraded it to the lexical tier). The vec join is
+  FIRST-PAGE-ONLY and seats the returned window (a full page gives up
+  its weakest tail). Hints cover every zero-media shape: zero rows
   (--tag guidance / coverage / external fetch), `media_hits == 0`
   (corpus lacks the subject → fetch externally), `hero_hits == 0`
   (book figures dominate → `--hero`), hero buried (→ `--hero`),
@@ -283,9 +291,14 @@ layer** `op=sheet`/`op=preview`, `op=scan` session-level batch notes,
 `op=relate`) · `recommend` (the ladder's call: the STORED render +
 cand_order + scores/scores_r0 + arm/coin + the confidence context +
 `readout_ver`/`letter_ids_hash`/`model_temp` (the probability space's
-identity — calibration stratifies on the version) + `path_mix` (seated
-rows per recall tier) + `experiment` ({coin, interleave} — the phasing
-record)).
+identity — calibration stratifies on the version) + `kernel_ver`/
+`prompt_template_hash` (the render identity — the kernel hashes its
+own source tree and the CANONICAL prompt it renders, because the
+event stores the structured row and the KERNEL renders the prompt;
+letter-token training is prompt-format sensitive, so the export
+manifest carries both and the trainer re-renders with the same
+kernel) + `path_mix` (seated rows per recall tier) + `experiment`
+({coin, interleave} — the phasing record)).
 Sources: `agent` (hooks) | `user` (note/annotate).
 `detail` carries `{dest, src, tags}` at deposit time — the tag snapshot
 uses `tag_display`, so "what did it contain when it entered" survives
@@ -348,15 +361,27 @@ Test sessions: `session open/annotate --test` marks a verification
 session (`sessions.meta.test`); the coverage probe, the export and the
 backtest EXCLUDE it — a moment from verification scaffolding is not a
 decision. `--no-test` unmarks; doctor counts them.
+Simulated sessions: `--synthetic` marks the v1 training plan's VIRTUAL
+USER (`sessions.meta.synthetic`) — the same exclusion set, because a
+simulated moment is not a real one: it never enters the gate, the
+dev/holdout split, or the promotion count (the simulator lives in its
+own db; the mark is the belt when one leaks). Doctor counts both.
 Retention: `ae journal purge --before ISO [--project P] [--dry-run]` —
 events older than the stamp die (sessions stay; the uid mapping is
 cheap); `--for-train` files are prompt copies and leave with the
 operator's rm.
 
 Training export: `ae session export --for-train [--include-unresolved]
-[--cap N] [--format jsonl|startlux]` (CLI) / session tool
-`action=export` — the STORED renders (never re-rendered), soft targets
-over the batch-accepted letters, negatives, the R0 control vector.
+[--include-synthetic] [--cap N] [--format jsonl|startlux]` (CLI) /
+session tool `action=export` — the STORED renders (never re-rendered),
+soft targets over the batch-accepted letters, negatives, the R0 control
+vector. The startlux envelope carries the target under BOTH keys —
+`targets` (the trainer's: `finetune_lora` reads `rec["targets"][qid]`)
+and `target` (the audit copy) — plus the render identity
+(`kernel_ver`/`prompt_template_hash`). `--include-synthetic` is the
+SIM's own export (its db's virtual users ARE its training data); the
+real library never passes it (synthetic moments never enter the pool,
+the gate, or the dev/holdout split).
 Hygiene: accepted-only by default (a superseded/miss/pending window
 carries an all-zero target; `--include-unresolved` ships them for
 eval/audit), the newest `EXPORT_SESSION_CAP` (20, `--cap`) per session
@@ -573,7 +598,7 @@ same flags (`dropped` as an array argument).
 
 Newline-delimited JSON-RPC 2.0 over stdio, protocolVersion `2024-11-05`.
 20 tools: `scan`, `search` (same `{rows, hints, media_hits, hero_hits,
-db_path, assets, ms}` shape as the CLI; 14 top-level params — query/
+db_path, assets, ms, stats}` shape as the CLI; 14 top-level params — query/
 kind/tags/media/hero/curated/license/publishable/expand/exact/any/
 limit/offset/max_ms — plus a `filters` object carrying the rarer
 surface (category/tag_ns/tag_not/exclude_kind/subtype/topic/project/
@@ -601,12 +626,22 @@ over the cached dHash pairs: seed mode enumerates only the
 seed's 8 buckets, same pairs as full mode filtered to the seed),
 `doctor` (the same payload as `ae doctor --json`), `fetch`
 (the Commons adapter, + `session`), `session` (
-the journal: open(+allow_multiple+test)/note/close/annotate(+event+
-test/no_test) write; list/show(+all)/assets/touched/find/gaps/export
-(+cap) read; strict refs; a mid-session relate stamps
-`relations.source='session'`), `vec` (the v2 embedding-recall tier:
-info — models/coverage/active + the embedder in play; search — pure
-vector search, no FTS; building is CLI-only, `ae vec build`).
+the journal: open(+allow_multiple+test+synthetic)/note/close/annotate
+(+event+test/no_test+synthetic/no_synthetic) write; list/show(+all)/
+assets/touched/find/gaps/export(+cap) read; strict refs; a mid-session
+relate stamps `relations.source='session'`), `vec` (the v2 embedding-recall tier:
+info — models/coverage/active + the embedder in play + `text_ver`/
+`embedder_rev`/`stale` per model and the embedded-text composition
+(median path/tags/desc sizes — "semantics or filenames" answerable);
+search — pure vector search, no FTS; building is CLI-only,
+`ae vec build` — every row stamped with its generation, a different
+generation under one label REFUSES without `--rebuild`; weights are
+LOCAL-ONLY (no HF-id fallback; the worker runs hub-offline), the doc
+text is root-relative (the index is portable), and queries can carry
+the bge-m3 retrieval instruction — `AE_VEC_QUERY_PREFIX`, default
+EMPTY: the A/B on the journal's 14 real purposes measured bare queries
+at ~1.5x the instructed recall on catalog-style docs, so the official
+instruction is an opt-in lever, not the default).
 `tools/call` → `{content:[{type:"text", text:<json>}]}`; tool errors →
 `isError:true`; **unknown argument keys → `isError`**; unknown method →
 `-32601`; bad JSON line → `-32700`. CLI-only commands (no tool): root/init/

@@ -1869,9 +1869,9 @@ def test_r17_mcp_hero_and_shape(env):
     shape; unknown-key guard still holds."""
     resp = mcp_mod.TOOL_FUNCS["search"](env.conn, {"query": "椭圆",
                                                    "media": True, "limit": 5})
-    # The db identity rides on both surfaces
+    # The db identity + the out-param stats ride on both surfaces
     assert set(resp) == {"rows", "hints", "media_hits", "hero_hits",
-                         "db_path", "assets", "ms"}
+                         "db_path", "assets", "ms", "stats"}
     hero = mcp_mod.TOOL_FUNCS["search"](env.conn, {"query": "椭圆",
                                                    "hero": True, "limit": 5})
     assert all(r["kind"] in search_mod.HERO_KINDS for r in hero["rows"])

@@ -358,6 +358,14 @@ _TOOLS = [
                      "exclude it; annotate test=false unmarks"},
             "no_test": {"type": "boolean",
                         "description": "action=annotate: clear the test mark"},
+            "synthetic": {"type": "boolean",
+                          "description": "simulated session (open/annotate): "
+                          "the virtual user — never the gate, the "
+                          "dev/holdout split, or the promotion count; "
+                          "annotate synthetic=false unmarks"},
+            "no_synthetic": {"type": "boolean",
+                             "description": "action=annotate: clear the "
+                             "synthetic mark"},
             "all": {"type": "boolean",
                     "description": "action=show: include read events"},
             "since": {"type": "string"},
@@ -383,6 +391,11 @@ _TOOLS = [
             "session_cap": {"type": "integer",
                             "description": "action=export: max samples per "
                                            "session (default 20)"},
+            "include_synthetic": {"type": "boolean",
+                                  "description": "action=export: the SIM's "
+                                  "own export — include the synthetic "
+                                  "(virtual-user) sessions; the real "
+                                  "library never passes this"},
         }, ["action"]),
     },
     {
@@ -564,7 +577,8 @@ def _tool_session(conn, args):
             harness_session_id=args.get("harness_session_id"),
             purpose=args.get("purpose"),
             allow_multiple=bool(args.get("allow_multiple", False)),
-            test=bool(args.get("test", False)))
+            test=bool(args.get("test", False)),
+            synthetic=bool(args.get("synthetic", False)))
     if action == "note":
         text = args.get("text")
         if not text:
@@ -586,14 +600,18 @@ def _tool_session(conn, args):
         test = (True if args.get("test") is not None
                 and not args.get("no_test")
                 else (False if args.get("no_test") else None))
+        synthetic = (True if args.get("synthetic") is not None
+                     and not args.get("no_synthetic")
+                     else (False if args.get("no_synthetic") else None))
         if (args.get("purpose") is None and args.get("note") is None
-                and test is None):
-            raise ValueError("annotate needs purpose, note and/or test")
+                and test is None and synthetic is None):
+            raise ValueError("annotate needs purpose, note, test and/or "
+                             "synthetic")
         if session_mod.resolve(conn, ref) is None and ref is None:
             session_mod.resolve_or_open(conn)  # implicit open
         s = session_mod.annotate_session(
             conn, ref, purpose=args.get("purpose"), note=args.get("note"),
-            test=test)
+            test=test, synthetic=synthetic)
         if s is None:
             raise ValueError(f"no such session: {ref}")
         return s
@@ -633,7 +651,8 @@ def _tool_session(conn, args):
             since=args.get("since"), fmt=args.get("format") or "jsonl",
             include_unresolved=bool(args.get("include_unresolved")),
             session_cap=int(args.get("session_cap")
-                           or recommend_mod.EXPORT_SESSION_CAP))
+                           or recommend_mod.EXPORT_SESSION_CAP),
+            include_synthetic=bool(args.get("include_synthetic")))
 
     if action == "gaps":
         return session_mod.gaps(conn, project=args.get("project"),

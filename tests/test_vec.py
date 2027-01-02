@@ -239,9 +239,10 @@ def test_build_prune(monkeypatch, tmp_path, env):
     env.conn.commit()
     env.conn.execute("PRAGMA foreign_keys=OFF")
     env.conn.execute(
-        """INSERT INTO asset_vecs(asset_id, model, dim, vec, built_at)
-           VALUES(999999, 'bge-m3', ?, ?, '2027-01-01T00:00:00Z')""",
-        (DIM, _fp16([0.1] * DIM)))
+        """INSERT INTO asset_vecs(asset_id, model, dim, vec, built_at,
+                                  text_ver, max_len)
+           VALUES(999999, 'bge-m3', ?, ?, '2027-01-01T00:00:00Z', ?, 512)""",
+        (DIM, _fp16([0.1] * DIM), vec.TEXT_VER))
     env.conn.execute("PRAGMA foreign_keys=ON")
     out = vec.build(env.conn, limit=5, prune=True)
     assert out["pruned"] == 1
@@ -503,3 +504,166 @@ def test_mcp_recommend_vec_top_level(monkeypatch, tmp_path, env):
     out = mcp_mod._tool_recommend(env.conn, {"query": "椭圆", "model": "r0",
                                              "vec": 3})
     assert out["rows"] and out["model"] == "r0"
+
+
+# ------------------------------------------------- reproducible index
+
+def _aid(env, rel):
+    return env.conn.execute(
+        """SELECT a.asset_id FROM assets a JOIN locations l
+             ON l.asset_id=a.asset_id WHERE l.path LIKE ?
+            ORDER BY a.asset_id LIMIT 1""", ("%" + rel,)).fetchone()[0]
+
+
+def test_vec_text_root_relative(env, monkeypatch):
+    """The embedded path is root-relative with the root name — the
+    index is portable (the absolute prefix is one machine's)."""
+    t = vec.vec_text(env.conn, _aid(env, "book/ch01.md"))
+    assert t.startswith("corpus/book/ch01.md")
+    assert str(env.root) not in t
+
+    monkeypatch.setattr(vec, "PATH_MAX_CHARS", 12)
+    assert len(vec._rel_path(env.conn, _aid(env, "book/ch01.md"))) == 12
+
+
+def test_build_stamps_and_guard(monkeypatch, tmp_path, env):
+    """Every row carries text_ver/max_len; a build finding rows of a
+    different generation refuses without --rebuild (the silent-mixing
+    case), and vec_info counts the stale rows."""
+    _fake_env(monkeypatch, tmp_path)
+    out = vec.build(env.conn, limit=4)
+    assert out["text_ver"] == vec.TEXT_VER
+    row = env.conn.execute(
+        "SELECT text_ver, max_len FROM asset_vecs LIMIT 1").fetchone()
+    assert row["text_ver"] == vec.TEXT_VER and row["max_len"] == 512
+    # a pre-formula row: unknown generation -> stale
+    env.conn.execute(
+        """UPDATE asset_vecs SET text_ver=NULL WHERE asset_id=
+           (SELECT MIN(asset_id) FROM asset_vecs)""")
+    env.conn.commit()
+    m = next(x for x in vec.vec_info(env.conn)["models"]
+             if x["model"] == "bge-m3")
+    assert m["stale"] == 1
+    with pytest.raises(ValueError, match="--rebuild"):
+        vec.build(env.conn, limit=4)
+    vec.build(env.conn, limit=4, rebuild=True)
+    m = next(x for x in vec.vec_info(env.conn)["models"]
+             if x["model"] == "bge-m3")
+    assert m["stale"] == 0
+
+
+def test_query_prefix_rides_queries_only(monkeypatch, tmp_path):
+    """The worker sees `prefix` on query requests, never on the doc
+    side — the model's asymmetric encoding, verifiable at the seam."""
+    log = tmp_path / "reqs.jsonl"
+    script = tmp_path / "rec_embedder.py"
+    script.write_text(
+        "import base64, json, sys\n"
+        "for line in sys.stdin:\n"
+        "    line = line.strip()\n"
+        "    if not line:\n"
+        "        continue\n"
+        "    req = json.loads(line)\n"
+        f"    open({str(log)!r}, 'a').write(json.dumps(req) + chr(10))\n"
+        "    vecs = [[i, base64.b64encode(bytes(32)).decode()]\n"
+        "            for i, _ in req['texts']]\n"
+        "    print(json.dumps({'vecs': vecs, 'ms': 0.1}), flush=True)\n",
+        encoding="utf-8")
+    monkeypatch.setenv("AE_VEC_WORKER", str(script))
+    monkeypatch.setenv("AE_VEC_PY", sys.executable)
+    monkeypatch.setenv("AE_VEC_MODEL_PATH", str(tmp_path))
+    monkeypatch.setattr(vec, "_WORKERS", {})
+    # the default is the bare query (the A/B verdict — the official
+    # instruction is an opt-in lever, and a doc embed never carries one)
+    monkeypatch.delenv("AE_VEC_QUERY_PREFIX", raising=False)
+    vec.embed_query("rose window")
+    vec.embed_texts([(1, "doc text")])
+    reqs = [json.loads(l)
+            for l in log.read_text(encoding="utf-8").splitlines()]
+    assert "prefix" not in reqs[0]
+    assert "prefix" not in reqs[1]
+    # the lever opts the instruction in — queries only
+    monkeypatch.setenv("AE_VEC_QUERY_PREFIX", vec._OFFICIAL_QUERY_PREFIX)
+    monkeypatch.setattr(vec, "_WORKERS", {})
+    vec.embed_query("rose window")
+    vec.embed_texts([(2, "doc text")])
+    reqs = [json.loads(l)
+            for l in log.read_text(encoding="utf-8").splitlines()]
+    assert reqs[2]["prefix"] == vec._OFFICIAL_QUERY_PREFIX
+    assert "prefix" not in reqs[3]
+
+
+def test_model_path_local_only(monkeypatch, tmp_path):
+    """No HF-id fallback — a missing install is a clear error, not a
+    silent 2.3 GB download (the local-first boundary)."""
+    monkeypatch.delenv("AE_VEC_MODEL_PATH", raising=False)
+    monkeypatch.setenv("AE_VEC_DIR", str(tmp_path))   # no model/ inside
+    assert vec.model_path() is None
+    assert vec.worker_argv() is None
+
+
+def test_limit_and_pagination(env, monkeypatch):
+    """--vec respects --limit (seats, not an append) and joins the
+    FIRST page only — an offset page would repeat members."""
+    ids = {r: env.asset_at(r) for r in
+           ("book/ch01.md", "book/zh/ch01_zh.md", "a.png",
+            "book/fig/fig01.png")}
+    _craft(env.conn, monkeypatch, {
+        ids["a.png"]: 0.9, ids["book/fig/fig01.png"]: 0.8,
+        ids["book/zh/ch01_zh.md"]: 0.7,
+    })
+    rows = search_mod.search(env.conn, query="椭圆", limit=3, vec_k=25)
+    assert len(rows) <= 3
+    page2 = search_mod.search(env.conn, query="椭圆", limit=3, vec_k=25,
+                              offset=3)
+    assert not _vec_rows(page2)
+
+
+def test_stats_vec_in_response(env, monkeypatch):
+    """stats["vec"] rides the response (the cost was hint-only), and
+    the page's vec members count toward the media hint."""
+    ids = {r: env.asset_at(r) for r in ("book/ch01.md", "a.png")}
+    _craft(env.conn, monkeypatch, {ids["a.png"]: 0.9})
+    stats: dict = {}
+    search_mod.search(env.conn, query="椭圆", limit=5, vec_k=3,
+                      stats=stats)
+    st = stats["vec"]
+    assert st["model"] and st["added"] == 1 and "ms" in st
+    assert st.get("media_added") == 1        # a.png is an image
+    resp = service.search_payload(env.conn, query="椭圆", limit=5,
+                                  vec_k=3)
+    assert "vec" in (resp.get("stats") or {})
+
+
+def test_worker_stderr_tail(monkeypatch, tmp_path):
+    """"embedder died" carries the last stderr lines — a diagnosis,
+    not a message."""
+    script = tmp_path / "dying_embedder.py"
+    script.write_text(
+        "import sys\n"
+        "for line in sys.stdin:\n"
+        "    line = line.strip()\n"
+        "    if not line:\n"
+        "        continue\n"
+        "    print('boom: model load failed', file=sys.stderr, flush=True)\n"
+        "    sys.exit(3)\n",
+        encoding="utf-8")
+    monkeypatch.setenv("AE_VEC_WORKER", str(script))
+    monkeypatch.setenv("AE_VEC_PY", sys.executable)
+    monkeypatch.setenv("AE_VEC_MODEL_PATH", str(tmp_path))
+    monkeypatch.setattr(vec, "_WORKERS", {})
+    with pytest.raises(EOFError, match="boom"):
+        vec.embed_texts([(0, "x")], timeout=10)
+
+
+def test_vec_info_composition(monkeypatch, tmp_path, env):
+    """vec_info reports what the tier embeds (median part sizes) —
+    'semantics or filenames' is answerable without opening files."""
+    _fake_env(monkeypatch, tmp_path)
+    vec.build(env.conn, limit=3)
+    info = vec.vec_info(env.conn)
+    assert info["text_ver"] == vec.TEXT_VER
+    comp = info["composition"]
+    assert comp["sample"] >= 1
+    assert comp["path_chars_med"] > 0
+    assert comp["with_desc_pct"] is not None

@@ -165,18 +165,22 @@ ae session close         # or let the next deposit open the next session
 | czkawka | ✅ | partial | — | — | — | GUI/CLI tool |
 | DVC | ✅ | ✅ | — | — | ✅ (git-tracked) | git + remote |
 
-Honest gaps: **no semantic/vector search** (no embeddings, no ANN index),
-**no thumbnail server or browser UI**, single-user, and the LIKE fallback
-grows linearly with corpus size. For a human-facing photo browser,
-Immich/PhotoPrism win; for an agent's working memory with a credits
-trail, this is the shape.
+Honest gaps: the vector tier is **brute-force cosine** (no ANN index —
+not needed at 38k, where it is milliseconds) over path+tags+description
+text (an image encoder is the next ceiling), **no thumbnail server or
+browser UI**, single-user, and the LIKE fallback grows linearly with
+corpus size. For a human-facing photo browser, Immich/PhotoPrism win;
+for an agent's working memory with a credits trail, this is the shape.
 
 ## Boundaries — what it doesn't do
 
-- **No semantic search.** The backfill recipe is in the skill: an agent
-  writes descriptions (`ae annotate <ref> --text-file desc.md` or a
-  manifest/OKF adoption), they land in the description index, and CJK +
-  cross-language queries reach them.
+- **Semantic search is the vec tier, not the engine.** `--vec K` recalls
+  by bge-m3 cosine over root-relative path + tags + description (the
+  index is portable and generation-stamped; the weights are local-only).
+  Its ceiling is the embedded text — the description backfill recipe is
+  in the skill: an agent writes descriptions (`ae annotate <ref>
+  --text-file desc.md` or a manifest/OKF adoption), they land in the
+  description index, and both the lexical and vector tiers reach them.
 - **No UI.** `sheet` renders contact sheets to a file; `preview` dumps
   one asset's full bundle.
 - **No daemon.** Watcher-shaped workflows are a cron recipe in the skill
@@ -224,13 +228,20 @@ readout), every call journaled with the frozen candidate set. The session journa
 and why (searches, sheets, recommendations, checkouts, deposits, stated
 purposes), and `ae session export --for-train` builds the training pool.
 The **v2 recall infrastructure** ships beside it: `asset_vecs` (schema
-v6), bge-m3 1024-dim embeddings (`ae vec build`, incremental), a
-`--vec K` quota union on search/sheet/recommend, and the MCP `vec` tool.
+v6; v7 stamps every vector with its text-formula version, weights
+identity and max_len, so a changed formula under one label is detected
+instead of mixed silently), bge-m3 1024-dim embeddings (`ae vec build`,
+incremental, local-only weights), a `--vec K` quota union on
+search/sheet/recommend, and the MCP `vec` tool. The CLI's one-shot
+`--vec` pays the model load on every call (~4 s on this machine);
+batch evaluation rides a long-lived process, and `stats.vec.embed_ms`
+is the per-query cost once loaded.
 
 The coverage probe — the gate that decides when v1's LoRA earns its
 data — reads **5.4%** of the journal's taken assets in the top-25 recall
-of their own stated purposes; the vec tier lifts it to **17.2%** (k=10)
-and **22.6%** (k=25). The ≥50% gate still binds, so recall remains the
+of their own stated purposes; the vec tier lifts it to **16.4%** (k=10)
+and **21.8%** (k=25) — 14 moments, test-excluded, on the reproducible
+root-relative index. The ≥50% gate still binds, so recall remains the
 live experiment (the k-dial, description backfill, synonyms): a reranker
 cannot fix recall, and the embedder is what feeds it.
 

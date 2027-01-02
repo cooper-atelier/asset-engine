@@ -978,6 +978,64 @@ def test_probe_and_export_exclude_test_sessions(env):
         assert json.loads(line)["session_id"] != ts["session_id"]
 
 
+def test_synthetic_contract(env):
+    """The sim's virtual user: `--synthetic` marks, the moment rule
+    and the export exclude it (never the gate, the dev/holdout split,
+    or the promotion count), and the doctor counts it."""
+    dbp = _dbpath(env)
+    aid = _asset(env, "book/ch01.md")
+    ss = sess.open_session(env.conn, project="/tmp/ae_r27sim",
+                           purpose="simulated purpose", synthetic=True)
+    meta = json.loads(env.conn.execute(
+        "SELECT meta FROM sessions WHERE session_id=?",
+        (ss["session_id"],)).fetchone()[0])
+    assert meta["synthetic"] is True
+    _recommend(env, session=ss["session_uid"])
+    sess.record_event(env.conn, "extract", asset_id=aid,
+                      session=ss["session_uid"], implicit=False,
+                      purpose_note="simulated purpose")
+    # record_event rides the caller's transaction — the CLI twin
+    # opens its own connection, so commit first
+    env.conn.commit()
+    jm = rec.journal_moments(env.conn)
+    assert jm["excluded_synthetic"] >= 1
+    assert all(m["session_id"] != ss["session_id"] for m in jm["moments"])
+    cov = rec.coverage_probe(env.conn)
+    assert cov["excluded_synthetic_sessions"] >= 1
+    exp = rec.export_for_train(env.conn, include_unresolved=True)
+    assert exp["synthetic_sessions_excluded"] >= 1
+    for line in (exp["lines"] or []):
+        assert json.loads(line)["session_id"] != ss["session_id"]
+    # the SIM's own export: --include-synthetic ships the virtual user
+    exp2 = rec.export_for_train(env.conn, include_unresolved=True,
+                                include_synthetic=True)
+    assert exp2["synthetic_sessions_excluded"] == 0
+    assert any(json.loads(line)["session_id"] == ss["session_id"]
+               for line in (exp2["lines"] or []))
+    # the doctor counts it
+    jh = service.doctor_payload(env.conn)["journal_hygiene"]
+    assert jh["synthetic_sessions"] >= 1
+    # annotate toggles both directions (CLI twin)
+    assert cli_mod.main(["session", "annotate", ss["session_uid"],
+                         "--no-synthetic", "--db", dbp]) == 0
+    meta = json.loads(env.conn.execute(
+        "SELECT meta FROM sessions WHERE session_id=?",
+        (ss["session_id"],)).fetchone()[0] or "{}")
+    assert "synthetic" not in meta
+    # the MCP twin: open + annotate carry the mark
+    s2 = mcp_mod.TOOL_FUNCS["session"](
+        env.conn, {"action": "open", "project": "/tmp/ae_r27sim2",
+                   "synthetic": True})
+    assert s2["meta"] and json.loads(s2["meta"])["synthetic"] is True
+    mcp_mod.TOOL_FUNCS["session"](
+        env.conn, {"action": "annotate", "session": s2["session_uid"],
+                   "no_synthetic": True})
+    meta = json.loads(env.conn.execute(
+        "SELECT meta FROM sessions WHERE session_id=?",
+        (s2["session_id"],)).fetchone()[0] or "{}")
+    assert "synthetic" not in meta
+
+
 def test_export_dropped_by_cap(env):
     """The cap's victims ride the report — a silent truncation is
     unauditable."""
@@ -1059,3 +1117,73 @@ def test_journal_cli_and_doctor(env):
     assert isinstance(jh["abs_path_events"], int)
     assert isinstance(jh["noop_scans"], int)
     assert "test_sessions" in jh and "over_cap_sessions" in jh
+
+
+# ------------------------------------------------- prompt identity
+
+_FAKE_JEVFMT = '''\
+VERSION = "fake_v1"
+import hashlib, json
+
+
+def short_hash(text, n=16):
+    return hashlib.sha1(text.encode("utf-8", "surrogatepass")).hexdigest()[:n]
+
+
+def from_systemone(state, spec, qid="q"):
+    crit = spec.get("criteria", {})
+    return {"state": state, "type": "choice",
+            "instructions": spec.get("instructions", ""),
+            "options": [{"id": str(k), "criterion": v}
+                        for k, v in crit.items()]}
+
+
+def messages(row, order=None):
+    order = ([o["id"] for o in row["options"]] if order is None
+             else list(order))
+    content = ("Evidence:\\n" + row["state"] + "\\n\\nQuestion: "
+               + row["instructions"] + "\\nOptions:\\n"
+               + "\\n".join(o["id"] + ": " + (o["criterion"] or "")
+                            for o in row["options"]))
+    return ([{"role": "system", "content": "S"},
+             {"role": "user", "content": content}], order)
+'''
+
+
+def test_kernel_identity_rides_event_and_export(env, monkeypatch, tmp_path):
+    """kernel_ver + prompt_template_hash ride the event and the
+    startlux export — the train/serve prompt identity is visible at
+    the record level, not just implied by the row hash."""
+    kd = tmp_path / "kernel"
+    pkg = kd / "startlux_decision"
+    pkg.mkdir(parents=True)
+    (pkg / "jevfmt.py").write_text(_FAKE_JEVFMT, encoding="utf-8")
+    (pkg / "other.py").write_text("X = 1\n", encoding="utf-8")
+    monkeypatch.setenv("AE_REC_KERNEL", str(kd))
+    rec._PT_CACHE.clear()
+    kv = rec.kernel_ver()
+    pth = rec.prompt_template_hash()
+    assert kv and len(kv) == 16
+    assert pth and pth.startswith("fake_v1:")
+    s = _open(env, project="P")
+    out = _recommend(env, "椭圆", project="P", session=s["session_uid"])
+    d = json.loads(env.conn.execute(
+        "SELECT detail FROM asset_events WHERE event_id=?",
+        (out["event_id"],)).fetchone()[0])
+    assert d["kernel_ver"] == kv
+    assert d["prompt_template_hash"] == pth
+    # the event is still pending (no extract yet) — the manifest
+    # carries identity for every status, not just accepted
+    res = rec.export_for_train(env.conn, fmt="startlux",
+                               include_unresolved=True)
+    line = json.loads(res["lines"][0])
+    assert line["meta"]["kernel_ver"] == kv
+    assert line["meta"]["prompt_template_hash"] == pth
+    # a kernel change moves BOTH hashes (the template bytes included)
+    (pkg / "other.py").write_text("X = 2\n", encoding="utf-8")
+    assert rec.kernel_ver() != kv
+    (pkg / "jevfmt.py").write_text(_FAKE_JEVFMT.replace("fake_v1",
+                                                        "fake_v2"),
+                                   encoding="utf-8")
+    rec._PT_CACHE.clear()
+    assert rec.prompt_template_hash().startswith("fake_v2:")

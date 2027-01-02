@@ -98,8 +98,19 @@ shadow-scores — `arm` rides the event; interleaving and the coin are
 MUTUALLY EXCLUSIVE phases. `ae model` = the ladder's state; `ae doctor`
 prints the route line + the DUAL coverage probe (recall = the gate,
 slate = the reranker's ceiling) + the journal-hygiene audit. The
-training pool: `ae session export --for-train`. Verification sessions
-(`session open --test`) are excluded from the probe and the export.
+training pool: `ae session export --for-train` (the startlux envelope
+carries the target under both `targets` and `target`, plus the render
+identity). Verification sessions (`session open --test`) are excluded
+from the probe and the export, as are SIMULATED ones (`--synthetic` —
+the virtual user the v1 plan trains on: never the gate, the dev/holdout
+split, or the promotion count; the sim's OWN export passes
+`--include-synthetic`). Every recommend event carries the render
+identity (`kernel_ver`/`prompt_template_hash`) — the trainer re-renders
+with the same kernel the served prompt came from. The sim→LoRA
+pipeline lives in the benchmark repo: `simulate_users.py` (the virtual
+user) → `run_v1.py` (export → split → train) → `eval_recovery.py`
+(recovery/calibration vs the known ground truth) → `learning_curve.py`
+(the n-sweep).
 
 **Find files** — browse before you query, media before text:
 

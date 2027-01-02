@@ -19,7 +19,7 @@ import sqlite3
 
 from .model import SOURCE_RANK, norm_tag, split_tag, tag_display
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _FTS_DDL = """
 CREATE VIRTUAL TABLE assets_fts USING fts5(
@@ -172,6 +172,9 @@ CREATE TABLE IF NOT EXISTS asset_vecs (
   dim      INTEGER NOT NULL,
   vec      BLOB NOT NULL,
   built_at TEXT NOT NULL,
+  text_ver TEXT,
+  embedder_rev TEXT,
+  max_len INTEGER,
   PRIMARY KEY (asset_id, model)
 );
 CREATE INDEX IF NOT EXISTS idx_asset_vecs_model ON asset_vecs(model);
@@ -281,6 +284,23 @@ CREATE VIRTUAL TABLE IF NOT EXISTS assets_body_fts USING fts5(
 """
 
 
+def _migrate_v7(conn: sqlite3.Connection) -> None:
+    """v6 -> v7: the vec index becomes reproducible — every row carries
+    the text formula version, the weights identity and the max_len it
+    was built with, so a changed formula (or weights) under the same
+    model label is DETECTED (vec info / doctor ask for --rebuild)
+    instead of silently mixing two vector generations under one label.
+    Pre-v7 rows stay NULL — NULL is 'formula unknown', i.e. stale."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(asset_vecs)")}
+    if not cols:
+        return
+    for name, decl in (("text_ver", "TEXT"), ("embedder_rev", "TEXT"),
+                       ("max_len", "INTEGER")):
+        if name not in cols:
+            conn.execute(
+                f"ALTER TABLE asset_vecs ADD COLUMN {name} {decl}")
+
+
 def _migrate_v5(conn: sqlite3.Connection) -> None:
     """v4 -> v5: the body-layer bigram index. CJK body terms probe
     unicode61 as one whole-run token and fall to LIKE — the cost scales
@@ -346,6 +366,8 @@ def migrate(conn: sqlite3.Connection) -> int:
         _migrate_v4(conn)
     if current < 5:
         _migrate_v5(conn)
+    if current < 7:
+        _migrate_v7(conn)
     conn.commit()
     return max(current, SCHEMA_VERSION)
 
