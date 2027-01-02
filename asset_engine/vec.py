@@ -386,10 +386,12 @@ def _rel_path(conn, asset_id: int) -> str:
         return ""
     path, rp = r["path"], r["root_path"] or ""
     if rp and path.startswith(rp):
-        path = path[len(rp):].lstrip("/")
+        path = path[len(rp):].lstrip("/\\")
     root = r["root"] or ""
     path = f"{root}/{path}" if root else path
-    return path[:PATH_MAX_CHARS]
+    # the embedded text must be platform-neutral — the portability the
+    # whole version stamp exists for (Windows CI: backslash paths)
+    return path.replace("\\", "/")[:PATH_MAX_CHARS]
 
 
 def embedder_rev() -> str | None:
