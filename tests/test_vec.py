@@ -509,9 +509,12 @@ def test_mcp_recommend_vec_top_level(monkeypatch, tmp_path, env):
 # ------------------------------------------------- reproducible index
 
 def _aid(env, rel):
+    # the stored paths carry the platform separator (Windows CI:
+    # backslashes) — normalize in SQL, not in the pattern
     return env.conn.execute(
         """SELECT a.asset_id FROM assets a JOIN locations l
-             ON l.asset_id=a.asset_id WHERE l.path LIKE ?
+             ON l.asset_id=a.asset_id
+            WHERE REPLACE(l.path, char(92), '/') LIKE ?
             ORDER BY a.asset_id LIMIT 1""", ("%" + rel,)).fetchone()[0]
 
 
