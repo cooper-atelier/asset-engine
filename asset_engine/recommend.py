@@ -47,7 +47,12 @@ from . import rules as rules_mod
 from . import search as search_mod
 from . import session as session_mod
 
-RENDER_VER = 1
+RENDER_VER = 2                 # round-28: the criterion scrubs machine
+                               # paths (68/200 sim events' criterion
+                               # quoted /Users/... inside asset
+                               # descriptions — render is TRAINING
+                               # INPUT); old renders carry render_ver 1
+                               # and the router re-renders them
 PROFILE_VER = 1
 READOUT_VER = 1                # the probability space's version — A2 (the
                                # 26-id softmax) redefines p_max/none_p and
@@ -597,6 +602,19 @@ def _sanitize(text: str) -> str:
     return t
 
 
+_ABS_PATH = re.compile(r"(?<![\w.])/(?:Users|Volumes|home|root)/\S*")
+
+
+def _scrub_paths(text: str) -> str:
+    """The machine-path scrub (round-28 review §3.4): asset descriptions
+    quote absolute paths (the corpus was harvested under /Users/...),
+    and the criterion rides into the render — which is TRAINING INPUT,
+    so machine paths were training data. The journal-hygiene counter
+    found 68/200 sim events carrying one; <abs> replaces the whole path
+    token. Coarse by design — a path is never content."""
+    return _ABS_PATH.sub("<abs>", text or "")
+
+
 def _row_text(r: dict, desc: str | None, root_dir: str | None) -> str:
     """One candidate line — the sheet label's discipline: id, kind, dims,
     license, root/dir, ≤6 tags, desc ≤60 chars. Missing fields print '-'."""
@@ -611,7 +629,7 @@ def _row_text(r: dict, desc: str | None, root_dir: str | None) -> str:
         d = _sanitize(desc)
         d = d if len(d) <= 60 else d[:59] + "…"
         parts.append(d)
-    return "  ".join(parts)
+    return _scrub_paths("  ".join(parts))
 
 
 def render_state(profile: dict, query: str | None, filters: dict | None,

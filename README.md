@@ -241,9 +241,13 @@ The coverage probe — the gate that decides when v1's LoRA earns its
 data — reads **5.4%** of the journal's taken assets in the top-25 recall
 of their own stated purposes; the vec tier lifts it to **16.4%** (k=10)
 and **21.8%** (k=25) — 14 moments, test-excluded, on the reproducible
-root-relative index. The ≥50% gate still binds, so recall remains the
-live experiment (the k-dial, description backfill, synonyms): a reranker
-cannot fix recall, and the embedder is what feeds it.
+root-relative index. The query side ran its own A/B: the model's retrieval
+instruction reads ~1.5× WORSE than the bare query on catalog-style docs
+(10.9% vs 16.4% at k=10 — the instruction is tuned for passage retrieval;
+these docs are short path+tags+desc lines), so `AE_VEC_QUERY_PREFIX`
+defaults EMPTY. The ≥50% gate still binds, so recall remains the live
+experiment (the k-dial, description backfill, synonyms): a reranker cannot
+fix recall, and the embedder is what feeds it.
 
 What is *not* built yet, on purpose:
 

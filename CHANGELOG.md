@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **The round-28 review round** (the sim→LoRA critical review —
+  composite 7.5/10: engineering 9.0 / method 6.5 / result credibility
+  6.0): the temporal holdout's "NDCG +15% — cleared" did not survive
+  its own re-computation (42/100 holdout purposes verbatim in train;
+  paired LoRA−R0 NDCG@5 +0.041, CI [−0.011, +0.094]; sim SNR ≈0.21;
+  desc_cos dead on 90% of candidates — global top-300 vs a lexical
+  slate; n=20 trained 2 optimizer steps on the reference kernels).
+  The fixes: **subject-level holdout** (`--holdout-subjects` — the
+  regenerated 2000-moment sim: 403 holdout moments, zero purposes
+  shared with train), desc_cos over the served slate (155/155
+  non-zero), per-(subject, asset) latent, `--vec-k` wired; eval_recovery
+  ships moment-bootstrap CIs on every metric + per_moment always +
+  none/skip/abstain AUCs separately + `--eval-holdout`; learning_curve
+  on the FROZEN holdout with the PAIRED bootstrap vs R0 + `--accum`;
+  run_v1's `--manifest` holdout filter; the training path's real
+  blocker found — flash-linear-attention's ops need triton, which has
+  no macOS wheel (the wrapper's warning named the wrong package) —
+  with `--max-tokens 4096` measured 1.9× cheaper per token; the
+  engine's criterion scrubs machine paths (**RENDER_VER 2** — 68/200
+  sim events carried `/Users/...` inside a description, and the render
+  is training input). The calibration statistic is batched @ full
+  slate (7.46 vs real 7.4). 530 tests.
 - **The sim→LoRA round** (v1's execution, review §3; decision 0013): the
   P0 contract + the data generator + the pipeline. **P0** — the synthetic-session
   contract: `session open/annotate --synthetic` (`sessions.meta.

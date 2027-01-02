@@ -87,6 +87,28 @@ def test_render_contract_25_plus_none_and_shuffle(env):
         assert len(crit) <= 7
 
 
+def test_criterion_scrubs_machine_paths(env):
+    # round-28 review §3.4: the criterion rides into the render — which
+    # is TRAINING INPUT — so a description quoting /Users/... must not
+    # ship the machine path (the journal-hygiene counter found 68/200
+    # sim events carrying one; RENDER_VER bumped to 2 for the scrub)
+    _open(env)
+    aid = env.conn.execute(
+        "SELECT asset_id FROM assets LIMIT 1").fetchone()[0]
+    env.conn.execute(
+        "UPDATE assets SET meta=json_set(COALESCE(meta,'{}'),"
+        " '$.manifest_desc', ?) WHERE asset_id=?",
+        ("图版出处见 /Users/dino/Downloads/7/7.md 的扫描件", aid))
+    env.conn.commit()
+    out = rec.recommend(env.conn, None, model="r0", seed=42, k=25)
+    e = env.conn.execute(
+        "SELECT detail FROM asset_events WHERE event_id=?",
+        (out["event_id"],)).fetchone()
+    crits = [o["criterion"] for o in json.loads(e[0])["render"]["options"]]
+    assert any("<abs>" in c for c in crits), crits
+    assert not any("/Users/" in c for c in crits), crits
+
+
 def test_event_shape(env):
     s = _open(env, purpose="椭圆曲线项目")
     out = _recommend(env, "椭圆", project="proj-x")
